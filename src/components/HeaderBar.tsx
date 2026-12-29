@@ -6,6 +6,7 @@ import type {
   DashboardMeta,
   DataMode,
 } from "../../shared/types.js";
+import { createLocalHandoffApi } from "../api/client.js";
 import { Icon } from "./Icon.js";
 
 export type ActiveViewTab =
@@ -111,10 +112,19 @@ export function HeaderBar({
   onSignOut,
 }: HeaderBarProps) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffUrl, setHandoffUrl] = useState<string | null>(null);
+  const [handoffStatus, setHandoffStatus] = useState<string | null>(null);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!accountMenuOpen) return;
+    if (!accountMenuOpen) {
+      setHandoffUrl(null);
+      setHandoffStatus(null);
+      setHandoffError(null);
+      return;
+    }
     const handleClickOutside = (e: MouseEvent) => {
       if (
         accountMenuRef.current &&
@@ -543,6 +553,83 @@ export function HeaderBar({
                       <Icon name="cloud" size={13} />
                       Restore from Cloud
                     </button>
+                    {auth.localDevHandoffAvailable && (
+                      <div style={{ display: "grid", gap: 4 }}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={handoffBusy}
+                          onClick={async () => {
+                            setHandoffBusy(true);
+                            setHandoffError(null);
+                            setHandoffStatus(null);
+                            try {
+                              const res = await createLocalHandoffApi();
+                              let copied = false;
+                              try {
+                                await navigator.clipboard?.writeText(res.url);
+                                copied = true;
+                              } catch {
+                                copied = false;
+                              }
+                              setHandoffUrl(res.url);
+                              setHandoffStatus(
+                                copied
+                                  ? "Copied! Paste in Antigravity's browser (2 min)"
+                                  : "Link ready — copy & paste into Antigravity's browser (2 min)",
+                              );
+                            } catch (err) {
+                              setHandoffError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Could not create login link.",
+                              );
+                            } finally {
+                              setHandoffBusy(false);
+                            }
+                          }}
+                          data-testid="account-local-handoff-btn"
+                          style={{ justifyContent: "flex-start" }}
+                        >
+                          <Icon name="copy" size={13} />
+                          {handoffBusy
+                            ? "Generating…"
+                            : "Copy Local Browser Login Link"}
+                        </button>
+                        {handoffUrl && (
+                          <input
+                            type="text"
+                            readOnly
+                            value={handoffUrl}
+                            aria-label="Local browser login link"
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="dc-input dc-mono"
+                            style={{ fontSize: 11, padding: "4px 6px" }}
+                          />
+                        )}
+                        {handoffStatus && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: "var(--dc-accent-text)",
+                            }}
+                          >
+                            {handoffStatus}
+                          </div>
+                        )}
+                        {handoffError && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: "var(--dc-negative)",
+                            }}
+                          >
+                            {handoffError}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <button
                       type="button"
                       role="menuitem"

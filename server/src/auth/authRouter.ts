@@ -9,7 +9,9 @@ import type { ApiResult, AuthMeResponse, AuthUser } from "../../../shared/types.
 import {
   type GoogleOAuthConfig,
   HttpDomainError,
+  isProductionEnv,
   makeBadRequestError,
+  makeNotFoundError,
   redactSecrets,
   toActionableError,
 } from "../config.js";
@@ -94,6 +96,18 @@ function sanitizeReturnTo(raw: unknown): string {
   return trimmed;
 }
 
+function isLocalDevRequest(req: Request): boolean {
+  if (isProductionEnv()) {
+    return false;
+  }
+  const remote = (req.socket?.remoteAddress ?? req.ip ?? "").trim();
+  return (
+    remote === "127.0.0.1" ||
+    remote === "::1" ||
+    remote === "::ffff:127.0.0.1"
+  );
+}
+
 function sendOk<T>(res: Response, data: T, status = 200): void {
   res.status(status).json({ ok: true, data } satisfies ApiResult<T>);
 }
@@ -114,6 +128,7 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
           user: null,
           cloudSync: null,
           legacyLocalDbAvailable: false,
+          localDevHandoffAvailable: false,
         };
         sendOk(res, payload);
         return;
@@ -128,6 +143,7 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
           user: null,
           cloudSync: null,
           legacyLocalDbAvailable: false,
+          localDevHandoffAvailable: false,
         };
         sendOk(res, payload);
         return;
@@ -147,6 +163,7 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
         user,
         cloudSync,
         legacyLocalDbAvailable,
+        localDevHandoffAvailable: isLocalDevRequest(req),
       };
       sendOk(res, payload);
     } catch (err) {
@@ -290,6 +307,86 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
           redactSecrets(msg, [oauthConfig.clientSecret]),
         );
         res.redirect(302, "/?authError=sign_in_failed");
+      }
+    },
+  );
+
+  router.post(
+    "/local-handoff",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (authMode !== "google" || !authDb || !isLocalDevRequest(req)) {
+          throw new HttpDomainError(
+            makeNotFoundError(
+              "Not available",
+              "Local browser handoff is only available in local development.",
+            ),
+          );
+        }
+        const user = resolveAuthenticatedUser(req, authDb);
+        if (!user) {
+          throw new HttpDomainError({
+            code: "AUTH_REQUIRED",
+            title: "Sign in required",
+            message:
+              "Sign in with Google before generating a local browser login link.",
+            steps: ["Sign in with Google first."],
+            httpStatusHint: 401,
+          });
+        }
+        const { rawToken, expiresAt } = authDb.createLocalHandoffToken(
+          user.id,
+          120,
+        );
+        const base = (
+          oauthConfig.publicBaseUrl ??
+          `http://${req.get("host") || "localhost:5175"}`
+        ).replace(/\/+$/, "");
+        sendOk(res, {
+          url: `${base}/api/auth/local-handoff?token=${encodeURIComponent(rawToken)}`,
+          expiresAt,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/local-handoff",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (authMode !== "google" || !authDb || !isLocalDevRequest(req)) {
+          throw new HttpDomainError(
+            makeNotFoundError(
+              "Not available",
+              "Local browser handoff is only available in local development.",
+            ),
+          );
+        }
+        const token =
+          typeof req.query.token === "string" ? req.query.token.trim() : "";
+        const user = token ? authDb.consumeLocalHandoffToken(token) : null;
+        if (!user) {
+          res.redirect(302, "/?authError=handoff_expired");
+          return;
+        }
+        const session = authDb.createSession(user.id, SESSION_TTL_SECONDS);
+        const cookie = buildSessionCookieHeader(
+          SESSION_COOKIE_NAME,
+          session.rawToken,
+          {
+            maxAgeSeconds: SESSION_TTL_SECONDS,
+            secure: isSecureRequest(req, oauthConfig),
+            httpOnly: true,
+            sameSite: "Lax",
+            path: "/",
+          },
+        );
+        res.setHeader("Set-Cookie", cookie);
+        res.redirect(302, "/?mode=live");
+      } catch (err) {
+        next(err);
       }
     },
   );

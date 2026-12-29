@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS oauth_states (
 
 CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states(expires_at);
 
+CREATE TABLE IF NOT EXISTS local_handoff_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_handoff_expires ON local_handoff_tokens(expires_at);
+
 CREATE TABLE IF NOT EXISTS user_sync_state (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   status TEXT NOT NULL DEFAULT 'idle',
@@ -416,6 +425,59 @@ export class AuthDb {
       sessionId: row.session_id,
       user: rowToAuthUser(row),
     };
+  }
+
+  public createLocalHandoffToken(
+    userId: string,
+    ttlSeconds = 120,
+  ): { rawToken: string; expiresAt: string } {
+    const nowDate = this.now();
+    const createdAt = nowDate.toISOString();
+    const expiresAt = new Date(
+      nowDate.getTime() + ttlSeconds * 1000,
+    ).toISOString();
+    const rawToken = generateRandomToken(32);
+    const tokenHash = hashSessionToken(rawToken);
+
+    this.db
+      .prepare("DELETE FROM local_handoff_tokens WHERE expires_at <= ?")
+      .run(createdAt);
+    this.db
+      .prepare(
+        `INSERT INTO local_handoff_tokens (token_hash, user_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(tokenHash, userId, expiresAt, createdAt);
+
+    return { rawToken, expiresAt };
+  }
+
+  public consumeLocalHandoffToken(rawToken: string): AuthUser | null {
+    if (!rawToken || rawToken.length < 16) {
+      return null;
+    }
+    const tokenHash = hashSessionToken(rawToken);
+    const nowIso = this.now().toISOString();
+
+    const userId = withTransaction(this.db, () => {
+      this.db
+        .prepare("DELETE FROM local_handoff_tokens WHERE expires_at <= ?")
+        .run(nowIso);
+      const row = this.db
+        .prepare(
+          "SELECT user_id FROM local_handoff_tokens WHERE token_hash = ?",
+        )
+        .get(tokenHash) as { user_id: string } | undefined;
+      if (!row) {
+        return null;
+      }
+      this.db
+        .prepare("DELETE FROM local_handoff_tokens WHERE token_hash = ?")
+        .run(tokenHash);
+      return row.user_id;
+    });
+
+    return userId ? this.getUserById(userId) : null;
   }
 
   public deleteSessionByToken(rawToken: string): void {

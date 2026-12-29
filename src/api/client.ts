@@ -48,6 +48,7 @@ import type {
   LifeEventCategory,
   LifeEventDetailResponse,
   LifeEventSummaryRecord,
+  LocalHandoffResponse,
   MergeEntitiesRequest,
   MoodMode,
   MoodsResponse,
@@ -386,6 +387,13 @@ export function fetchAuthMe(): Promise<AuthMeResponse> {
 
 export function logoutApi(): Promise<{ loggedOut: boolean }> {
   return requestEnvelope<{ loggedOut: boolean }>("/api/auth/logout", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function createLocalHandoffApi(): Promise<LocalHandoffResponse> {
+  return requestEnvelope<LocalHandoffResponse>("/api/auth/local-handoff", {
     method: "POST",
     body: JSON.stringify({}),
   });

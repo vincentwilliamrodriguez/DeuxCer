@@ -1716,6 +1716,12 @@ export interface AuthMeResponse {
   user: AuthUser | null;
   cloudSync: CloudSyncState | null;
   legacyLocalDbAvailable: boolean;
+  localDevHandoffAvailable?: boolean;
+}
+
+export interface LocalHandoffResponse {
+  url: string;
+  expiresAt: string;
 }
 
 export interface CloudSyncActionResponse {

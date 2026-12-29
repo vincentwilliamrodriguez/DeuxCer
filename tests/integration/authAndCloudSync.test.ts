@@ -747,4 +747,104 @@ describe("Multi-user Google OAuth & Drive appDataFolder Cloud Sync integration",
       raceApp.close();
     }
   });
+
+  it("supports single-use localhost browser handoff and disables it in production", async () => {
+    const { user, cookieHeader } = app1.createTestSession!({
+      googleSub: "google-sub-handoff-user",
+      email: "handoff@example.com",
+      name: "Handoff User",
+      accessToken: "handoff-access",
+      refreshToken: "handoff-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      tokenScopes: "openid email profile https://www.googleapis.com/auth/drive.appdata",
+    });
+
+    // Unauthenticated POST returns 401
+    const unauthPost = await fetch(`${baseUrl1}/api/auth/local-handoff`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(unauthPost.status).toBe(401);
+
+    // Signed-in localhost user sees localDevHandoffAvailable = true
+    const meBefore = (await (
+      await fetch(`${baseUrl1}/api/auth/me`, {
+        headers: { Cookie: cookieHeader },
+      })
+    ).json()) as { data: { localDevHandoffAvailable?: boolean } };
+    expect(meBefore.data.localDevHandoffAvailable).toBe(true);
+
+    // Mint single-use handoff link
+    const handoffRes = await fetch(`${baseUrl1}/api/auth/local-handoff`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+      body: "{}",
+    });
+    expect(handoffRes.status).toBe(200);
+    const handoffBody = (await handoffRes.json()) as {
+      ok: true;
+      data: { url: string; expiresAt: string };
+    };
+    const token = new URL(handoffBody.data.url).searchParams.get("token")!;
+    expect(token.length).toBeGreaterThan(16);
+
+    // First GET redeems token into a fresh session cookie
+    const redeem1 = await fetch(
+      `${baseUrl1}/api/auth/local-handoff?token=${encodeURIComponent(token)}`,
+      { redirect: "manual" },
+    );
+    expect(redeem1.status).toBe(302);
+    expect(redeem1.headers.get("location")).toBe("/?mode=live");
+    const transferredCookie = extractSetCookieValue(redeem1, "deuxcer_session");
+    expect(transferredCookie).toBeTruthy();
+
+    // Transferred cookie authenticates /api/auth/me as the same user
+    const meAfter = (await (
+      await fetch(`${baseUrl1}/api/auth/me`, {
+        headers: { Cookie: transferredCookie! },
+      })
+    ).json()) as { data: { authenticated: boolean; user: { id: string } } };
+    expect(meAfter.data.authenticated).toBe(true);
+    expect(meAfter.data.user.id).toBe(user.id);
+
+    // Replay of the exact same token fails cleanly
+    const redeem2 = await fetch(
+      `${baseUrl1}/api/auth/local-handoff?token=${encodeURIComponent(token)}`,
+      { redirect: "manual" },
+    );
+    expect(redeem2.status).toBe(302);
+    expect(redeem2.headers.get("location")).toBe("/?authError=handoff_expired");
+
+    // Disabled completely in production
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const prodMe = (await (
+        await fetch(`${baseUrl1}/api/auth/me`, {
+          headers: { Cookie: cookieHeader },
+        })
+      ).json()) as { data: { localDevHandoffAvailable?: boolean } };
+      expect(prodMe.data.localDevHandoffAvailable).toBe(false);
+
+      const prodPost = await fetch(`${baseUrl1}/api/auth/local-handoff`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: "{}",
+      });
+      expect(prodPost.status).toBe(404);
+
+      const prodGet = await fetch(
+        `${baseUrl1}/api/auth/local-handoff?token=fake-token-1234567890`,
+        { redirect: "manual" },
+      );
+      expect(prodGet.status).toBe(404);
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+    }
+  });
 });
