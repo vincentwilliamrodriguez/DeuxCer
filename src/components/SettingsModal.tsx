@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ActionableError,
   ActivityWithStatsRecord,
+  AuthMeResponse,
   BulletHeaderRuleInput,
   BulletType,
+  CloudSyncState,
   ConfigPublicState,
   ConfigSourceTestResponse,
   DataMode,
-  DefaultSyncSource,
   ImportRunRecord,
   MoodScore,
   MoodUpdateInput,
@@ -35,6 +36,8 @@ import {
   fetchRagEmbeddingsStatus,
   fetchRagOllamaConfig,
   fetchWikiSettings,
+  getCloudBackupDownloadUrl,
+  getGoogleSignInUrl,
   resetAllActivityOffsets,
   startRagEmbeddingsIndexApi,
   testConfigSource,
@@ -57,11 +60,21 @@ export interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
   mode: DataMode;
+  refreshTick?: number;
   config: ConfigPublicState | null;
+  auth: AuthMeResponse | null;
+  cloudSync: CloudSyncState | null;
+  cloudSyncBusy: boolean;
   onClose: () => void;
   onConfigUpdated: (next: ConfigPublicState) => void;
   onDataChanged: (result?: { reparsed?: ImportRunRecord }) => Promise<void>;
   onSwitchToLive: () => void;
+  onCloudPush: () => Promise<void>;
+  onCloudPull: () => Promise<void>;
+  onRestoreBackupFile: (file: File) => Promise<void>;
+  onClaimLegacyDb: () => Promise<void>;
+  onOpenSignIn: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 interface EditableMoodRow {
@@ -136,11 +149,21 @@ export function SettingsModal({
   open,
   initialTab = "sync",
   mode,
+  refreshTick = 0,
   config,
+  auth,
+  cloudSync,
+  cloudSyncBusy,
   onClose,
   onConfigUpdated,
   onDataChanged,
   onSwitchToLive,
+  onCloudPush,
+  onCloudPull,
+  onRestoreBackupFile,
+  onClaimLegacyDb,
+  onOpenSignIn,
+  onSignOut,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [loading, setLoading] = useState(false);
@@ -150,26 +173,20 @@ export function SettingsModal({
 
   const reqSeqRef = useRef(0);
   const modalRef = useRef<HTMLDivElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const keyCounterRef = useRef(1);
   const nextKey = (prefix: string) => `${prefix}-${keyCounterRef.current++}`;
-  const [confirmClearSource, setConfirmClearSource] = useState<
-    "local_folder" | "gdrive" | null
-  >(null);
+  const [confirmClearGdrive, setConfirmClearGdrive] = useState(false);
   const [confirmResetAllOffsets, setConfirmResetAllOffsets] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
+  const [confirmClaimLegacy, setConfirmClaimLegacy] = useState(false);
 
-  // Tab 1: Sync & Import
-  const [localFolderPath, setLocalFolderPath] = useState("");
+  // Tab 1: Sync & Account
   const [gdriveFolderUrl, setGdriveFolderUrl] = useState("");
-  const [defaultSyncSource, setDefaultSyncSource] =
-    useState<DefaultSyncSource>("auto");
-  const [localTestResult, setLocalTestResult] =
-    useState<ConfigSourceTestResponse | null>(null);
   const [gdriveTestResult, setGdriveTestResult] =
     useState<ConfigSourceTestResponse | null>(null);
-  const [testingSource, setTestingSource] = useState<
-    "local_folder" | "gdrive" | null
-  >(null);
+  const [testingGdrive, setTestingGdrive] = useState(false);
 
   // Tab 2: Moods
   const [moodRows, setMoodRows] = useState<EditableMoodRow[]>([]);
@@ -215,16 +232,19 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) return;
-    setDefaultSyncSource(config?.defaultSyncSource ?? "auto");
-    setLocalFolderPath("");
     setGdriveFolderUrl("");
-    setLocalTestResult(null);
     setGdriveTestResult(null);
-    setConfirmClearSource(null);
+    setConfirmClearGdrive(false);
     setConfirmResetAllOffsets(false);
     setConfirmDiscard(false);
+    setPendingRestoreFile(null);
+    setConfirmClaimLegacy(false);
     setStatusMessage(null);
     setError(null);
+  }, [open, mode]);
+
+  useEffect(() => {
+    if (!open) return;
 
     const seq = ++reqSeqRef.current;
     setLoading(true);
@@ -234,7 +254,7 @@ export function SettingsModal({
       fetchActivities(undefined, mode),
       fetchParsingSettings(mode),
       fetchWikiSettings(mode),
-      fetchRagOllamaConfig(),
+      fetchRagOllamaConfig(mode),
       fetchRagEmbeddingsStatus(mode),
     ])
       .then(([moodsRes, actRes, parseRes, wikiRes, ollamaRes, embedRes]) => {
@@ -299,7 +319,7 @@ export function SettingsModal({
       .finally(() => {
         if (reqSeqRef.current === seq) setLoading(false);
       });
-  }, [open, config?.defaultSyncSource]);
+  }, [open, mode, refreshTick]);
 
   const unmappedMoodsCount = useMemo(
     () => moodRows.filter((m) => !m.isMapped).length,
@@ -346,24 +366,17 @@ export function SettingsModal({
     setError(null);
   };
 
-  const handleTestSource = async (source: "local_folder" | "gdrive") => {
+  const handleTestGdrive = async () => {
     clearFeedback();
-    setTestingSource(source);
+    setTestingGdrive(true);
     try {
-      const value =
-        source === "local_folder"
-          ? localFolderPath.trim() || undefined
-          : gdriveFolderUrl.trim() || undefined;
-      const res = await testConfigSource({ source, value });
-      if (source === "local_folder") {
-        setLocalTestResult(res);
-      } else {
-        setGdriveTestResult(res);
-      }
+      const value = gdriveFolderUrl.trim() || undefined;
+      const res = await testConfigSource({ source: "gdrive", value }, mode);
+      setGdriveTestResult(res);
     } catch (err) {
       setError(toActionable(err, "Source test failed."));
     } finally {
-      setTestingSource(null);
+      setTestingGdrive(false);
     }
   };
 
@@ -371,22 +384,14 @@ export function SettingsModal({
     clearFeedback();
     setSaving(true);
     try {
-      const payload: {
-        localFolderPath?: string | null;
-        gdriveFolderUrl?: string | null;
-        defaultSyncSource: DefaultSyncSource;
-      } = { defaultSyncSource };
-      if (localFolderPath.trim().length > 0) {
-        payload.localFolderPath = localFolderPath.trim();
-      }
+      const payload: { gdriveFolderUrl?: string | null } = {};
       if (gdriveFolderUrl.trim().length > 0) {
         payload.gdriveFolderUrl = gdriveFolderUrl.trim();
       }
       const updated = await updateConfigSources(payload);
       onConfigUpdated(updated);
-      setLocalFolderPath("");
       setGdriveFolderUrl("");
-      setStatusMessage("Sync source settings saved.");
+      setStatusMessage("Google Drive CSV sync URL saved to your database.");
     } catch (err) {
       setError(toActionable(err, "Failed to save sync settings."));
     } finally {
@@ -394,30 +399,47 @@ export function SettingsModal({
     }
   };
 
-  const handleClearSource = async (source: "local_folder" | "gdrive") => {
+  const handleClearGdrive = async () => {
     clearFeedback();
     setSaving(true);
     try {
-      const updated = await updateConfigSources(
-        source === "local_folder"
-          ? { localFolderPath: null }
-          : { gdriveFolderUrl: null },
-      );
+      const updated = await updateConfigSources({ gdriveFolderUrl: null });
       onConfigUpdated(updated);
-      if (source === "local_folder") {
-        setLocalFolderPath("");
-        setLocalTestResult(null);
-      } else {
-        setGdriveFolderUrl("");
-        setGdriveTestResult(null);
-      }
-      setStatusMessage(
-        source === "local_folder"
-          ? "Local folder path cleared."
-          : "Google Drive URL cleared.",
-      );
+      setGdriveFolderUrl("");
+      setGdriveTestResult(null);
+      setStatusMessage("Google Drive URL cleared.");
     } catch (err) {
       setError(toActionable(err, "Failed to clear source."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmRestoreFile = async () => {
+    if (!pendingRestoreFile) return;
+    const file = pendingRestoreFile;
+    setPendingRestoreFile(null);
+    clearFeedback();
+    setSaving(true);
+    try {
+      await onRestoreBackupFile(file);
+      setStatusMessage(`Restored backup from "${file.name}".`);
+    } catch (err) {
+      setError(toActionable(err, "Failed to restore backup file."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClaimLegacy = async () => {
+    setConfirmClaimLegacy(false);
+    clearFeedback();
+    setSaving(true);
+    try {
+      await onClaimLegacyDb();
+      setStatusMessage("Imported existing local database into your account.");
+    } catch (err) {
+      setError(toActionable(err, "Failed to import existing local database."));
     } finally {
       setSaving(false);
     }
@@ -746,7 +768,6 @@ export function SettingsModal({
     (dirtyActivityCount > 0 ||
       wikiDirty ||
       ollamaDirty ||
-      Boolean(localFolderPath.trim()) ||
       Boolean(gdriveFolderUrl.trim()));
 
   const requestClose = () => {
@@ -863,7 +884,7 @@ export function SettingsModal({
         <div className="dc-tabs" role="tablist" aria-label="Settings sections">
           {(
             [
-              { id: "sync", label: "Sync & Import" },
+              { id: "sync", label: "Sync & Account" },
               {
                 id: "moods",
                 label:
@@ -881,9 +902,7 @@ export function SettingsModal({
               (tab.id === "activities" && dirtyActivityCount > 0) ||
               (tab.id === "wiki" && wikiDirty) ||
               (tab.id === "rag" && ollamaDirty) ||
-              (tab.id === "sync" &&
-                (Boolean(localFolderPath.trim()) ||
-                  Boolean(gdriveFolderUrl.trim())));
+              (tab.id === "sync" && Boolean(gdriveFolderUrl.trim()));
             return (
               <button
                 key={tab.id}
@@ -950,68 +969,294 @@ export function SettingsModal({
 
           {activeTab === "sync" && (
             <>
-              <div className="dc-settings-section">
+              {/* Card 1: Google Account & Cross-Device App Backup */}
+              <div
+                className="dc-settings-section"
+                data-testid="settings-cloud-backup-card"
+              >
                 <div className="dc-settings-section-head">
-                  <h3 className="dc-settings-section-title">Local Folder</h3>
-                  <span className="dc-badge dc-mono">
-                    {config?.localFolderConfigured
-                      ? `${config.localFolderHint ?? "Configured"} (${config.localFolderSource})`
-                      : "Not configured"}
+                  <div>
+                    <h3 className="dc-settings-section-title">
+                      Google Account &amp; Cross-Device App Backup
+                    </h3>
+                    <p
+                      className="dc-field-hint"
+                      style={{ margin: "2px 0 0" }}
+                    >
+                      Backs up your entire private database (journals, entities,
+                      life events, wiki pages, and settings) to your Google
+                      Drive App Backup folder (<code className="dc-mono">appDataFolder</code>).
+                    </p>
+                  </div>
+                  <span
+                    className={`dc-badge dc-mono ${
+                      cloudSync?.status === "synced"
+                        ? "dc-badge-positive"
+                        : cloudSync?.status === "conflict" ||
+                            cloudSync?.status === "reauth_required" ||
+                            cloudSync?.status === "error"
+                          ? "dc-badge-warning"
+                          : ""
+                    }`}
+                  >
+                    {!auth?.authRequired
+                      ? "Local Single-DB Mode"
+                      : !auth.authenticated
+                        ? "Signed Out"
+                        : cloudSync?.status === "synced"
+                          ? "Synced"
+                          : cloudSync?.status === "syncing"
+                            ? "Syncing…"
+                            : cloudSync?.status === "dirty"
+                              ? "Pending Auto-Backup (~15s)"
+                              : cloudSync?.status === "conflict"
+                                ? "Conflict"
+                                : cloudSync?.status === "reauth_required"
+                                  ? "Reconnect Required"
+                                  : cloudSync?.status === "error"
+                                    ? "Error"
+                                    : cloudSync?.enabled
+                                      ? "Ready"
+                                      : "Backup Disabled"}
                   </span>
                 </div>
-                <div className="dc-settings-row">
-                  <div className="dc-field">
-                    <label
-                      className="dc-field-label"
-                      htmlFor="dc-local-folder-input"
-                    >
-                      Directory path (e.g. Google Drive for Desktop)
-                    </label>
-                    <input
-                      id="dc-local-folder-input"
-                      type="text"
-                      className="dc-input dc-mono"
-                      placeholder="C:\Users\...\Daylio Exports"
-                      disabled={isDemo || saving}
-                      value={localFolderPath}
-                      onChange={(e) => setLocalFolderPath(e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary"
-                    disabled={
-                      testingSource !== null ||
-                      (!localFolderPath.trim() && !config?.localFolderConfigured)
-                    }
-                    onClick={() => void handleTestSource("local_folder")}
-                  >
-                    {testingSource === "local_folder" ? "Testing…" : "Test"}
-                  </button>
-                  {config?.localFolderConfigured && (
+
+                {auth?.authRequired && !auth.authenticated && (
+                  <div className="dc-alert" role="status">
+                    <div className="dc-alert-content">
+                      <div className="dc-alert-title">
+                        Sign in to enable Live Mode &amp; Cloud Backup
+                      </div>
+                      <div className="dc-alert-body">
+                        Sign in with any Google account to isolate your data and
+                        sync automatically across devices.
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      className="dc-btn dc-btn-quiet"
-                      disabled={isDemo || saving}
-                      onClick={() => setConfirmClearSource("local_folder")}
+                      className="dc-btn dc-btn-primary dc-btn-sm"
+                      onClick={onOpenSignIn}
                     >
-                      Clear
+                      <Icon name="logIn" size={13} />
+                      Sign in with Google
                     </button>
-                  )}
-                </div>
-                {confirmClearSource === "local_folder" && (
+                  </div>
+                )}
+
+                {auth?.authenticated && auth.user && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "10px 12px",
+                      border: "1px solid var(--dc-border-hairline)",
+                      borderRadius: "var(--dc-radius-control)",
+                      background: "var(--dc-bg-raised)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      {auth.user.avatarUrl ? (
+                        <img
+                          src={auth.user.avatarUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: "50%",
+                            objectFit: "cover",
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: "50%",
+                            background: "var(--dc-accent-soft)",
+                            border: "1px solid var(--dc-accent-border)",
+                            color: "var(--dc-accent-text)",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {(auth.user.name || auth.user.email).charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>
+                          {auth.user.name}
+                        </div>
+                        <div className="dc-field-hint dc-mono">
+                          {auth.user.email}
+                          {cloudSync?.lastSyncedAt
+                            ? ` · Last synced ${new Date(cloudSync.lastSyncedAt).toLocaleString()}`
+                            : ""}
+                          {cloudSync?.remoteRevision
+                            ? ` · rev ${cloudSync.remoteRevision}`
+                            : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      {cloudSync?.status === "reauth_required" && (
+                        <a
+                          href={getGoogleSignInUrl("/?mode=live", true)}
+                          className="dc-btn dc-btn-primary dc-btn-sm"
+                          style={{ textDecoration: "none" }}
+                        >
+                          Reconnect Google
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-quiet dc-btn-sm"
+                        disabled={saving || cloudSyncBusy}
+                        onClick={() => void onSignOut()}
+                      >
+                        <Icon name="logOut" size={13} />
+                        Sign Out
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!isDemo && cloudSync?.status === "conflict" && cloudSync.conflict && (
                   <div className="dc-alert is-warning" role="alert">
                     <div className="dc-alert-content">
+                      <div className="dc-alert-title">
+                        Cloud Backup Conflict Detected
+                      </div>
                       <div className="dc-alert-body">
-                        Clear saved local folder path? You will need to re-enter
-                        it to sync offline.
+                        {cloudSync.conflict.reason} Close Settings to choose
+                        between your local copy and the Google Drive backup in
+                        the top conflict banner.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {!isDemo &&
+                  (cloudSync?.status === "error" ||
+                    cloudSync?.status === "reauth_required") &&
+                  cloudSync.lastError && (
+                    <div
+                      className={`dc-alert ${cloudSync.status === "reauth_required" ? "is-warning" : "is-error"}`}
+                      role="alert"
+                    >
+                      <div className="dc-alert-content">
+                        <div className="dc-alert-title">
+                          {cloudSync.status === "reauth_required"
+                            ? "Google reconnection required"
+                            : "Cloud backup error"}
+                        </div>
+                        <div className="dc-alert-body">
+                          {cloudSync.lastError}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                {!isDemo && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 8,
+                      alignItems: "center",
+                    }}
+                  >
+                    {auth?.authenticated && (
+                      <>
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={
+                            saving || cloudSyncBusy || !cloudSync?.enabled
+                          }
+                          onClick={() => void onCloudPush()}
+                          data-testid="settings-cloud-push-btn"
+                        >
+                          <Icon name="upload" size={13} />
+                          {cloudSyncBusy ? "Syncing…" : "Backup Now"}
+                        </button>
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={
+                            saving || cloudSyncBusy || !cloudSync?.enabled
+                          }
+                          onClick={() => void onCloudPull()}
+                          data-testid="settings-cloud-pull-btn"
+                        >
+                          <Icon name="cloud" size={13} />
+                          Restore from Cloud
+                        </button>
+                      </>
+                    )}
+
+                    <a
+                      href={getCloudBackupDownloadUrl()}
+                      download
+                      className="dc-btn dc-btn-secondary dc-btn-sm"
+                      style={{ textDecoration: "none" }}
+                      data-testid="settings-download-backup-btn"
+                    >
+                      <Icon name="download" size={13} />
+                      Download Backup (.db.gz)
+                    </a>
+
+                    {auth?.authenticated && (
+                      <>
+                        <input
+                          ref={backupFileInputRef}
+                          type="file"
+                          accept=".db,.gz,.db.gz"
+                          className="dc-sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f) setPendingRestoreFile(f);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={saving || cloudSyncBusy}
+                          onClick={() => backupFileInputRef.current?.click()}
+                          data-testid="settings-upload-backup-btn"
+                        >
+                          <Icon name="upload" size={13} />
+                          Restore from File (.db / .db.gz)
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {pendingRestoreFile && (
+                  <div className="dc-alert is-warning" role="alert">
+                    <div className="dc-alert-content">
+                      <div className="dc-alert-title">
+                        Replace current database with "{pendingRestoreFile.name}"?
+                      </div>
+                      <div className="dc-alert-body">
+                        This replaces your account's current Live database with
+                        the validated backup file and schedules a new cloud
+                        backup.
                       </div>
                     </div>
                     <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
                       <button
                         type="button"
                         className="dc-btn dc-btn-secondary dc-btn-sm"
-                        onClick={() => setConfirmClearSource(null)}
+                        onClick={() => setPendingRestoreFile(null)}
                       >
                         Cancel
                       </button>
@@ -1019,40 +1264,94 @@ export function SettingsModal({
                         type="button"
                         className="dc-btn dc-btn-danger dc-btn-sm"
                         disabled={saving}
-                        onClick={() => {
-                          setConfirmClearSource(null);
-                          void handleClearSource("local_folder");
-                        }}
+                        onClick={() => void handleConfirmRestoreFile()}
+                        data-testid="settings-confirm-restore-file-btn"
                       >
-                        Confirm Clear
+                        Confirm Restore
                       </button>
                     </div>
                   </div>
                 )}
-                {localTestResult && (
+
+                {!isDemo && auth?.authenticated && auth.legacyLocalDbAvailable && (
                   <div
-                    className={`dc-alert ${localTestResult.reachable ? "is-success" : "is-error"}`}
+                    className="dc-alert is-warning"
+                    role="status"
+                    data-testid="settings-legacy-db-banner"
                   >
                     <div className="dc-alert-content">
+                      <div className="dc-alert-title">
+                        Existing Local Database Detected
+                      </div>
                       <div className="dc-alert-body">
-                        {localTestResult.message}
-                        {localTestResult.latestFilename && (
-                          <span className="dc-mono">
-                            {" "}
-                            · Latest: {localTestResult.latestFilename}
-                          </span>
-                        )}
+                        Copy your existing local <code className="dc-mono">data/deuxcer.db</code>{" "}
+                        (and saved Google Drive CSV URL, if any) into this
+                        Google account. The original local file is left
+                        untouched.
                       </div>
                     </div>
+                    {confirmClaimLegacy ? (
+                      <div
+                        className="dc-inline-mini-form"
+                        style={{ flexShrink: 0 }}
+                      >
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          onClick={() => setConfirmClaimLegacy(false)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-primary dc-btn-sm"
+                          disabled={saving || cloudSyncBusy}
+                          onClick={() => void handleClaimLegacy()}
+                          data-testid="settings-confirm-claim-legacy-btn"
+                        >
+                          Confirm Import
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-primary dc-btn-sm"
+                        disabled={saving || cloudSyncBusy}
+                        onClick={() => {
+                          if ((config?.entryCount ?? 0) > 0) {
+                            setConfirmClaimLegacy(true);
+                          } else {
+                            void handleClaimLegacy();
+                          }
+                        }}
+                        data-testid="settings-claim-legacy-btn"
+                      >
+                        Import existing local DB
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
 
-              <div className="dc-settings-section">
+              {/* Card 2: Separate Daylio Journal CSV Sync */}
+              <div
+                className="dc-settings-section"
+                data-testid="settings-daylio-csv-card"
+              >
                 <div className="dc-settings-section-head">
-                  <h3 className="dc-settings-section-title">
-                    Google Drive Folder URL
-                  </h3>
+                  <div>
+                    <h3 className="dc-settings-section-title">
+                      Daylio Journal CSV Sync (Separate)
+                    </h3>
+                    <p
+                      className="dc-field-hint"
+                      style={{ margin: "2px 0 0" }}
+                    >
+                      Fetches the newest dated Daylio CSV export from a
+                      link-shared Google Drive folder. Saved inside your private
+                      database so it syncs across devices automatically.
+                    </p>
+                  </div>
                   <span className="dc-badge dc-mono">
                     {config?.gdriveFolderConfigured
                       ? `${config.gdriveFolderHint ?? "Configured"} (${config.gdriveUrlSource})`
@@ -1081,38 +1380,39 @@ export function SettingsModal({
                     type="button"
                     className="dc-btn dc-btn-secondary"
                     disabled={
-                      testingSource !== null ||
+                      isDemo ||
+                      testingGdrive ||
                       (!gdriveFolderUrl.trim() &&
                         !config?.gdriveFolderConfigured)
                     }
-                    onClick={() => void handleTestSource("gdrive")}
+                    onClick={() => void handleTestGdrive()}
                   >
-                    {testingSource === "gdrive" ? "Testing…" : "Test"}
+                    {testingGdrive ? "Testing…" : "Test"}
                   </button>
                   {config?.gdriveFolderConfigured && (
                     <button
                       type="button"
                       className="dc-btn dc-btn-quiet"
                       disabled={isDemo || saving}
-                      onClick={() => setConfirmClearSource("gdrive")}
+                      onClick={() => setConfirmClearGdrive(true)}
                     >
                       Clear
                     </button>
                   )}
                 </div>
-                {confirmClearSource === "gdrive" && (
+                {confirmClearGdrive && (
                   <div className="dc-alert is-warning" role="alert">
                     <div className="dc-alert-content">
                       <div className="dc-alert-body">
                         Clear saved Google Drive folder URL? You will need to
-                        re-paste it to sync.
+                        re-paste it to sync Daylio CSV exports.
                       </div>
                     </div>
                     <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
                       <button
                         type="button"
                         className="dc-btn dc-btn-secondary dc-btn-sm"
-                        onClick={() => setConfirmClearSource(null)}
+                        onClick={() => setConfirmClearGdrive(false)}
                       >
                         Cancel
                       </button>
@@ -1121,8 +1421,8 @@ export function SettingsModal({
                         className="dc-btn dc-btn-danger dc-btn-sm"
                         disabled={saving}
                         onClick={() => {
-                          setConfirmClearSource(null);
-                          void handleClearSource("gdrive");
+                          setConfirmClearGdrive(false);
+                          void handleClearGdrive();
                         }}
                       >
                         Confirm Clear
@@ -1147,42 +1447,6 @@ export function SettingsModal({
                     </div>
                   </div>
                 )}
-              </div>
-
-              <div className="dc-settings-section">
-                <div className="dc-field">
-                  <label
-                    className="dc-field-label"
-                    htmlFor="dc-default-sync-select"
-                  >
-                    Default Sync Source
-                  </label>
-                  <DropdownSelect
-                    id="dc-default-sync-select"
-                    ariaLabel="Default Sync Source"
-                    fullWidth
-                    disabled={isDemo || saving}
-                    value={defaultSyncSource}
-                    onChange={(next) =>
-                      setDefaultSyncSource(next as DefaultSyncSource)
-                    }
-                    options={[
-                      {
-                        value: "auto",
-                        label: "Auto (Local Folder first, then Google Drive)",
-                      },
-                      { value: "local_folder", label: "Local Folder" },
-                      {
-                        value: "gdrive",
-                        label: "Google Drive Folder URL",
-                      },
-                    ]}
-                  />
-                  <span className="dc-field-hint">
-                    Paths and URLs are redacted in public API responses and
-                    stored locally in .deuxcer.local.json.
-                  </span>
-                </div>
               </div>
             </>
           )}
@@ -2223,7 +2487,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     className="dc-btn dc-btn-secondary"
-                    disabled={testingOllama || !ollamaConfig.baseUrl.trim()}
+                    disabled={isDemo || testingOllama || !ollamaConfig.baseUrl.trim()}
                     onClick={() => void handleTestOllama()}
                     data-testid="settings-ollama-test-btn"
                   >
@@ -2298,7 +2562,7 @@ export function SettingsModal({
               <button
                 type="button"
                 className="dc-btn dc-btn-primary"
-                disabled={isDemo || saving}
+                disabled={isDemo || saving || !gdriveFolderUrl.trim()}
                 onClick={() => void handleSaveSources()}
               >
                 {saving ? "Saving…" : "Save Sync Settings"}

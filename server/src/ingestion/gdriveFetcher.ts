@@ -4,7 +4,7 @@ import { extractGdriveFolderId, HttpDomainError } from "../config.js";
 import {
   extractDateFromFilename,
   selectNewestCsvCandidate,
-} from "./localFolder.js";
+} from "./csvFilenameUtils.js";
 
 export interface GdriveCandidate {
   fileId: string;
@@ -25,7 +25,6 @@ const USER_AGENT =
 
 const FALLBACK_STEPS = [
   "Verify the Google Drive folder is shared as 'Anyone with the link can view'.",
-  "Alternatively, point Settings -> Sync & Import to your Google Drive for Desktop local folder.",
   "Or upload your Daylio CSV directly through the Import modal.",
 ];
 
@@ -225,8 +224,8 @@ function parseValidatedFolderId(folderUrl: string): string {
       title: "Google Drive folder URL not configured",
       message: "No Google Drive folder URL is configured.",
       steps: [
-        "Open Settings -> Sync & Import and paste your link-shared Google Drive folder URL.",
-        "Or configure a Local Folder Sync path / upload a CSV directly.",
+        "Open Settings -> Sync & Account and paste your link-shared Google Drive folder URL.",
+        "Or upload a Daylio CSV directly through the Import modal.",
       ],
       httpStatusHint: 400,
     });

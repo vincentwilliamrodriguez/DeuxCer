@@ -1,37 +1,14 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
-import {
-  DEFAULT_HOST,
-  DEFAULT_PORT,
-  SYNC_SOURCES,
-} from "../../shared/constants.js";
+import { DEFAULT_HOST, DEFAULT_PORT } from "../../shared/constants.js";
 import type {
   ActionableError,
-  ConfigPublicState,
-  ConfigSourcesUpdateRequest,
-  DefaultSyncSource,
   ErrorCode,
   ImportStatus,
 } from "../../shared/types.js";
-
-export interface LocalConfigFile {
-  localFolderPath?: string;
-  gdriveFolderUrl?: string;
-  defaultSyncSource?: DefaultSyncSource;
-  updatedAt?: string;
-}
-
-export interface EffectiveConfig {
-  localFolderPath: string | null;
-  localFolderSource: "file" | "env" | "none";
-  gdriveFolderUrl: string | null;
-  gdriveUrlSource: "file" | "env" | "none";
-  defaultSyncSource: DefaultSyncSource;
-  configPath: string;
-  configWritable: boolean;
-}
 
 export interface PublicConfigStats {
   entryCount?: number;
@@ -44,7 +21,16 @@ export interface PublicConfigStats {
   lastImportStatus?: ImportStatus | null;
 }
 
+export interface GoogleOAuthConfig {
+  clientId: string | null;
+  clientSecret: string | null;
+  redirectUri: string | null;
+  publicBaseUrl: string | null;
+  configured: boolean;
+}
+
 let envLoaded = false;
+let ephemeralDevSecret: string | null = null;
 
 export function findProjectRoot(startDir?: string): string {
   let current = startDir ?? path.dirname(fileURLToPath(import.meta.url));
@@ -82,15 +68,17 @@ function cleanString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function isDefaultSyncSource(value: unknown): value is DefaultSyncSource {
+export function isProductionEnv(): boolean {
   return (
-    typeof value === "string" &&
-    (SYNC_SOURCES as readonly string[]).includes(value)
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PUBLIC_DOMAIN)
   );
 }
 
 export function getServerBindConfig(): { host: string; port: number } {
-  const host = cleanString(process.env.HOST) ?? DEFAULT_HOST;
+  const host =
+    cleanString(process.env.HOST) ??
+    (isProductionEnv() ? "0.0.0.0" : DEFAULT_HOST);
   const rawPort = cleanString(process.env.PORT);
   const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : DEFAULT_PORT;
   const port =
@@ -109,6 +97,15 @@ export function getConfigPath(overridePath?: string): string {
   return path.join(findProjectRoot(), ".deuxcer.local.json");
 }
 
+export function getDataDir(overrideDir?: string): string {
+  const explicit =
+    cleanString(overrideDir) ?? cleanString(process.env.DEUXCER_DATA_DIR);
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  return path.join(findProjectRoot(), "data");
+}
+
 export function getDbPath(overridePath?: string): string {
   const explicit =
     cleanString(overridePath) ?? cleanString(process.env.DEUXCER_DB_PATH);
@@ -118,7 +115,132 @@ export function getDbPath(overridePath?: string): string {
     }
     return path.resolve(explicit);
   }
+  return path.join(getDataDir(), "deuxcer.db");
+}
+
+export function getLegacyDbPath(overridePath?: string): string {
+  const explicit =
+    cleanString(overridePath) ??
+    cleanString(process.env.DEUXCER_LEGACY_DB_PATH) ??
+    cleanString(process.env.DEUXCER_DB_PATH);
+  if (explicit && explicit !== ":memory:" && !explicit.startsWith("file::memory:")) {
+    return path.resolve(explicit);
+  }
   return path.join(findProjectRoot(), "data", "deuxcer.db");
+}
+
+export function getEnvGdriveFolderUrl(): string | null {
+  return cleanString(process.env.DEUXCER_GDRIVE_FOLDER_URL);
+}
+
+/**
+ * Read-only lookup of a legacy `.deuxcer.local.json` file to migrate a previously
+ * saved Daylio Google Drive folder URL into per-user SQLite `app_settings`.
+ */
+export function readLegacyLocalGdriveUrl(configPath?: string): string | null {
+  try {
+    const resolved = getConfigPath(configPath);
+    if (!fs.existsSync(resolved)) {
+      return null;
+    }
+    const raw = fs.readFileSync(resolved, "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      return null;
+    }
+    const url = cleanString(parsed.gdriveFolderUrl);
+    if (url && /^https:\/\/drive\.google\.com\//i.test(url) && extractGdriveFolderId(url)) {
+      return url;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getGoogleOAuthConfig(
+  overrides?: Partial<{
+    clientId: string | null;
+    clientSecret: string | null;
+    redirectUri: string | null;
+    publicBaseUrl: string | null;
+  }>,
+): GoogleOAuthConfig {
+  const clientId =
+    overrides?.clientId !== undefined
+      ? cleanString(overrides.clientId)
+      : cleanString(process.env.GOOGLE_CLIENT_ID);
+  const clientSecret =
+    overrides?.clientSecret !== undefined
+      ? cleanString(overrides.clientSecret)
+      : cleanString(process.env.GOOGLE_CLIENT_SECRET);
+  const railwayDomain = cleanString(process.env.RAILWAY_PUBLIC_DOMAIN);
+  const publicBaseUrl =
+    overrides?.publicBaseUrl !== undefined
+      ? cleanString(overrides.publicBaseUrl)
+      : cleanString(process.env.PUBLIC_BASE_URL) ??
+        (railwayDomain ? `https://${railwayDomain}` : null);
+  const explicitRedirect =
+    overrides?.redirectUri !== undefined
+      ? cleanString(overrides.redirectUri)
+      : cleanString(process.env.GOOGLE_REDIRECT_URI);
+  const redirectUri =
+    explicitRedirect ??
+    (publicBaseUrl
+      ? `${publicBaseUrl.replace(/\/+$/, "")}/api/auth/google/callback`
+      : null);
+
+  return {
+    clientId,
+    clientSecret,
+    redirectUri,
+    publicBaseUrl: publicBaseUrl ? publicBaseUrl.replace(/\/+$/, "") : null,
+    configured: Boolean(clientId && clientSecret),
+  };
+}
+
+function getOrCreateEphemeralDevSecret(): string {
+  if (!ephemeralDevSecret) {
+    if (isProductionEnv()) {
+      console.warn(
+        "[DeuxCer Auth] WARNING: Neither TOKEN_ENCRYPTION_KEY nor SESSION_SECRET is set in production. Generating an ephemeral key; stored sessions and encrypted OAuth tokens will be invalidated on restart.",
+      );
+    }
+    ephemeralDevSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralDevSecret;
+}
+
+export function getSessionSecret(overrideSecret?: string): string {
+  const explicit =
+    cleanString(overrideSecret) ??
+    cleanString(process.env.SESSION_SECRET) ??
+    cleanString(process.env.TOKEN_ENCRYPTION_KEY);
+  if (explicit) {
+    return explicit;
+  }
+  return getOrCreateEphemeralDevSecret();
+}
+
+export function getTokenEncryptionKey(overrideKey?: string): Buffer {
+  const raw =
+    cleanString(overrideKey) ??
+    cleanString(process.env.TOKEN_ENCRYPTION_KEY) ??
+    cleanString(process.env.SESSION_SECRET) ??
+    getOrCreateEphemeralDevSecret();
+
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, "hex");
+  }
+  try {
+    const b64 = Buffer.from(raw, "base64");
+    if (b64.length === 32 && b64.toString("base64").replace(/=+$/, "") === raw.replace(/=+$/, "")) {
+      return b64;
+    }
+  } catch {
+    // Fall through to SHA-256 key derivation.
+  }
+  return crypto.createHash("sha256").update(`deuxcer-token-key:${raw}`, "utf8").digest();
 }
 
 export function extractGdriveFolderId(url: string): string | null {
@@ -132,19 +254,6 @@ export function extractGdriveFolderId(url: string): string | null {
     return idParamMatch[1];
   }
   return null;
-}
-
-export function redactLocalPathHint(folderPath: string | null): string | null {
-  const cleaned = cleanString(folderPath);
-  if (!cleaned) {
-    return null;
-  }
-  const normalized = cleaned.replace(/\\/g, "/").replace(/\/+$/, "");
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 2) {
-    return parts.join("/");
-  }
-  return `…/${parts.slice(-2).join("/")}`;
 }
 
 export function redactGdriveUrlHint(url: string | null): string | null {
@@ -168,6 +277,9 @@ export function redactSecrets(
 ): string {
   let result = text
     .replace(/AIza[A-Za-z0-9_-]{8,}/g, "[REDACTED]")
+    .replace(/ya29\.[A-Za-z0-9._-]+/g, "[REDACTED]")
+    .replace(/1\/\/[A-Za-z0-9._-]+/g, "[REDACTED]")
+    .replace(/GOCSPX-[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/sk-[A-Za-z0-9_-]{12,}/g, "[REDACTED]")
     .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
     .replace(/[A-Za-z]:\\Users\\[^\\\s"']+/gi, "[USER_HOME]")
@@ -182,220 +294,6 @@ export function redactSecrets(
     }
   }
   return result;
-}
-
-export function readLocalConfigFile(configPath: string): LocalConfigFile {
-  try {
-    if (!fs.existsSync(configPath)) {
-      return {};
-    }
-    const raw = fs.readFileSync(configPath, "utf8");
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object") {
-      return {};
-    }
-
-    const out: LocalConfigFile = {};
-    if (typeof parsed.localFolderPath === "string") {
-      out.localFolderPath = parsed.localFolderPath;
-    }
-    if (typeof parsed.gdriveFolderUrl === "string") {
-      out.gdriveFolderUrl = parsed.gdriveFolderUrl;
-    }
-    if (isDefaultSyncSource(parsed.defaultSyncSource)) {
-      out.defaultSyncSource = parsed.defaultSyncSource;
-    }
-    if (typeof parsed.updatedAt === "string") {
-      out.updatedAt = parsed.updatedAt;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function writeLocalConfigFile(
-  configPath: string,
-  data: LocalConfigFile,
-): void {
-  const dir = path.dirname(configPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  fs.renameSync(tmpPath, configPath);
-  try {
-    fs.chmodSync(configPath, 0o600);
-  } catch {
-    // Windows ACLs may ignore POSIX chmod; safe to continue.
-  }
-}
-
-function isConfigWritable(configPath: string): boolean {
-  try {
-    const dir = path.dirname(configPath);
-    if (fs.existsSync(configPath)) {
-      fs.accessSync(configPath, fs.constants.W_OK);
-      return true;
-    }
-    if (fs.existsSync(dir)) {
-      fs.accessSync(dir, fs.constants.W_OK);
-      return true;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function getEffectiveConfig(overridePath?: string): EffectiveConfig {
-  const configPath = getConfigPath(overridePath);
-  const local = readLocalConfigFile(configPath);
-
-  const fileFolder = cleanString(local.localFolderPath);
-  const envFolder = cleanString(process.env.DEUXCER_LOCAL_FOLDER);
-  const localFolderPath = fileFolder ?? envFolder;
-  const localFolderSource: "file" | "env" | "none" = fileFolder
-    ? "file"
-    : envFolder
-      ? "env"
-      : "none";
-
-  const fileGdrive = cleanString(local.gdriveFolderUrl);
-  const envGdrive = cleanString(process.env.DEUXCER_GDRIVE_FOLDER_URL);
-  const gdriveFolderUrl = fileGdrive ?? envGdrive;
-  const gdriveUrlSource: "file" | "env" | "none" = fileGdrive
-    ? "file"
-    : envGdrive
-      ? "env"
-      : "none";
-
-  const defaultSyncSource: DefaultSyncSource = isDefaultSyncSource(
-    local.defaultSyncSource,
-  )
-    ? local.defaultSyncSource
-    : "auto";
-
-  return {
-    localFolderPath,
-    localFolderSource,
-    gdriveFolderUrl,
-    gdriveUrlSource,
-    defaultSyncSource,
-    configPath,
-    configWritable: isConfigWritable(configPath),
-  };
-}
-
-export function getPublicConfigState(
-  overridePath?: string,
-  stats?: PublicConfigStats,
-): ConfigPublicState {
-  const eff = getEffectiveConfig(overridePath);
-  return {
-    localFolderConfigured: Boolean(eff.localFolderPath),
-    localFolderHint: redactLocalPathHint(eff.localFolderPath),
-    localFolderSource: eff.localFolderSource,
-    gdriveFolderConfigured: Boolean(eff.gdriveFolderUrl),
-    gdriveFolderHint: redactGdriveUrlHint(eff.gdriveFolderUrl),
-    gdriveUrlSource: eff.gdriveUrlSource,
-    defaultSyncSource: eff.defaultSyncSource,
-    configWritable: eff.configWritable,
-    entryCount: stats?.entryCount ?? 0,
-    dayCount: stats?.dayCount ?? 0,
-    moodCount: stats?.moodCount ?? 0,
-    unmappedMoodCount: stats?.unmappedMoodCount ?? 0,
-    activityCount: stats?.activityCount ?? 0,
-    scaleCount: stats?.scaleCount ?? 0,
-    lastImportAt: stats?.lastImportAt ?? null,
-    lastImportStatus: stats?.lastImportStatus ?? null,
-  };
-}
-
-export function saveLocalConfig(
-  overridePath: string | undefined,
-  patch: ConfigSourcesUpdateRequest,
-  stats?: PublicConfigStats,
-): ConfigPublicState {
-  const configPath = getConfigPath(overridePath);
-  const existing = readLocalConfigFile(configPath);
-  const next: LocalConfigFile = { ...existing };
-
-  if (patch.localFolderPath !== undefined) {
-    if (patch.localFolderPath === null || patch.localFolderPath.trim() === "") {
-      delete next.localFolderPath;
-    } else {
-      const trimmed = patch.localFolderPath.trim();
-      if (/[\r\n\0]/.test(trimmed)) {
-        throw new HttpDomainError(
-          makeBadRequestError(
-            "Invalid local folder path",
-            "Local folder path must not contain line breaks or null bytes.",
-          ),
-        );
-      }
-      next.localFolderPath = trimmed;
-    }
-  }
-
-  if (patch.gdriveFolderUrl !== undefined) {
-    if (patch.gdriveFolderUrl === null || patch.gdriveFolderUrl.trim() === "") {
-      delete next.gdriveFolderUrl;
-    } else {
-      const trimmed = patch.gdriveFolderUrl.trim();
-      if (!/^https:\/\/drive\.google\.com\//i.test(trimmed)) {
-        throw new HttpDomainError(
-          makeBadRequestError(
-            "Invalid Google Drive folder URL",
-            "Google Drive folder URL must start with https://drive.google.com/.",
-            [
-              "Copy the shareable link of your Daylio exports folder from Google Drive.",
-              "Ensure the folder is shared with link access ('Anyone with the link can view').",
-            ],
-          ),
-        );
-      }
-      if (!extractGdriveFolderId(trimmed)) {
-        throw new HttpDomainError(
-          makeBadRequestError(
-            "Missing Google Drive folder ID",
-            "Could not extract a folder ID from the provided Google Drive URL.",
-            ["Use a URL shaped like https://drive.google.com/drive/folders/<FOLDER_ID>."],
-          ),
-        );
-      }
-      next.gdriveFolderUrl = trimmed;
-    }
-  }
-
-  if (patch.defaultSyncSource !== undefined) {
-    if (!isDefaultSyncSource(patch.defaultSyncSource)) {
-      throw new HttpDomainError(
-        makeBadRequestError(
-          "Invalid default sync source",
-          `defaultSyncSource must be one of: ${SYNC_SOURCES.join(", ")}.`,
-        ),
-      );
-    }
-    next.defaultSyncSource = patch.defaultSyncSource;
-  }
-
-  next.updatedAt = new Date().toISOString();
-  writeLocalConfigFile(configPath, next);
-  return getPublicConfigState(overridePath, stats);
-}
-
-export function deleteLocalConfig(
-  overridePath?: string,
-  stats?: PublicConfigStats,
-): ConfigPublicState {
-  const configPath = getConfigPath(overridePath);
-  if (fs.existsSync(configPath)) {
-    fs.unlinkSync(configPath);
-  }
-  return getPublicConfigState(overridePath, stats);
 }
 
 export class HttpDomainError extends Error {
@@ -445,6 +343,35 @@ export function makeConflictError(
     message,
     steps: ["Use a unique identifier or update the existing record."],
     httpStatusHint: 409,
+  };
+}
+
+export function makeAuthRequiredError(
+  message = "Sign in with Google to access your private Live journal database.",
+): ActionableError {
+  return {
+    code: "AUTH_REQUIRED",
+    title: "Sign in required",
+    message,
+    steps: [
+      "Click 'Sign in with Google' to open your personal DeuxCer workspace.",
+      "Or switch to Demo mode to explore sample data without signing in.",
+    ],
+    httpStatusHint: 401,
+  };
+}
+
+export function makeReauthRequiredError(
+  message = "Your Google Drive backup authorization expired or was revoked. Please sign in with Google again.",
+): ActionableError {
+  return {
+    code: "REAUTH_REQUIRED",
+    title: "Google reconnection required",
+    message,
+    steps: [
+      "Sign in with Google again to refresh Google Drive App Backup access.",
+    ],
+    httpStatusHint: 401,
   };
 }
 

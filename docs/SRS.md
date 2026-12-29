@@ -3,9 +3,9 @@
 | Field | Value |
 | --- | --- |
 | **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
-| **Version** | `1.8` |
-| **Status** | Verified & Reconciled — Phases 1–4 Implemented |
-| **Date** | 2026-12-26 |
+| **Version** | `1.9` |
+| **Status** | Verified & Reconciled — Phases 1–5 Implemented |
+| **Date** | 2026-12-29 |
 | **Module Path** | `deuxcer/` |
 | **Sibling Modules** | `Notion Testing` (`Ultimate Tasks 3.0`, `5173`/`3456`), `Events Tracker` (`LRT Events Tracker`, `5174`/`3457`) |
 
@@ -29,10 +29,11 @@
 
 | Phase | Scope | Key Deliverables |
 | --- | --- | --- |
-| **Phase 1 (MVP)** | Core Analytics & Explorer | Resilient Daylio CSV parser, UI upload + local folder + Google Drive URL sync, Demo mode, Settings (moods, headers, regex metrics, activity `+/-` mood offsets), KPI/Trend/Activity/Scale dashboard, FTS5 Journal & Bullet Explorer |
+| **Phase 1 (MVP)** | Core Analytics & Explorer | Resilient Daylio CSV parser, UI upload + Google Drive URL sync (local folder sync removed in v1.9), Demo mode, Settings (moods, headers, regex metrics, activity `+/-` mood offsets), KPI/Trend/Activity/Scale dashboard, FTS5 Journal & Bullet Explorer |
 | **Phase 2** | Entities & Life Events | Local ONNX NER + alias dictionary engine, **Entity Cleanup Prompt Relay** (zero-key copy-paste relay w/ pre-filtering, clustering, priority batches, privacy slider, confidence-tiered diff & batch undo), entity curation (merge, alias, re-type, blocklist, manual tag), entity analytics, daily `Significant events today:` stream + curated multi-day Life Events with mood impact |
 | **Phase 3** | Personal Wiki | Opt-in Wikipedia-style pages per Entity & Life Event (zero pages by default), top-level `Wiki` hub w/ staleness filter, split-anatomy read view (auto-TOC, declarative React Markdown, sticky live auto-computed infobox + revisable `Info` key-value facts), TipTap WYSIWYG rich-text editor w/ raw Markdown toggle & `[[` autocomplete, 5-template Wiki Prompt Relay (mandatory Lead Paragraph, `"Personality"` in Person template, draggable & keyboard-accessible heading order, persistent global custom instructions, hybrid-excerpted & salience-ranked evidence packing w/ `Full Days`, `Pin Full Date`, default `Bullet Cap = All`, live token meter, Full Draft vs. `+N new mentions` Incremental Update, diff preview), active `[[Wiki-Links]]` + uncreated "red links" + clickable tight `[1][2]` Day Reader citations + live backlinks, and revision history w/ 1-click restore |
 | **Phase 4** | Glass-Box RAG Prompt Generator | Fixed bottom-right floating **`Ask`** button opening a modal (accessible from any tab) focused 100% on prompt generation + **Saved Query Presets** (zero chat threads, zero reply paste-back, zero cloud API keys); transparent editable **Retrieval Plan** (instant `< 15 ms` deterministic planner + optional `Expand with Local Ollama`); optional/progressive day-level + Wiki local ONNX embeddings (`005_rag_generator`, deterministic `local-hash-v1` fallback when ONNX weights are unavailable) fusing semantic similarity with bullet-level FTS5 via RRF; 1-hop bidirectional journal cross-reference following; toggleable **Stats Snapshot**; **Wiki-First Compression**; reused Wiki Prompt Relay packing controls (default `Bullet Cap = All`) + collapsible **Retrieved Evidence Preview** with 1-click Exclude & Full Day pins |
+| **Phase 5** | Google OAuth, Per-User Isolation & Drive App Backup | Open Google Sign-In OAuth 2.0 (PKCE S256, `openid email profile drive.appdata`, no email allowlist) gating Live mode while keeping Demo mode public; per-user SQLite tenant pool (`<dataDir>/users/<subHash>/deuxcer.db`) + central `auth.db` with AES-256-GCM encrypted OAuth tokens and hashed HTTP-only sessions; cross-device Google Drive `appDataFolder` backup (`deuxcer-backup.db.gz` + `deuxcer-manifest.json`) with auto-pull on sign-in, ~15s debounced auto-backup, conflict resolution banner, manual backup/restore upload & download, one-click legacy local DB migration, and removal of Local Folder sync |
 
 ---
 
@@ -107,8 +108,8 @@ $$\text{AdjustedDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} \text{AdjustedE
 | ID | Requirement |
 | --- | --- |
 | `FR-ING-01` | **UI CSV Upload:** Users can upload or drag-and-drop a `daylio_export*.csv` file in the web UI for immediate parsing and incremental import. |
-| `FR-ING-02` | **Local Folder Sync:** Users can configure a local directory path (e.g., Google Drive for Desktop on Windows); Sync selects the newest file matching `YYYY_MM_DD` in filename (falling back to latest modified CSV) and imports it completely offline. |
-| `FR-ING-03` | **Google Drive Folder URL Sync:** Users can configure a link-shared Google Drive folder URL in Settings; Sync discovers and downloads the newest dated (`YYYY_MM_DD`) CSV export natively in Node.js without Python or `gdown`. |
+| `FR-ING-02` | **Local Folder Sync *(Removed in v1.9)*:** Local folder path configuration and scanning are removed from Settings, Import Modal, backend config, and shared sync sources so DeuxCer deploys cleanly on cloud hosts (e.g., Railway). Historical `'local_folder'` values in migrated `import_runs` rows remain readable for audit history. |
+| `FR-ING-03` | **Google Drive Folder URL Sync (Separate from App Backup):** Users can configure a link-shared Google Drive folder URL per user in Settings (persisted in SQLite `app_settings` under `sync.gdrive_folder_url`, keeping OAuth scopes strictly non-sensitive `drive.appdata`); Sync discovers and downloads the newest dated (`YYYY_MM_DD`) CSV export natively in Node.js without Python or `gdown`. |
 | `FR-ING-04` | **Non-Destructive Incremental Upsert & Audit Log:** Each sync/import runs inside a SQLite transaction, records an `import_runs` audit entry (source, timestamp, rows added, updated, unchanged, skipped, `UNMAPPED_MOOD` warnings, and deduplicated `UNMAPPED_HEADER` warnings for unrecognized colon-terminated `<b>`/`<strong>` section headers), and preserves all user curations. |
 | `FR-ING-05` | **Demo / Sample Mode:** Ships with an isolated, realistic synthetic sample dataset toggleable from the UI (mirroring sibling apps) so layouts and charts can be explored without touching live personal journals. Config, sync source hints, import history, and settings reads (`?mode=demo`) are strictly isolated from the live database. |
 | `FR-ING-06` | **In-Place Re-Parse:** When parsing rules (mood mappings, bullet headers, regex metrics) change in Settings, users can trigger a one-click re-parse over stored raw entries without re-uploading CSV files. |
@@ -117,7 +118,7 @@ $$\text{AdjustedDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} \text{AdjustedE
 
 | ID | Requirement |
 | --- | --- |
-| `FR-CFG-01` | **Sync Sources:** Configure and test local folder path and Google Drive folder URL; inspect last sync status and history. |
+| `FR-CFG-01` | **Sync & Account Settings:** Configure and test the per-user link-shared Google Drive Daylio CSV folder URL (stored in SQLite `app_settings`), inspect last import status, manage Google Account & Cross-Device App Backup (sync/restore/download/upload), and optionally claim a legacy local DB when running locally. |
 | `FR-CFG-02` | **Mood Mapping Editor:** View, add, and edit mood-name-to-score (`1–5`) mappings, with a prominent banner/resolver for any unmapped moods detected during import. |
 | `FR-CFG-03` | **Activity Mood Offset Editor:** Searchable list of all known activities allowing manual `+/-` numeric mood offsets (unset defaults to `0`), quick single-row or global reset, and immediate effect on Adjusted Mood calculations. |
 | `FR-CFG-04` | **Template & Regex Metric Editor:** Edit bullet section header-to-type mappings and custom regex metric extraction rules (name, pattern, min/max, unit). |
@@ -187,6 +188,17 @@ $$\text{AdjustedDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} \text{AdjustedE
 | `FR-RAG-05` | **Reused Prompt Relay Packing Controls & Live Token Meter:** Reuses `wikiPromptRelay.ts` packing mechanics directly (always expanded with emerald `is-accent` active pills): **Bullet Cap** (`25 / 50 / 100 / All`, **default `All`**), **Focused Excerpts vs. Full Bullets**, **Full Days** (`0 / 5 / 10 / 20`, default `10`) + **Pin Full Date**, **Live Estimated Token Meter**, and a one-click copy-ready prompt box. |
 | `FR-RAG-06` | **Collapsible "Retrieved Evidence Preview":** Displayed between the editable Retrieval Plan and the Copy Prompt box, listing each matched day/bullet with match-reason badges (`Keyword` / `Semantic` / `Entity` / `Cross-Ref`), clickable dates opening the **Day Reader Drawer**, and 1-click **Exclude (`×`)** or **Full Day** pin actions before copying. |
 
+### 4.8 Phase 5 — Google Authentication, Per-User Isolation & Drive App Backup (`v1.9`)
+
+| ID | Requirement |
+| --- | --- |
+| `FR-AUTH-01` | **Open Google Sign-In OAuth 2.0 (Live Gated, Demo Public):** Live mode (`/api/deuxcer/*` when `mode=live`) requires an authenticated Google session (`401 AUTH_REQUIRED` when unauthenticated), open to any Google account with no email allowlist. Demo mode (`?mode=demo`) remains public and strictly read-only. OAuth uses Authorization Code + PKCE S256 + single-use `oauth_states` and requests only `openid email profile https://www.googleapis.com/auth/drive.appdata`. |
+| `FR-AUTH-02` | **Per-User Tenant Isolation & Encrypted Token Storage:** Each authenticated Google `sub` owns an isolated SQLite database at `<dataDir>/users/<sha256(sub).slice(0,32)>/deuxcer.db` managed via an LRU `UserDbManager` pool with per-user `AsyncJobRunner` and exclusive DB lock/swap. Central `<dataDir>/auth.db` stores `users`, SHA-256 hashed HTTP-only sessions (`SameSite=Lax`, `Secure` over HTTPS), `oauth_states`, AES-256-GCM encrypted Google refresh/access tokens, and `user_sync_state`. |
+| `FR-AUTH-03` | **Google Drive `appDataFolder` Cross-Device Backup & Conflict Resolution:** Stores compressed atomic SQLite snapshots (`deuxcer-backup.db.gz`, created via `VACUUM INTO` after stripping transient `background_jobs`) alongside `deuxcer-manifest.json` (`revision`, `sha256`, `entryCount`, `updatedAt`, `schemaVersion`) in the user's hidden Google Drive `appDataFolder`. Automatically pulls newer cloud backups on sign-in, schedules a ~15s debounced auto-backup after every Live mutation and background job completion, detects concurrent divergence via optimistic revision checks, and surfaces a non-destructive conflict prompt (`Use Cloud Backup`, `Overwrite Cloud with Local`, or `Download Local Copy`). |
+| `FR-AUTH-04` | **Manual Backup/Restore & Legacy Local DB Migration:** Settings → **Sync & Account** provides manual `Backup Now`, `Restore from Cloud`, `Download Backup (.db.gz)`, and `Restore from File (.db / .db.gz)` (strictly validating SQLite header, DeuxCer schema, and `PRAGMA integrity_check` before atomic swap). When running locally with an existing legacy `data/deuxcer.db`, signed-in users see a one-click **"Import existing local DB"** migration CTA that copies the legacy DB into their tenant slot (leaving the legacy file untouched) and migrates any saved `gdriveFolderUrl` from `.deuxcer.local.json`. |
+| `FR-AUTH-05` | **Signed-Out Landing UX & Account Popover:** Signed-out visitors automatically load **Demo Mode** so they can explore DeuxCer immediately. Clicking **Live** or **Sign in with Google** opens `SignInModal` / triggers OAuth. When signed in, the header displays an **Account & Cloud Sync** trigger with sync status indicator, manual backup/pull actions, Settings shortcut, and Sign Out. |
+| `FR-AUTH-06` | **Railway & Reverse-Proxy Readiness:** Express enables `trust proxy`, binds `0.0.0.0` on Railway, exposes `authMode` / `googleOAuthConfigured` on `/api/health`, and supports configurable `DEUXCER_DATA_DIR`, `PUBLIC_BASE_URL`, `SESSION_SECRET`, and `TOKEN_ENCRYPTION_KEY`. |
+
 ---
 
 ## 5. Non-Functional Requirements & Super-App Integration
@@ -197,16 +209,18 @@ $$\text{AdjustedDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} \text{AdjustedE
 flowchart LR
   subgraph Sources["Data Sources"]
     CSV["UI CSV Upload"]
-    Local["Local Folder (Drive Desktop)"]
-    GDrive["Google Drive Folder URL"]
+    GDrive["Google Drive Folder URL (Daylio CSV)"]
+    AppBackup["Google Drive appDataFolder (Per-User Backup)"]
     Demo["Sample Demo Dataset"]
   end
 
   subgraph Core["DeuxCer Backend (Node.js / Express 5)"]
+    Auth["Google OAuth 2.0 + auth.db"]
     Ingest["Resilient Parser & Upsert"]
-    DB[("SQLite (WAL + FTS5)")]
-    API["/api/deuxcer/* REST API"]
-    Jobs["Async Local ONNX Jobs (Phase 2 & 4)"]
+    DB[("Per-User SQLite Pool (WAL + FTS5)")]
+    Sync["Drive App Backup SyncManager"]
+    API["/api/auth/* & /api/deuxcer/*"]
+    Jobs["Per-User Async Local ONNX Jobs"]
   end
 
   subgraph UI["React 19 + Vite UI (dc- prefix)"]
@@ -214,19 +228,23 @@ flowchart LR
     P2["Phase 2: Entities & Life Events"]
     P3["Phase 3: Personal Wiki"]
     P4["Phase 4: Floating Ask Modal (RAG Generator)"]
+    P5["Phase 5: Sign-In, Account Menu & Conflict Banner"]
   end
 
   CSV --> Ingest
-  Local --> Ingest
   GDrive --> Ingest
   Demo --> API
+  Auth --> API
   Ingest --> DB
+  DB <--> Sync
+  Sync <--> AppBackup
   DB --> API
   DB <--> Jobs
   API --> P1
   API --> P2
   API --> P3
   API --> P4
+  API --> P5
 ```
 
 ### 5.2 Stack, Ports & Integration Standards
@@ -237,7 +255,7 @@ flowchart LR
 | **Module Isolation** | Folder: `deuxcer/` · Vite dev port: `5175` · Express port: `3458` · API mount: `/api/deuxcer/*` + `/api/health` · CSS class prefix: `dc-` |
 | **Visual Identity** | **Modernistic techno dark green** palette matching Daylio's dark-green aesthetic (deep pine-obsidian dark surfaces, crisp emerald/mint techno accents, sharp hairline borders) |
 | **Shared Design Grammar** | IBM Plex Sans + IBM Plex Mono (`tabular-nums`), nested radii (`4 / 8 / 12 / 16px`), signature `brand-notch` icon mark, `prefers-reduced-motion`, full keyboard focus visibility |
-| **Privacy & Security** | Local-only SQLite database (`data/deuxcer.db`, gitignored); zero mandatory external API keys; strict HTML sanitization; secret redaction in logs & public config endpoints |
+| **Privacy & Security** | Per-user isolated SQLite databases (`<dataDir>/users/<subHash>/deuxcer.db`, gitignored) backed up only to each user's private Google Drive `appDataFolder`; AES-256-GCM encrypted OAuth tokens at rest; SHA-256 hashed HTTP-only session cookies; strict HTML sanitization; secret/token redaction in logs & public config endpoints |
 | **Performance** | Incremental import of `1,000+` rows `< 2s`; dashboard/filter API queries `< 150ms`; FTS5 search `< 100ms`; transactional writes; non-blocking async jobs for NER & embeddings |
 | **Accessibility & Responsiveness** | Desktop-first analytical layout responsive down to tablet widths (`768px`); WCAG AA contrast on dark-green surfaces (`--dc-text-muted: #8ca69a`, capped correlation alpha); shared `useModalFocusTrap` hook across all dialogs/drawers (initial focus, Tab trap, top-layer Escape, return focus); inline confirmation banners for destructive mutations; keyboard-accessible charts, tables, and tablists; semantic HTML, ARIA labels, and accessible SVG chart summaries |
 
@@ -246,7 +264,7 @@ flowchart LR
 ## 6. Out of Scope
 
 - Native daily journal authoring/editing replacing Daylio (DeuxCer is companion-first).
-- Multi-user authentication, cloud database hosting, or native mobile apps.
+- Native mobile apps, shared/collaborative workspaces, or local filesystem folder sync (removed in `v1.9`).
 - **Deferred / Excluded from Phase 4 (Glass-Box RAG Prompt Generator):**
   - Saved chat conversation threads (`rag_conversations` / `rag_messages`) and AI reply paste-back.
   - Cloud LLM API key management or in-app cloud answer synthesis.
@@ -258,12 +276,13 @@ flowchart LR
 
 ---
 
-## 7. Implementation & Audit Status (Phases 1–4 Reconciled)
+## 7. Implementation & Audit Status (Phases 1–5 Reconciled)
 
-All four phases (`FR-ING-01..06`, `FR-CFG-01..05`, `FR-STAT-01..09`, `FR-EXP-01..07`, `FR-ENT-01..06`, `FR-EVT-01..04`, `FR-WIKI-01..07`, and `FR-RAG-01..06`) are **implemented, audited, and reconciled** as of `v1.8`:
+All five phases (`FR-ING-01..06`, `FR-CFG-01..05`, `FR-STAT-01..09`, `FR-EXP-01..07`, `FR-ENT-01..06`, `FR-EVT-01..04`, `FR-WIKI-01..07`, `FR-RAG-01..06`, and `FR-AUTH-01..06`) are **implemented, audited, and reconciled** as of `v1.9`:
 
 - [x] **Phase 1 / 1.1 — Core Analytics & Explorer:** Unified `FilterStrip` (multi-select Activities, `Day/Wk/Mo` hidden on Explorer), `UNMAPPED_HEADER` import warning, strict Demo Mode isolation (`/config`, `/imports/history`, `/settings/*`), Pearson `r` correlation matrix.
 - [x] **Phase 2 — Entities & Life Events:** Zero-key copy-paste Cleanup Relay, inline confirmation banners for Delete/Blocklist/Merge/Mass Delete, daily mention heatmap w/ keyboard focus & legend.
 - [x] **Phase 3 — Personal Wiki:** Default `Bullet Cap = All`, `"Personality"` Person heading, draggable + keyboard `←`/`→` heading reordering, `Full Days` + `Pin Full Date`, plain-text `Info` rule, `hyphens: auto` on justified text, caret-anchored `[[` autocomplete, dirty-state protection.
 - [x] **Phase 4 — Glass-Box RAG Prompt Generator:** Floating bottom-right `Ask` button & modal, `moodFilter`/`bulletTypes` cleanly removed from Retrieval Plan & presets, `local-hash-v1` offline fallback embedder, 6-bullet conversational Answering Guidelines, default `Bullet Cap = All`, always-expanded emerald `is-accent` packing pills.
-- [x] **Shared Accessibility & Contrast:** `useModalFocusTrap` across all 7 dialogs/drawers, WCAG AA contrast (`--dc-text-muted: #8ca69a`, muted `.dc-btn-primary:disabled`), and dynamic `--dc-topbar-height` sticky header clearance.
+- [x] **Shared Accessibility & Contrast:** `useModalFocusTrap` across all dialogs/drawers, WCAG AA contrast (`--dc-text-muted: #8ca69a`, muted `.dc-btn-primary:disabled`), and dynamic `--dc-topbar-height` sticky header clearance.
+- [x] **Phase 5 — Google OAuth, Per-User Isolation & Drive `appDataFolder` Sync:** Open Google Sign-In (`openid email profile drive.appdata`), per-user SQLite LRU pool + `auth.db` (AES-256-GCM tokens, hashed HTTP-only sessions), `appDataFolder` gzip backup + manifest with auto-pull, 15s debounced auto-backup, conflict resolution, manual `.db`/`.db.gz` upload/download, one-click legacy local DB migration, signed-out auto-Demo UX, and Local Folder removal.

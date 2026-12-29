@@ -16,11 +16,11 @@ export interface ImportModalProps {
   history: ImportRunRecord[];
   historyLoading: boolean;
   activeRun: ImportRunRecord | null;
-  busyAction: "upload" | "local_folder" | "gdrive" | "reparse" | null;
+  busyAction: "upload" | "gdrive" | "reparse" | null;
   error: ActionableError | null;
   onClose: () => void;
   onUploadCsv: (filename: string, csvText: string) => Promise<void>;
-  onSync: (source: "local_folder" | "gdrive") => Promise<void>;
+  onSync: (source: "gdrive") => Promise<void>;
   onReparse: () => Promise<void>;
   onSwitchToLive: () => void;
   onOpenSettings: (tab?: "sync" | "moods" | "activities" | "parsing") => void;
@@ -388,65 +388,7 @@ export function ImportModal({
                   border: "1px solid var(--dc-border-hairline)",
                   borderRadius: "var(--dc-radius-control)",
                   background: "var(--dc-bg-card)",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontWeight: 500,
-                      fontSize: 13,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                    }}
-                  >
-                    <Icon name="folder" size={14} />
-                    Local Folder
-                  </div>
-                  <div
-                    className="dc-field-hint dc-mono"
-                    style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {config?.localFolderConfigured
-                      ? config.localFolderHint ?? "Configured"
-                      : "Not configured"}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="dc-btn dc-btn-secondary dc-btn-sm"
-                  disabled={writesDisabled}
-                  onClick={() => {
-                    if (!config?.localFolderConfigured) {
-                      onClose();
-                      onOpenSettings("sync");
-                    } else {
-                      void onSync("local_folder");
-                    }
-                  }}
-                >
-                  {busyAction === "local_folder"
-                    ? "Syncing…"
-                    : config?.localFolderConfigured
-                      ? "Sync Local Folder"
-                      : "Configure"}
-                </button>
-              </div>
-
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  padding: "10px 12px",
-                  border: "1px solid var(--dc-border-hairline)",
-                  borderRadius: "var(--dc-radius-control)",
-                  background: "var(--dc-bg-card)",
+                  gridColumn: "1 / -1",
                 }}
               >
                 <div style={{ minWidth: 0 }}>
@@ -460,7 +402,7 @@ export function ImportModal({
                     }}
                   >
                     <Icon name="cloud" size={14} />
-                    Google Drive
+                    Google Drive (Daylio CSV Folder)
                   </div>
                   <div
                     className="dc-field-hint dc-mono"

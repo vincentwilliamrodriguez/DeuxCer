@@ -166,7 +166,7 @@ export function AskRagModal({
         planRagQueryApi("", mode),
         fetchRagPresets(mode),
         fetchRagEmbeddingsStatus(mode),
-        fetchRagOllamaConfig(),
+        fetchRagOllamaConfig(mode),
       ]);
       setCatalog(planBoot.catalog);
       setPresets(presetsRes.presets);

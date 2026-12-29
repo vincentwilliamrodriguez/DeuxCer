@@ -12,27 +12,45 @@ const SAMPLE_CSV = [
   '2026-12-15,21:00,good,gym,Energy: 6/7 points,Main Day 2,"<div><b>Accomplishments for today:</b><ol><li>Completed code review thoroughly.</li></ol></div>"',
 ].join("\n");
 
+const MOCK_GDRIVE_EMBED_HTML = `
+  <div id="entry-1AbCdEfGhIjKlMnOpQrStUvWxYz01">
+    <a href="https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz01/view">
+      <div class="flip-entry-title">daylio_export_2026_12_15.csv</div>
+    </a>
+  </div>
+`;
+
 describe("REST API routes integration", () => {
   let tmpDir: string;
-  let localCsvDir: string;
   let appInstance: AppInstance;
   let server: http.Server;
   let baseUrl: string;
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "deuxcer-api-test-"));
-    localCsvDir = path.join(tmpDir, "exports");
-    fs.mkdirSync(localCsvDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(localCsvDir, "daylio_export_2026_12_15.csv"),
-      SAMPLE_CSV,
-      "utf8",
-    );
+
+    const mockGdriveFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("embeddedfolderview")) {
+        return new Response(MOCK_GDRIVE_EMBED_HTML, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (url.includes("export=download")) {
+        return new Response(SAMPLE_CSV, {
+          status: 200,
+          headers: { "Content-Type": "text/csv" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
 
     appInstance = createApp({
       dbPath: path.join(tmpDir, "test.db"),
       configPath: path.join(tmpDir, "config.json"),
       clientDistDir: path.join(tmpDir, "nonexistent-dist"),
+      gdriveFetch: mockGdriveFetch,
     });
 
     await new Promise<void>((resolve) => {
@@ -53,8 +71,22 @@ describe("REST API routes integration", () => {
   it("serves health check and starts with empty live DB", async () => {
     const res = await fetch(`${baseUrl}/api/health`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; dbReady: boolean; entryCount: number };
-    expect(body).toEqual({ ok: true, status: "ok", dbReady: true, entryCount: 0 });
+    const body = (await res.json()) as {
+      ok: boolean;
+      status: string;
+      dbReady: boolean;
+      entryCount: number;
+      authMode: string;
+      googleOAuthConfigured: boolean;
+    };
+    expect(body).toEqual({
+      ok: true,
+      status: "ok",
+      dbReady: true,
+      entryCount: 0,
+      authMode: "none",
+      googleOAuthConfigured: false,
+    });
   });
 
   it("uploads CSV via JSON and multipart, records history, and reparses", async () => {
@@ -224,18 +256,41 @@ describe("REST API routes integration", () => {
     });
     expect(badRegexRes.status).toBe(400);
 
-    // Config sources + local folder test
+    // Local folder sync is removed (rejected with 400)
+    const badLocalSave = await fetch(`${baseUrl}/api/deuxcer/config/sources`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ localFolderPath: "/tmp/removed" }),
+    });
+    expect(badLocalSave.status).toBe(400);
+
+    const badLocalTest = await fetch(`${baseUrl}/api/deuxcer/config/sources/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: "local_folder" }),
+    });
+    expect(badLocalTest.status).toBe(400);
+
+    // Config sources + per-user SQLite Google Drive folder URL test
+    const gdriveUrl =
+      "https://drive.google.com/drive/folders/1FolderIdAbCdEfGhIjKlMnOp";
     const cfgSave = await fetch(`${baseUrl}/api/deuxcer/config/sources`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ localFolderPath: localCsvDir }),
+      body: JSON.stringify({ gdriveFolderUrl: gdriveUrl }),
     });
     expect(cfgSave.status).toBe(200);
+    const cfgSaveBody = (await cfgSave.json()) as {
+      ok: boolean;
+      data: { gdriveFolderConfigured: boolean; gdriveUrlSource: string };
+    };
+    expect(cfgSaveBody.data.gdriveFolderConfigured).toBe(true);
+    expect(cfgSaveBody.data.gdriveUrlSource).toBe("db");
 
     const cfgTest = await fetch(`${baseUrl}/api/deuxcer/config/sources/test`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source: "local_folder" }),
+      body: JSON.stringify({ source: "gdrive" }),
     });
     expect(cfgTest.status).toBe(200);
     const cfgTestBody = (await cfgTest.json()) as {
@@ -246,21 +301,17 @@ describe("REST API routes integration", () => {
     expect(cfgTestBody.data.latestFilename).toBe("daylio_export_2026_12_15.csv");
     expect(cfgTestBody.data.detectedDate).toBe("2026-12-15");
 
-    // Demo mode /config must NOT leak live configured folder/Drive hints (FR-ING-05)
+    // Demo mode /config must NOT leak live configured Drive hints (FR-ING-05)
     const demoCfgRes = await fetch(`${baseUrl}/api/deuxcer/config?mode=demo`);
     expect(demoCfgRes.status).toBe(200);
     const demoCfgBody = (await demoCfgRes.json()) as {
       ok: boolean;
       data: {
-        localFolderConfigured: boolean;
-        localFolderHint: string | null;
         gdriveFolderConfigured: boolean;
         gdriveFolderHint: string | null;
         configWritable: boolean;
       };
     };
-    expect(demoCfgBody.data.localFolderConfigured).toBe(false);
-    expect(demoCfgBody.data.localFolderHint).toBeNull();
     expect(demoCfgBody.data.gdriveFolderConfigured).toBe(false);
     expect(demoCfgBody.data.gdriveFolderHint).toBeNull();
     expect(demoCfgBody.data.configWritable).toBe(false);

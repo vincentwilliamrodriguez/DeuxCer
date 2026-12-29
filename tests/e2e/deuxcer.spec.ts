@@ -4,8 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { createApp, type AppInstance } from "../../server/src/app.js";
+import { initializeDatabase } from "../../server/src/db/connection.js";
 import { createHeuristicNerAdapter } from "../../server/src/entities/nerExtractor.js";
+import { ingestCsvText } from "../../server/src/ingestion/ingestService.js";
 import { createDeterministicHashEmbeddingAdapter } from "../../server/src/rag/ragEmbeddings.js";
+import type { DriveAppDataClient } from "../../server/src/sync/driveAppDataClient.js";
+import type { CloudSyncManifest } from "../../shared/types.js";
 
 const E2E_CSV = [
   "full_date,time,mood,activities,scales,note_title,note",
@@ -883,6 +887,219 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
       /Personal Wiki Context/,
     );
     await page.getByTestId("rag-close-btn").click();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Phase 5 Auth, Cloud Sync & Local Folder Removal E2E", () => {
+  let tmpDir: string;
+  let legacyDbPath: string;
+  let appInstance: AppInstance;
+  let server: http.Server;
+  let baseUrl: string;
+  let remoteBucket: {
+    backupGz: Buffer;
+    manifest: CloudSyncManifest;
+    modifiedTime: string;
+  } | null = null;
+
+  test.beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "deuxcer-e2e-auth-"));
+    legacyDbPath = path.join(tmpDir, "legacy.db");
+
+    const legDb = initializeDatabase(legacyDbPath);
+    ingestCsvText(legDb, {
+      csvText: E2E_CSV,
+      sourceType: "upload",
+      sourceLabel: "legacy_seed.csv",
+    });
+    legDb.close();
+
+    const mockDrive: DriveAppDataClient = {
+      async readManifest() {
+        if (!remoteBucket) return null;
+        return {
+          fileId: "manifest-e2e",
+          manifest: remoteBucket.manifest,
+          modifiedTime: remoteBucket.modifiedTime,
+        };
+      },
+      async downloadBackupGz() {
+        if (!remoteBucket) return null;
+        return {
+          fileId: "backup-e2e",
+          data: Buffer.from(remoteBucket.backupGz),
+          modifiedTime: remoteBucket.modifiedTime,
+        };
+      },
+      async uploadBackupAndManifest(_userId, backupGz, manifest) {
+        const modifiedTime = new Date().toISOString();
+        remoteBucket = {
+          backupGz: Buffer.from(backupGz),
+          manifest: { ...manifest },
+          modifiedTime,
+        };
+        return {
+          backupFileId: "backup-e2e",
+          manifestFileId: "manifest-e2e",
+          modifiedTime,
+        };
+      },
+    };
+
+    appInstance = createApp({
+      authMode: "google",
+      dataDir: path.join(tmpDir, "data"),
+      legacyDbPath,
+      allowLegacyClaim: true,
+      clientDistDir: path.resolve("dist/client"),
+      oauthConfig: {
+        clientId: "e2e-client-id",
+        clientSecret: "e2e-client-secret",
+        redirectUri: "http://127.0.0.1/api/auth/google/callback",
+        publicBaseUrl: "http://127.0.0.1",
+      },
+      driveClient: mockDrive,
+      syncDebounceMs: 60_000,
+    });
+
+    await new Promise<void>((resolve) => {
+      server = appInstance.app.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    appInstance.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("Signed-out visitors auto-load Demo mode and clicking Live opens SignInModal with zero console errors", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("mode-demo")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("summary-cards")).toBeVisible();
+    await expect(page.getByTestId("header-sign-in-btn")).toBeVisible();
+
+    // Clicking Live opens SignInModal instead of hitting 401
+    await page.getByTestId("mode-live").click();
+    await expect(page.getByTestId("sign-in-modal")).toBeVisible();
+    await expect(page.getByTestId("signin-google-link")).toHaveAttribute(
+      "href",
+      /\/api\/auth\/google\/start/,
+    );
+    await page.getByTestId("signin-continue-demo-btn").click();
+    await expect(page.getByTestId("sign-in-modal")).toBeHidden();
+
+    // Settings modal opens cleanly in Demo mode without Local Folder UI
+    await page.getByTestId("settings-btn").click();
+    await expect(page.getByTestId("settings-cloud-backup-card")).toBeVisible();
+    await expect(page.getByTestId("settings-daylio-csv-card")).toBeVisible();
+    await expect(page.locator("#dc-local-folder-input")).toHaveCount(0);
+    await page.getByRole("button", { name: "Close settings modal" }).click();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Signed-in user claims legacy local DB, backs up to Drive, resolves conflict, sees zero Local Folder UI, and signs out", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const { user, sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-e2e-user-1",
+      email: "e2e.user@example.com",
+      name: "E2E User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    await page.context().addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
+
+    // Empty live DB displays one-click legacy local DB import CTA
+    await expect(page.getByTestId("empty-claim-legacy-btn")).toBeVisible();
+    await page.getByTestId("empty-claim-legacy-btn").click();
+    await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
+
+    // Import modal has NO Local Folder card
+    await page.getByTestId("open-import-btn").click();
+    await expect(page.getByText("Sync Local Folder")).toHaveCount(0);
+    await expect(
+      page.getByText("Google Drive (Daylio CSV Folder)"),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Close import modal" }).click();
+
+    // Back up via Account popover -> status becomes Cloud Synced
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-menu-popover")).toBeVisible();
+    await page.getByTestId("account-backup-now-btn").click();
+    await expect(page.getByTestId("account-menu-btn")).toContainText(
+      "Cloud Synced",
+    );
+
+    // Simulate another device advancing Drive revision + local edit -> conflict banner appears
+    remoteBucket = {
+      ...remoteBucket!,
+      manifest: { ...remoteBucket!.manifest, revision: 99, entryCount: 4 },
+    };
+    appInstance.syncManager!.markDirty(user.id, user.googleSub);
+    await page.getByTestId("account-menu-btn").click();
+    await page.getByTestId("account-backup-now-btn").click();
+    await expect(page.getByTestId("sync-conflict-banner")).toBeVisible();
+
+    // Resolve conflict by choosing Use Cloud Backup
+    await page.getByTestId("conflict-use-cloud-btn").click();
+    await expect(page.getByTestId("sync-conflict-banner")).toBeHidden();
+    await expect(page.getByTestId("account-menu-btn")).toContainText(
+      "Cloud Synced",
+    );
+
+    // Sign out returns to Demo mode and shows Sign in with Google button
+    await page.getByTestId("account-menu-btn").click();
+    await page.getByTestId("account-sign-out-btn").click();
+    await expect(page.getByTestId("header-sign-in-btn")).toBeVisible();
+    await expect(page.getByTestId("mode-demo")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

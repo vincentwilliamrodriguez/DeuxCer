@@ -1,4 +1,7 @@
+import { useEffect, useRef, useState } from "react";
 import type {
+  AuthMeResponse,
+  CloudSyncState,
   ConfigPublicState,
   DashboardMeta,
   DataMode,
@@ -20,10 +23,18 @@ export interface HeaderBarProps {
   meta: DashboardMeta | null;
   config: ConfigPublicState | null;
   syncing: boolean;
+  auth: AuthMeResponse | null;
+  cloudSync: CloudSyncState | null;
+  cloudSyncBusy: boolean;
   onOpenImport: () => void;
   onQuickSync: () => void;
   onOpenSettings: () => void;
+  onOpenSyncAccountSettings?: () => void;
   onOpenUnmappedMoods?: () => void;
+  onOpenSignIn: () => void;
+  onCloudPush: () => void;
+  onCloudPull: () => void;
+  onSignOut: () => void;
 }
 
 function formatSyncTime(iso: string | null | undefined): string {
@@ -53,6 +64,31 @@ function formatSyncTime(iso: string | null | undefined): string {
   })}`;
 }
 
+function getCloudStatusBadge(cloudSync: CloudSyncState | null): {
+  label: string;
+  dotClass: string;
+} {
+  if (!cloudSync) return { label: "Cloud", dotClass: "is-idle" };
+  switch (cloudSync.status) {
+    case "synced":
+      return { label: "Cloud Synced", dotClass: "is-live" };
+    case "syncing":
+      return { label: "Backing up…", dotClass: "is-demo" };
+    case "dirty":
+      return { label: "Pending backup", dotClass: "is-demo" };
+    case "conflict":
+      return { label: "Sync Conflict", dotClass: "is-error" };
+    case "reauth_required":
+      return { label: "Reconnect", dotClass: "is-error" };
+    case "error":
+      return { label: "Backup Error", dotClass: "is-error" };
+    case "disabled":
+      return { label: "Backup Off", dotClass: "is-idle" };
+    default:
+      return { label: "Cloud Ready", dotClass: "is-idle" };
+  }
+}
+
 export function HeaderBar({
   activeTab,
   onTabChange,
@@ -61,11 +97,45 @@ export function HeaderBar({
   meta,
   config,
   syncing,
+  auth,
+  cloudSync,
+  cloudSyncBusy,
   onOpenImport,
   onQuickSync,
   onOpenSettings,
+  onOpenSyncAccountSettings,
   onOpenUnmappedMoods,
+  onOpenSignIn,
+  onCloudPush,
+  onCloudPull,
+  onSignOut,
 }: HeaderBarProps) {
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(e.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [accountMenuOpen]);
+
   const tabOrder: ActiveViewTab[] = [
     "overview",
     "explorer",
@@ -93,6 +163,7 @@ export function HeaderBar({
       buttons?.[nextIdx]?.focus();
     }
   };
+
   const isDemo = mode === "demo";
   const totalEntries = meta?.totalEntriesInDb ?? config?.entryCount ?? 0;
   const totalDays = meta?.totalDaysInDb ?? config?.dayCount ?? 0;
@@ -113,6 +184,14 @@ export function HeaderBar({
     : totalEntries > 0
       ? "Live DB"
       : "Empty DB";
+
+  const showAuthControls = Boolean(auth?.authRequired);
+  const isSignedIn = Boolean(auth?.authenticated && auth?.user);
+  const cloudBadge = getCloudStatusBadge(cloudSync);
+  const userInitial = (auth?.user?.name || auth?.user?.email || "U")
+    .trim()
+    .charAt(0)
+    .toUpperCase();
 
   return (
     <header className="dc-topbar" data-testid="header-bar">
@@ -243,8 +322,8 @@ export function HeaderBar({
             }
             title={
               isDemo
-                ? "Switch to Live mode to sync from a configured source"
-                : "Sync latest Daylio CSV from configured source"
+                ? "Switch to Live mode to sync Daylio CSV from Google Drive"
+                : "Sync latest Daylio CSV from Google Drive folder URL"
             }
             data-testid="sync-btn"
           >
@@ -265,6 +344,240 @@ export function HeaderBar({
             <Icon name="sliders" size={14} />
             Settings
           </button>
+
+          {showAuthControls && !isSignedIn && (
+            <button
+              type="button"
+              className="dc-btn dc-btn-primary"
+              onClick={onOpenSignIn}
+              data-testid="header-sign-in-btn"
+            >
+              <Icon name="logIn" size={14} />
+              Sign in with Google
+            </button>
+          )}
+
+          {showAuthControls && isSignedIn && auth?.user && (
+            <div
+              ref={accountMenuRef}
+              style={{ position: "relative", display: "inline-flex" }}
+            >
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                onClick={() => setAccountMenuOpen((open) => !open)}
+                data-testid="account-menu-btn"
+                style={{ gap: 7, paddingLeft: 8, paddingRight: 10 }}
+              >
+                {auth.user.avatarUrl ? (
+                  <img
+                    src={auth.user.avatarUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: "50%",
+                      objectFit: "cover",
+                    }}
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: "50%",
+                      background: "var(--dc-accent-soft)",
+                      border: "1px solid var(--dc-accent-border)",
+                      color: "var(--dc-accent-text)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {userInitial}
+                  </span>
+                )}
+                <span
+                  className={`dc-status-dot ${cloudBadge.dotClass}`}
+                  aria-hidden="true"
+                />
+                <span style={{ fontSize: 12.5 }}>{cloudBadge.label}</span>
+                <Icon name="chevronDown" size={12} />
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="account-menu-popover"
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 6px)",
+                    right: 0,
+                    width: 280,
+                    zIndex: 80,
+                    background: "var(--dc-bg-raised)",
+                    border: "1px solid var(--dc-border-control)",
+                    borderRadius: "var(--dc-radius-card)",
+                    boxShadow: "var(--dc-shadow-popover)",
+                    padding: 12,
+                    display: "grid",
+                    gap: 10,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "grid",
+                      gap: 2,
+                      paddingBottom: 8,
+                      borderBottom: "1px solid var(--dc-border-hairline)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 13.5,
+                        color: "var(--dc-text-primary)",
+                      }}
+                    >
+                      {auth.user.name}
+                    </div>
+                    <div
+                      className="dc-mono"
+                      style={{
+                        fontSize: 11.5,
+                        color: "var(--dc-text-muted)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {auth.user.email}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        color: "var(--dc-text-secondary)",
+                      }}
+                    >
+                      <span>Google Drive Backup</span>
+                      <span
+                        className="dc-status-inline dc-mono"
+                        style={{ fontSize: 11.5 }}
+                      >
+                        <span
+                          className={`dc-status-dot ${cloudBadge.dotClass}`}
+                          aria-hidden="true"
+                        />
+                        {cloudBadge.label}
+                      </span>
+                    </div>
+                    <div
+                      className="dc-mono"
+                      style={{ fontSize: 11.5, color: "var(--dc-text-muted)" }}
+                    >
+                      {cloudSync?.lastSyncedAt
+                        ? formatSyncTime(cloudSync.lastSyncedAt)
+                        : "Not backed up yet"}
+                      {cloudSync?.remoteRevision
+                        ? ` · rev ${cloudSync.remoteRevision}`
+                        : ""}
+                    </div>
+                    {cloudSync?.lastError && (
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: "var(--dc-negative)",
+                          marginTop: 2,
+                        }}
+                      >
+                        {cloudSync.lastError}
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gap: 6,
+                      paddingTop: 6,
+                      borderTop: "1px solid var(--dc-border-hairline)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dc-btn dc-btn-secondary dc-btn-sm"
+                      disabled={cloudSyncBusy || !cloudSync?.enabled}
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onCloudPush();
+                      }}
+                      data-testid="account-backup-now-btn"
+                      style={{ justifyContent: "flex-start" }}
+                    >
+                      <Icon name="upload" size={13} />
+                      {cloudSyncBusy ? "Syncing…" : "Back up Now"}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dc-btn dc-btn-secondary dc-btn-sm"
+                      disabled={cloudSyncBusy || !cloudSync?.enabled}
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onCloudPull();
+                      }}
+                      data-testid="account-restore-cloud-btn"
+                      style={{ justifyContent: "flex-start" }}
+                    >
+                      <Icon name="cloud" size={13} />
+                      Restore from Cloud
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dc-btn dc-btn-quiet dc-btn-sm"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        (onOpenSyncAccountSettings ?? onOpenSettings)();
+                      }}
+                      style={{ justifyContent: "flex-start" }}
+                    >
+                      <Icon name="sliders" size={13} />
+                      Sync &amp; Account Settings
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dc-btn dc-btn-quiet dc-btn-sm"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onSignOut();
+                      }}
+                      data-testid="account-sign-out-btn"
+                      style={{
+                        justifyContent: "flex-start",
+                        color: "var(--dc-negative)",
+                      }}
+                    >
+                      <Icon name="logOut" size={13} />
+                      Sign Out
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </nav>
     </header>

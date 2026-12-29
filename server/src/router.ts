@@ -16,15 +16,16 @@ import {
   ENTITY_REVIEW_STATUSES,
   ENTITY_TYPES,
   LIFE_EVENT_CATEGORIES,
+  MAX_BACKUP_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   MOOD_MODES,
-  SYNC_SOURCES,
   TREND_GRANULARITIES,
   WIKI_TARGET_TYPES,
 } from "../../shared/constants.js";
 import type {
   ActivitiesUpdateRequest,
   ApiResult,
+  AuthUser,
   BlocklistAddRequest,
   BulkDeleteEntitiesRequest,
   BulletEntityAttachRequest,
@@ -32,6 +33,7 @@ import type {
   CleanupPriorityTier,
   CleanupPrivacyMode,
   CleanupRelayApplyRequest,
+  CloudSyncState,
   ConfigSourcesUpdateRequest,
   ConfigSourceTestRequest,
   CreateEntityRequest,
@@ -58,7 +60,6 @@ import type {
   RagOllamaTestRequest,
   ScaleFilterClause,
   SyncImportRequest,
-  SyncSource,
   TrendGranularity,
   UpdateEntityRequest,
   UpdateLifeEventRequest,
@@ -70,22 +71,21 @@ import type {
   WikiTargetType,
 } from "../../shared/types.js";
 import { buildDashboardResponse } from "./analytics/aggregator.js";
+import type { AuthDb } from "./auth/authDb.js";
+import { resolveAuthenticatedUser } from "./auth/authRouter.js";
 import {
-  getEffectiveConfig,
-  getPublicConfigState,
   HttpDomainError,
+  makeAuthRequiredError,
   makeBadRequestError,
   makeNotFoundError,
-  saveLocalConfig,
   toActionableError,
 } from "./config.js";
 import { createDemoDatabase } from "./db/sampleData.js";
+import type { UserDbManager } from "./db/userDbManager.js";
 import { fetchGdriveLatestCsv, testGdriveFolder } from "./ingestion/gdriveFetcher.js";
 import { ingestCsvText, reparseAllEntries } from "./ingestion/ingestService.js";
-import {
-  scanLocalFolderLatestCsv,
-  testLocalFolder,
-} from "./ingestion/localFolder.js";
+import { createCompressedSnapshot } from "./sync/dbSnapshot.js";
+import type { SyncManager } from "./sync/syncManager.js";
 import {
   getDayDetail,
   queryExplorer,
@@ -170,25 +170,31 @@ import {
 import { createJobRunner, type AsyncJobRunner } from "./jobs/index.js";
 import { listImportRuns } from "./repositories/importsRepository.js";
 import {
-  countConfigStats,
+  buildConfigPublicState,
+  getEffectiveGdriveFolderUrl,
   listActivitiesWithStats,
   listHeaderRules,
   listMetricRules,
   listMoods,
   resetAllActivityOffsets,
   saveParsingRules,
+  setStoredGdriveFolderUrl,
   updateActivityOffsets,
   upsertMoods,
 } from "./repositories/settingsRepository.js";
 
 export interface DeuxCerRouterOptions {
-  db: DatabaseSync;
+  authMode?: "google" | "none";
+  db?: DatabaseSync;
+  authDb?: AuthDb | null;
+  userDbManager?: UserDbManager | null;
+  syncManager?: SyncManager | null;
   demoDbFactory?: () => DatabaseSync;
-  configPath?: string;
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
   embeddingAdapter?: RagEmbeddingAdapter;
   ollamaFetch?: typeof fetch;
+  gdriveFetch?: typeof fetch;
   jobRunner?: AsyncJobRunner;
 }
 
@@ -429,6 +435,9 @@ function parseExplorerQuery(reqQuery: Request["query"]): ExplorerQuery {
 // ---------------------------------------------------------------------------
 
 function readRawRequestBody(req: Request, maxBytes: number): Promise<Buffer> {
+  if (req.readableEnded) {
+    return Promise.resolve(Buffer.alloc(0));
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -462,10 +471,11 @@ function readRawRequestBody(req: Request, maxBytes: number): Promise<Buffer> {
   });
 }
 
-function extractMultipartFile(
+function extractMultipartFileBuffer(
   rawBody: Buffer,
   contentType: string,
-): { filename: string; csvText: string } {
+  defaultFilename = "upload.bin",
+): { filename: string; buffer: Buffer } {
   const boundaryMatch = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
   const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2];
   if (!boundary) {
@@ -480,7 +490,7 @@ function extractMultipartFile(
   const boundaryMarker = Buffer.from(`--${boundary}`);
   let pos = rawBody.indexOf(boundaryMarker);
 
-  let fallbackPart: { filename: string; csvText: string } | null = null;
+  let fallbackPart: { filename: string; buffer: Buffer } | null = null;
 
   while (pos !== -1) {
     const partStart = pos + boundaryMarker.length;
@@ -535,12 +545,12 @@ function extractMultipartFile(
       const headersText = rawBody.subarray(headerStart, sepIdx).toString("utf8");
       const filenameMatch = /filename="([^"]*)"/i.exec(headersText);
       const nameMatch = /\bname="([^"]*)"/i.exec(headersText);
-      const bodyBuf = rawBody.subarray(sepIdx + sepLen, partEnd);
+      const bodyBuf = Buffer.from(rawBody.subarray(sepIdx + sepLen, partEnd));
 
       if (filenameMatch) {
         const parsed = {
-          filename: filenameMatch[1] || "upload.csv",
-          csvText: bodyBuf.toString("utf8"),
+          filename: filenameMatch[1] || defaultFilename,
+          buffer: bodyBuf,
         };
         if (nameMatch?.[1] === "file") {
           return parsed;
@@ -560,11 +570,23 @@ function extractMultipartFile(
 
   throw new HttpDomainError(
     makeBadRequestError(
-      "No CSV file found",
+      "No file found",
       "The multipart upload did not contain a file part.",
-      ["Select a valid Daylio .csv export file and try again."],
+      ["Select a valid file and try again."],
     ),
   );
+}
+
+function extractMultipartFile(
+  rawBody: Buffer,
+  contentType: string,
+): { filename: string; csvText: string } {
+  const { filename, buffer } = extractMultipartFileBuffer(
+    rawBody,
+    contentType,
+    "upload.csv",
+  );
+  return { filename, csvText: buffer.toString("utf8") };
 }
 
 // ---------------------------------------------------------------------------
@@ -593,18 +615,37 @@ function parsePositiveIntParam(raw: unknown, label: string): number {
   return n;
 }
 
+interface RequestTenantContext {
+  db: DatabaseSync;
+  jobRunner: AsyncJobRunner | null;
+  user: AuthUser | null;
+  isDemo: boolean;
+}
+
+interface LiveTenantContext {
+  db: DatabaseSync;
+  jobRunner: AsyncJobRunner;
+  user: AuthUser | null;
+}
+
 export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   const router = express.Router();
-  const { db, configPath } = options;
+  const authMode = options.authMode ?? (options.userDbManager ? "google" : "none");
+  const singleDb = options.db ?? null;
+  const authDb = options.authDb ?? null;
+  const userDbManager = options.userDbManager ?? null;
+  const syncManager = options.syncManager ?? null;
   const nowFn = options.now ?? (() => new Date());
   const demoFactory = options.demoDbFactory ?? (() => createDemoDatabase(nowFn()));
-  const jobRunner =
+  const singleJobRunner =
     options.jobRunner ??
-    createJobRunner(db, {
-      now: nowFn,
-      nerAdapter: options.nerAdapter,
-      embeddingAdapter: options.embeddingAdapter,
-    });
+    (singleDb
+      ? createJobRunner(singleDb, {
+          now: nowFn,
+          nerAdapter: options.nerAdapter,
+          embeddingAdapter: options.embeddingAdapter,
+        })
+      : null);
 
   let cachedDemoDb: DatabaseSync | null = null;
   function getDemoDb(): DatabaseSync {
@@ -614,8 +655,62 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     return cachedDemoDb;
   }
 
+  function resolveLiveContext(req: Request): LiveTenantContext {
+    assertNotDemoMutation(req);
+    if (authMode === "google") {
+      if (!authDb || !userDbManager) {
+        throw new HttpDomainError(makeAuthRequiredError());
+      }
+      const user = resolveAuthenticatedUser(req, authDb);
+      if (!user) {
+        throw new HttpDomainError(makeAuthRequiredError());
+      }
+      const tenant = userDbManager.getTenant(user.id, user.googleSub);
+      return {
+        db: tenant.db,
+        jobRunner: tenant.jobRunner,
+        user,
+      };
+    }
+
+    if (!singleDb || !singleJobRunner) {
+      throw new HttpDomainError({
+        code: "INTERNAL_ERROR",
+        title: "Database unavailable",
+        message: "Live database is not initialized.",
+        steps: ["Restart the server and try again."],
+        httpStatusHint: 500,
+      });
+    }
+    return { db: singleDb, jobRunner: singleJobRunner, user: null };
+  }
+
+  function resolveReadContext(req: Request): RequestTenantContext {
+    if (getDataMode(req) === "demo") {
+      return { db: getDemoDb(), jobRunner: null, user: null, isDemo: true };
+    }
+    const live = resolveLiveContext(req);
+    return { ...live, isDemo: false };
+  }
+
   function resolveDb(req: Request): DatabaseSync {
-    return getDataMode(req) === "demo" ? getDemoDb() : db;
+    return resolveReadContext(req).db;
+  }
+
+  function markLiveDirty(ctx: LiveTenantContext): void {
+    if (syncManager && ctx.user) {
+      syncManager.markDirty(ctx.user.id, ctx.user.googleSub);
+    }
+  }
+
+  function sendMutatedOk<T>(
+    res: Response,
+    ctx: LiveTenantContext,
+    data: T,
+    status = 200,
+  ): void {
+    markLiveDirty(ctx);
+    sendOk(res, data, status);
   }
 
   /**
@@ -623,12 +718,15 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
    * enqueue an incremental `rag_embed` job after Daylio syncs/uploads/reparses
    * that add or update journal rows (never triggering ONNX downloads when 0 vectors exist).
    */
-  function maybeEnqueueIncrementalRagEmbed(changedRows: number): void {
+  function maybeEnqueueIncrementalRagEmbed(
+    ctx: LiveTenantContext,
+    changedRows: number,
+  ): void {
     if (changedRows <= 0) return;
-    const storedModel = getStoredEmbeddingModel(db);
+    const storedModel = getStoredEmbeddingModel(ctx.db);
     if (!storedModel) return;
     try {
-      jobRunner.enqueueRagEmbed({
+      ctx.jobRunner.enqueueRagEmbed({
         scope: "new_only",
         engine:
           storedModel.modelName === "local-hash-v1" ? "deterministic" : "auto",
@@ -691,7 +789,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/imports/upload",
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
 
         let filename = "upload.csv";
@@ -730,14 +828,23 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
           );
         }
 
-        const run = ingestCsvText(db, {
-          csvText,
-          sourceType: "upload",
-          sourceLabel: filename,
-          now: nowFn,
-        });
-        maybeEnqueueIncrementalRagEmbed(run.rowsAdded + run.rowsUpdated);
-        sendOk(res, run, 200);
+        const runIngest = async () => {
+          const freshCtx = resolveLiveContext(req);
+          const run = ingestCsvText(freshCtx.db, {
+            csvText,
+            sourceType: "upload",
+            sourceLabel: filename,
+            now: nowFn,
+          });
+          maybeEnqueueIncrementalRagEmbed(freshCtx, run.rowsAdded + run.rowsUpdated);
+          return { freshCtx, run };
+        };
+
+        const { freshCtx, run } =
+          userDbManager && ctx.user
+            ? await userDbManager.withUserLock(ctx.user.id, runIngest)
+            : await runIngest();
+        sendMutatedOk(res, freshCtx, run, 200);
       } catch (err) {
         next(err);
       }
@@ -748,77 +855,55 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/imports/sync",
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
-        const body = (req.body ?? {}) as Partial<SyncImportRequest>;
-        const eff = getEffectiveConfig(configPath);
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as Partial<SyncImportRequest> & {
+          source?: string;
+        };
 
-        const requestedSource: SyncSource =
-          body.source && (SYNC_SOURCES as readonly string[]).includes(body.source)
-            ? body.source
-            : eff.defaultSyncSource;
-
-        let resolvedSource: "local_folder" | "gdrive";
-        if (requestedSource === "auto") {
-          if (eff.localFolderPath) {
-            resolvedSource = "local_folder";
-          } else if (eff.gdriveFolderUrl) {
-            resolvedSource = "gdrive";
-          } else {
-            throw new HttpDomainError(
-              makeBadRequestError(
-                "No sync source configured",
-                "Neither a local folder path nor a Google Drive folder URL is configured yet.",
-                [
-                  "Open Settings -> Sync & Import to configure a local export folder or Google Drive folder URL.",
-                  "Alternatively, upload a Daylio CSV export directly using Import.",
-                ],
-              ),
-            );
-          }
-        } else {
-          resolvedSource = requestedSource;
+        if (body.source && body.source !== "gdrive") {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Unsupported sync source",
+              `Sync source "${body.source}" is not supported. Use Google Drive folder URL ("gdrive") or upload a CSV directly.`,
+              [
+                "Open Settings -> Sync & Account to configure your link-shared Google Drive Daylio exports folder URL.",
+              ],
+            ),
+          );
         }
 
-        if (resolvedSource === "local_folder") {
-          if (!eff.localFolderPath) {
-            throw new HttpDomainError(
-              makeBadRequestError(
-                "Local folder not configured",
-                "Set a local Daylio exports folder path before syncing.",
-                ["Open Settings -> Sync & Import and save your local folder path."],
-              ),
-            );
-          }
-          const found = scanLocalFolderLatestCsv(eff.localFolderPath);
-          const run = ingestCsvText(db, {
-            csvText: found.csvText,
-            sourceType: "local_folder",
-            sourceLabel: found.filename,
-            now: nowFn,
-          });
-          maybeEnqueueIncrementalRagEmbed(run.rowsAdded + run.rowsUpdated);
-          sendOk(res, run);
-          return;
-        }
-
-        if (!eff.gdriveFolderUrl) {
+        const gdrive = getEffectiveGdriveFolderUrl(ctx.db);
+        if (!gdrive.url) {
           throw new HttpDomainError(
             makeBadRequestError(
               "Google Drive URL not configured",
               "Set a link-shared Google Drive folder URL before syncing.",
-              ["Open Settings -> Sync & Import and save your Google Drive folder URL."],
+              [
+                "Open Settings -> Sync & Account and save your Google Drive folder URL.",
+              ],
             ),
           );
         }
-        const fetched = await fetchGdriveLatestCsv(eff.gdriveFolderUrl);
-        const run = ingestCsvText(db, {
-          csvText: fetched.csvText,
-          sourceType: "gdrive",
-          sourceLabel: fetched.filename,
-          now: nowFn,
-        });
-        maybeEnqueueIncrementalRagEmbed(run.rowsAdded + run.rowsUpdated);
-        sendOk(res, run);
+        const fetched = await fetchGdriveLatestCsv(
+          gdrive.url,
+          options.gdriveFetch,
+        );
+        const runIngest = async () => {
+          const freshCtx = resolveLiveContext(req);
+          const run = ingestCsvText(freshCtx.db, {
+            csvText: fetched.csvText,
+            sourceType: "gdrive",
+            sourceLabel: fetched.filename,
+            now: nowFn,
+          });
+          maybeEnqueueIncrementalRagEmbed(freshCtx, run.rowsAdded + run.rowsUpdated);
+          return { freshCtx, run };
+        };
+        const { freshCtx, run } =
+          userDbManager && ctx.user
+            ? await userDbManager.withUserLock(ctx.user.id, runIngest)
+            : await runIngest();
+        sendMutatedOk(res, freshCtx, run);
       } catch (err) {
         next(err);
       }
@@ -829,10 +914,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/imports/reparse",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
-        const run = reparseAllEntries(db, nowFn);
-        maybeEnqueueIncrementalRagEmbed(run.rowsTotal);
-        sendOk(res, run);
+        const ctx = resolveLiveContext(req);
+        const run = reparseAllEntries(ctx.db, nowFn);
+        maybeEnqueueIncrementalRagEmbed(ctx, run.rowsTotal);
+        sendMutatedOk(res, ctx, run);
       } catch (err) {
         next(err);
       }
@@ -862,30 +947,8 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
 
   router.get("/config", (req: Request, res: Response, next: NextFunction) => {
     try {
-      const targetDb = resolveDb(req);
-      if (getDataMode(req) === "demo") {
-        const stats = countConfigStats(targetDb);
-        sendOk(res, {
-          localFolderConfigured: false,
-          localFolderHint: null,
-          localFolderSource: "none",
-          gdriveFolderConfigured: false,
-          gdriveFolderHint: null,
-          gdriveUrlSource: "none",
-          defaultSyncSource: "auto",
-          configWritable: false,
-          entryCount: stats.entryCount,
-          dayCount: stats.dayCount,
-          moodCount: stats.moodCount,
-          unmappedMoodCount: stats.unmappedMoodCount,
-          activityCount: stats.activityCount,
-          scaleCount: stats.scaleCount,
-          lastImportAt: stats.lastImportAt,
-          lastImportStatus: stats.lastImportStatus,
-        });
-        return;
-      }
-      sendOk(res, getPublicConfigState(configPath, countConfigStats(targetDb)));
+      const ctx = resolveReadContext(req);
+      sendOk(res, buildConfigPublicState(ctx.db, { isDemo: ctx.isDemo }));
     } catch (err) {
       next(err);
     }
@@ -895,10 +958,28 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/config/sources",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
-        const body = (req.body ?? {}) as ConfigSourcesUpdateRequest;
-        const saved = saveLocalConfig(configPath, body, countConfigStats(db));
-        sendOk(res, saved);
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as ConfigSourcesUpdateRequest & {
+          localFolderPath?: unknown;
+        };
+        if (body.localFolderPath !== undefined) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Local folder sync removed",
+              "Local folder sync is no longer supported. Configure a link-shared Google Drive folder URL or upload CSV exports directly.",
+            ),
+          );
+        }
+        if (body.gdriveFolderUrl !== undefined) {
+          setStoredGdriveFolderUrl(ctx.db, body.gdriveFolderUrl, nowFn);
+          sendMutatedOk(
+            res,
+            ctx,
+            buildConfigPublicState(ctx.db, { isDemo: false }),
+          );
+          return;
+        }
+        sendOk(res, buildConfigPublicState(ctx.db, { isDemo: false }));
       } catch (err) {
         next(err);
       }
@@ -909,25 +990,18 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/config/sources/test",
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const body = (req.body ?? {}) as Partial<ConfigSourceTestRequest>;
-        const eff = getEffectiveConfig(configPath);
-
-        if (body.source === "local_folder") {
-          const targetPath =
-            typeof body.value === "string" && body.value.trim().length > 0
-              ? body.value.trim()
-              : (eff.localFolderPath ?? "");
-          const result = testLocalFolder(targetPath);
-          sendOk(res, result);
-          return;
-        }
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as Partial<ConfigSourceTestRequest> & {
+          source?: string;
+        };
 
         if (body.source === "gdrive") {
+          const fallbackUrl = getEffectiveGdriveFolderUrl(ctx.db).url ?? "";
           const targetUrl =
             typeof body.value === "string" && body.value.trim().length > 0
               ? body.value.trim()
-              : (eff.gdriveFolderUrl ?? "");
-          const result = await testGdriveFolder(targetUrl);
+              : fallbackUrl;
+          const result = await testGdriveFolder(targetUrl, options.gdriveFetch);
           sendOk(res, result);
           return;
         }
@@ -935,9 +1009,236 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         throw new HttpDomainError(
           makeBadRequestError(
             "Invalid test source",
-            'source must be "local_folder" or "gdrive".',
+            'source must be "gdrive". Local folder sync has been removed.',
           ),
         );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Phase 5 — Cloud Sync (Google Drive appDataFolder Backup & Restore)
+  // -------------------------------------------------------------------------
+
+  router.get(
+    "/cloud-sync/status",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (!syncManager || !ctx.user) {
+          const disabled: CloudSyncState = {
+            status: "disabled",
+            enabled: false,
+            dirty: false,
+            pendingChanges: false,
+            lastSyncedAt: null,
+            lastPulledAt: null,
+            lastPushedAt: null,
+            localRevision: 0,
+            remoteRevision: null,
+            remoteModifiedAt: null,
+            remoteSizeBytes: null,
+            conflict: null,
+            lastError: null,
+          };
+          sendOk(res, disabled);
+          return;
+        }
+        sendOk(res, syncManager.getStatus(ctx.user.id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/push",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (!syncManager || !ctx.user) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Cloud backup unavailable",
+              "Sign in with Google to back up your data to Google Drive.",
+            ),
+          );
+        }
+        const force = Boolean((req.body as { force?: boolean } | undefined)?.force);
+        const result = await syncManager.push(ctx.user.id, ctx.user.googleSub, {
+          force,
+        });
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/pull",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (!syncManager || !ctx.user) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Cloud restore unavailable",
+              "Sign in with Google to restore your data from Google Drive.",
+            ),
+          );
+        }
+        const force = Boolean((req.body as { force?: boolean } | undefined)?.force);
+        const result = await syncManager.pull(ctx.user.id, ctx.user.googleSub, {
+          force,
+        });
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/resolve",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (!syncManager || !ctx.user) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Cloud sync unavailable",
+              "Sign in with Google to resolve cloud backup conflicts.",
+            ),
+          );
+        }
+        const body = (req.body ?? {}) as { resolution?: string };
+        if (body.resolution !== "keep_local" && body.resolution !== "use_cloud") {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Invalid conflict resolution",
+              'resolution must be "keep_local" or "use_cloud".',
+            ),
+          );
+        }
+        const result = await syncManager.resolveConflict(
+          ctx.user.id,
+          ctx.user.googleSub,
+          body.resolution,
+        );
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/cloud-sync/export",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        let gzBuffer: Buffer;
+        let filename: string;
+        if (syncManager && ctx.user) {
+          const exported = await syncManager.exportBackupGz(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          gzBuffer = exported.gzBuffer;
+          filename = exported.filename;
+        } else {
+          const snap = createCompressedSnapshot(ctx.db, nowFn);
+          gzBuffer = snap.gzBuffer;
+          filename = `deuxcer-backup-${nowFn().toISOString().slice(0, 10)}.db.gz`;
+        }
+        res.setHeader("Content-Type", "application/gzip");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${filename}"`,
+        );
+        res.setHeader("Cache-Control", "no-store");
+        res.status(200).send(gzBuffer);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/restore",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (!syncManager || !ctx.user) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Backup restore requires signed-in tenant",
+              "Sign in with Google to restore a .db or .db.gz backup into your workspace.",
+            ),
+          );
+        }
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        let fileBuffer: Buffer;
+
+        if (contentType.startsWith("multipart/form-data")) {
+          const rawBuf = await readRawRequestBody(req, MAX_BACKUP_UPLOAD_BYTES);
+          const extracted = extractMultipartFileBuffer(
+            rawBuf,
+            String(req.headers["content-type"] ?? ""),
+            "backup.db.gz",
+          );
+          fileBuffer = extracted.buffer;
+        } else if (Buffer.isBuffer(req.body)) {
+          fileBuffer = req.body;
+        } else if (
+          contentType.startsWith("application/json") ||
+          contentType.startsWith("text/") ||
+          req.readableEnded
+        ) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Invalid backup upload format",
+              "Upload a DeuxCer .db or .db.gz file using multipart/form-data or application/octet-stream.",
+              ["Select a .db or .db.gz backup file in Settings -> Sync & Account."],
+            ),
+          );
+        } else {
+          fileBuffer = await readRawRequestBody(req, MAX_BACKUP_UPLOAD_BYTES);
+        }
+
+        const result = await syncManager.restoreFromBuffer(
+          ctx.user.id,
+          ctx.user.googleSub,
+          fileBuffer,
+        );
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/claim-legacy",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (!syncManager || !ctx.user) {
+          throw new HttpDomainError(
+            makeBadRequestError(
+              "Sign in required",
+              "Sign in with Google before importing your existing local database.",
+            ),
+          );
+        }
+        const result = await syncManager.claimLegacyLocalDb(
+          ctx.user.id,
+          ctx.user.googleSub,
+        );
+        sendOk(res, result);
       } catch (err) {
         next(err);
       }
@@ -964,10 +1265,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/settings/moods",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as Partial<MoodsUpdateRequest>;
-        const result = upsertMoods(db, body.moods ?? [], nowFn);
-        sendOk(res, result);
+        const result = upsertMoods(ctx.db, body.moods ?? [], nowFn);
+        sendMutatedOk(res, ctx, result);
       } catch (err) {
         next(err);
       }
@@ -991,10 +1292,12 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/settings/activities",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as Partial<ActivitiesUpdateRequest>;
         if (body.resetAll === true) {
-          sendOk(res, { activities: resetAllActivityOffsets(db, nowFn) });
+          sendMutatedOk(res, ctx, {
+            activities: resetAllActivityOffsets(ctx.db, nowFn),
+          });
           return;
         }
         const updates =
@@ -1007,7 +1310,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             ),
           );
         }
-        sendOk(res, { activities: updateActivityOffsets(db, updates, nowFn) });
+        sendMutatedOk(res, ctx, {
+          activities: updateActivityOffsets(ctx.db, updates, nowFn),
+        });
       } catch (err) {
         next(err);
       }
@@ -1033,9 +1338,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/settings/parsing",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as ParsingRulesUpdateRequest;
-        sendOk(res, saveParsingRules(db, body, nowFn));
+        sendMutatedOk(res, ctx, saveParsingRules(ctx.db, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1050,9 +1355,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/jobs/ner",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as NerJobRequest;
-        const job = jobRunner.enqueueNer({
+        const job = ctx.jobRunner.enqueueNer({
           scope: body.scope === "all" ? "all" : "new_only",
           engine:
             body.engine === "onnx" ||
@@ -1073,11 +1378,12 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
       const limitRaw = parseOptionalNumber(req.query.limit);
       const limit =
         limitRaw !== undefined ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 20;
-      if (getDataMode(req) === "demo") {
+      const ctx = resolveReadContext(req);
+      if (ctx.isDemo || !ctx.jobRunner) {
         sendOk(res, { jobs: [] });
         return;
       }
-      sendOk(res, { jobs: jobRunner.listJobs(limit) });
+      sendOk(res, { jobs: ctx.jobRunner.listJobs(limit) });
     } catch (err) {
       next(err);
     }
@@ -1086,7 +1392,8 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   router.get("/jobs/:id", (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id ?? "").trim();
-      const job = getDataMode(req) === "demo" ? null : jobRunner.getStatus(id);
+      const ctx = resolveReadContext(req);
+      const job = ctx.isDemo || !ctx.jobRunner ? null : ctx.jobRunner.getStatus(id);
       if (!job) {
         throw new HttpDomainError(
           makeNotFoundError("Job not found", `No background job found with id "${id}".`),
@@ -1102,9 +1409,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/jobs/:id/cancel",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = String(req.params.id ?? "").trim();
-        sendOk(res, jobRunner.cancel(id));
+        sendOk(res, ctx.jobRunner.cancel(id));
       } catch (err) {
         next(err);
       }
@@ -1157,9 +1464,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/cleanup-relay/apply",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as CleanupRelayApplyRequest;
-        sendOk(res, applyCleanupPlan(db, body, nowFn));
+        sendMutatedOk(res, ctx, applyCleanupPlan(ctx.db, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1183,9 +1490,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/cleanup-relay/batches/:id/undo",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = String(req.params.id ?? "").trim();
-        sendOk(res, undoCleanupBatch(db, id, nowFn));
+        sendMutatedOk(res, ctx, undoCleanupBatch(ctx.db, id, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1212,9 +1519,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/blocklist",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as BlocklistAddRequest;
-        sendOk(res, addBlocklistEntry(db, body, nowFn), 201);
+        sendMutatedOk(res, ctx, addBlocklistEntry(ctx.db, body, nowFn), 201);
       } catch (err) {
         next(err);
       }
@@ -1225,9 +1532,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/blocklist/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "blocklist id");
-        sendOk(res, removeBlocklistEntry(db, id));
+        sendMutatedOk(res, ctx, removeBlocklistEntry(ctx.db, id));
       } catch (err) {
         next(err);
       }
@@ -1238,9 +1545,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/bulk-delete",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as BulkDeleteEntitiesRequest;
-        sendOk(res, bulkDeleteLowMentionEntities(db, body, nowFn));
+        sendMutatedOk(res, ctx, bulkDeleteLowMentionEntities(ctx.db, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1251,7 +1558,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/merge",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as Partial<MergeEntitiesRequest>;
         const sourceIds = Array.isArray(body.sourceIds)
           ? body.sourceIds.filter((n): n is number => Number.isInteger(n) && n > 0)
@@ -1265,7 +1572,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             makeBadRequestError("Target entity required", "Provide a valid targetId for merge."),
           );
         }
-        sendOk(res, mergeEntities(db, sourceIds, targetId, nowFn));
+        sendMutatedOk(res, ctx, mergeEntities(ctx.db, sourceIds, targetId, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1311,9 +1618,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
 
   router.post("/entities", (req: Request, res: Response, next: NextFunction) => {
     try {
-      assertNotDemoMutation(req);
+      const ctx = resolveLiveContext(req);
       const body = (req.body ?? {}) as CreateEntityRequest;
-      sendOk(res, createEntity(db, body, nowFn), 201);
+      sendMutatedOk(res, ctx, createEntity(ctx.db, body, nowFn), 201);
     } catch (err) {
       next(err);
     }
@@ -1340,10 +1647,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "entity id");
         const body = (req.body ?? {}) as UpdateEntityRequest;
-        sendOk(res, updateEntity(db, id, body, nowFn));
+        sendMutatedOk(res, ctx, updateEntity(ctx.db, id, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1354,9 +1661,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "entity id");
-        sendOk(res, deleteEntity(db, id));
+        sendMutatedOk(res, ctx, deleteEntity(ctx.db, id));
       } catch (err) {
         next(err);
       }
@@ -1367,9 +1674,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/:id/scan",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "entity id");
-        sendOk(res, scanEntityMentions(db, id, nowFn));
+        sendMutatedOk(res, ctx, scanEntityMentions(ctx.db, id, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1380,10 +1687,15 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/:id/aliases",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "entity id");
         const body = (req.body ?? {}) as { aliasText?: string };
-        sendOk(res, addEntityAlias(db, id, body.aliasText ?? "", "manual", nowFn), 201);
+        sendMutatedOk(
+          res,
+          ctx,
+          addEntityAlias(ctx.db, id, body.aliasText ?? "", "manual", nowFn),
+          201,
+        );
       } catch (err) {
         next(err);
       }
@@ -1394,10 +1706,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/entities/:id/aliases/:aliasId",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "entity id");
         const aliasId = parsePositiveIntParam(req.params.aliasId, "alias id");
-        sendOk(res, removeEntityAlias(db, id, aliasId));
+        sendMutatedOk(res, ctx, removeEntityAlias(ctx.db, id, aliasId));
       } catch (err) {
         next(err);
       }
@@ -1412,10 +1724,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/bullets/:bulletId/entities",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const bulletId = parsePositiveIntParam(req.params.bulletId, "bullet id");
         const body = (req.body ?? {}) as BulletEntityAttachRequest;
-        sendOk(res, attachEntityToBullet(db, bulletId, body, nowFn), 201);
+        sendMutatedOk(res, ctx, attachEntityToBullet(ctx.db, bulletId, body, nowFn), 201);
       } catch (err) {
         next(err);
       }
@@ -1426,10 +1738,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/bullets/:bulletId/entities/:entityId",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const bulletId = parsePositiveIntParam(req.params.bulletId, "bullet id");
         const entityId = parsePositiveIntParam(req.params.entityId, "entity id");
-        sendOk(res, detachEntityFromBullet(db, bulletId, entityId));
+        sendMutatedOk(res, ctx, detachEntityFromBullet(ctx.db, bulletId, entityId));
       } catch (err) {
         next(err);
       }
@@ -1500,9 +1812,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as CreateLifeEventRequest;
-        sendOk(res, createLifeEvent(db, body, nowFn), 201);
+        sendMutatedOk(res, ctx, createLifeEvent(ctx.db, body, nowFn), 201);
       } catch (err) {
         next(err);
       }
@@ -1531,10 +1843,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const body = (req.body ?? {}) as UpdateLifeEventRequest;
-        sendOk(res, updateLifeEvent(db, id, body, nowFn));
+        sendMutatedOk(res, ctx, updateLifeEvent(ctx.db, id, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1545,9 +1857,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
-        sendOk(res, deleteLifeEvent(db, id));
+        sendMutatedOk(res, ctx, deleteLifeEvent(ctx.db, id));
       } catch (err) {
         next(err);
       }
@@ -1558,7 +1870,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id/bullets",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const body = (req.body ?? {}) as { bulletId?: number };
         const bulletId =
@@ -1570,7 +1882,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             makeBadRequestError("bulletId required", "Provide a positive integer bulletId."),
           );
         }
-        sendOk(res, linkBulletToLifeEvent(db, id, bulletId, nowFn));
+        sendMutatedOk(res, ctx, linkBulletToLifeEvent(ctx.db, id, bulletId, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1581,10 +1893,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id/bullets/:bulletId",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const bulletId = parsePositiveIntParam(req.params.bulletId, "bullet id");
-        sendOk(res, unlinkBulletFromLifeEvent(db, id, bulletId));
+        sendMutatedOk(res, ctx, unlinkBulletFromLifeEvent(ctx.db, id, bulletId));
       } catch (err) {
         next(err);
       }
@@ -1595,7 +1907,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id/entities",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const body = (req.body ?? {}) as { entityId?: number };
         const entityId =
@@ -1607,7 +1919,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             makeBadRequestError("entityId required", "Provide a positive integer entityId."),
           );
         }
-        sendOk(res, linkEntityToLifeEvent(db, id, entityId, nowFn));
+        sendMutatedOk(res, ctx, linkEntityToLifeEvent(ctx.db, id, entityId, nowFn));
       } catch (err) {
         next(err);
       }
@@ -1618,10 +1930,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id/entities/:entityId",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const entityId = parsePositiveIntParam(req.params.entityId, "entity id");
-        sendOk(res, unlinkEntityFromLifeEvent(db, id, entityId));
+        sendMutatedOk(res, ctx, unlinkEntityFromLifeEvent(ctx.db, id, entityId));
       } catch (err) {
         next(err);
       }
@@ -1632,10 +1944,15 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id/aliases",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const body = (req.body ?? {}) as { aliasText?: string };
-        sendOk(res, addLifeEventAlias(db, id, body.aliasText ?? "", nowFn), 201);
+        sendMutatedOk(
+          res,
+          ctx,
+          addLifeEventAlias(ctx.db, id, body.aliasText ?? "", nowFn),
+          201,
+        );
       } catch (err) {
         next(err);
       }
@@ -1646,10 +1963,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/events/life/:id/aliases/:aliasId",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "life event id");
         const aliasId = parsePositiveIntParam(req.params.aliasId, "alias id");
-        sendOk(res, deleteLifeEventAlias(db, id, aliasId));
+        sendMutatedOk(res, ctx, deleteLifeEventAlias(ctx.db, id, aliasId));
       } catch (err) {
         next(err);
       }
@@ -1705,7 +2022,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
 
   router.post("/wiki", (req: Request, res: Response, next: NextFunction) => {
     try {
-      assertNotDemoMutation(req);
+      const ctx = resolveLiveContext(req);
       const body = (req.body ?? {}) as Partial<CreateWikiPageRequest>;
       const targetType =
         body.targetType === "entity" || body.targetType === "life_event"
@@ -1729,7 +2046,12 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         firstQueryString(req.query.moodMode)?.trim().toLowerCase() === "raw"
           ? "raw"
           : "adjusted";
-      sendOk(res, createOrGetWikiPage(db, targetType, targetId, nowFn, moodMode), 201);
+      sendMutatedOk(
+        res,
+        ctx,
+        createOrGetWikiPage(ctx.db, targetType, targetId, nowFn, moodMode),
+        201,
+      );
     } catch (err) {
       next(err);
     }
@@ -1754,17 +2076,17 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/wiki/settings",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as WikiSettingsUpdateRequest;
         const customInstructions =
           typeof body.customInstructions === "string"
-            ? setWikiCustomInstructions(db, body.customInstructions, nowFn)
-            : getWikiCustomInstructions(db);
+            ? setWikiCustomInstructions(ctx.db, body.customInstructions, nowFn)
+            : getWikiCustomInstructions(ctx.db);
         const typography =
           body.typography && typeof body.typography === "object"
-            ? setWikiTypographySettings(db, body.typography, nowFn)
-            : getWikiTypographySettings(db);
-        sendOk(res, { customInstructions, typography });
+            ? setWikiTypographySettings(ctx.db, body.typography, nowFn)
+            : getWikiTypographySettings(ctx.db);
+        sendMutatedOk(res, ctx, { customInstructions, typography });
       } catch (err) {
         next(err);
       }
@@ -1827,14 +2149,14 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
 
   router.put("/wiki/:id", (req: Request, res: Response, next: NextFunction) => {
     try {
-      assertNotDemoMutation(req);
+      const ctx = resolveLiveContext(req);
       const id = parsePositiveIntParam(req.params.id, "wiki page id");
       const body = (req.body ?? {}) as UpdateWikiPageRequest;
       const moodMode: MoodMode =
         firstQueryString(req.query.moodMode)?.trim().toLowerCase() === "raw"
           ? "raw"
           : "adjusted";
-      sendOk(res, updateWikiPage(db, id, body, nowFn, moodMode));
+      sendMutatedOk(res, ctx, updateWikiPage(ctx.db, id, body, nowFn, moodMode));
     } catch (err) {
       next(err);
     }
@@ -1844,9 +2166,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/wiki/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "wiki page id");
-        sendOk(res, deleteWikiPage(db, id));
+        sendMutatedOk(res, ctx, deleteWikiPage(ctx.db, id));
       } catch (err) {
         next(err);
       }
@@ -1871,14 +2193,18 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/wiki/:id/revisions/:revId/restore",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "wiki page id");
         const revId = parsePositiveIntParam(req.params.revId, "revision id");
         const moodMode: MoodMode =
           firstQueryString(req.query.moodMode)?.trim().toLowerCase() === "raw"
             ? "raw"
             : "adjusted";
-        sendOk(res, restoreWikiRevision(db, id, revId, nowFn, moodMode));
+        sendMutatedOk(
+          res,
+          ctx,
+          restoreWikiRevision(ctx.db, id, revId, nowFn, moodMode),
+        );
       } catch (err) {
         next(err);
       }
@@ -1952,7 +2278,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/plan/ollama-expand",
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const targetDb = resolveDb(req);
+        const ctx = resolveReadContext(req);
         const body = (req.body ?? {}) as Partial<RagOllamaExpandRequest>;
         const question = typeof body.question === "string" ? body.question.trim() : "";
         if (!question) {
@@ -1963,8 +2289,8 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             ),
           );
         }
-        const cfg = getRagOllamaConfig(db);
-        const catalog = loadPlannerCatalog(targetDb);
+        const cfg = getRagOllamaConfig(ctx.db);
+        const catalog = loadPlannerCatalog(ctx.db);
         const currentPlan = sanitizeRagPlan(body.currentPlan);
         const expanded = await expandPlanWithOllama(
           question,
@@ -2034,12 +2360,12 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/embeddings/status",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        const targetDb = resolveDb(req);
+        const ctx = resolveReadContext(req);
         const activeJob =
-          getDataMode(req) === "live"
-            ? jobRunner.getActiveJobByKind("rag_embed")
+          !ctx.isDemo && ctx.jobRunner
+            ? ctx.jobRunner.getActiveJobByKind("rag_embed")
             : null;
-        sendOk(res, getRagEmbeddingsStatus(targetDb, activeJob));
+        sendOk(res, getRagEmbeddingsStatus(ctx.db, activeJob));
       } catch (err) {
         next(err);
       }
@@ -2050,9 +2376,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/embeddings/index",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as RagEmbedJobRequest;
-        const job = jobRunner.enqueueRagEmbed({
+        const job = ctx.jobRunner.enqueueRagEmbed({
           scope: body.scope === "all" ? "all" : "new_only",
           engine:
             body.engine === "onnx" || body.engine === "deterministic"
@@ -2082,9 +2408,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/presets",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as CreateRagPresetRequest;
-        sendOk(res, createRagPreset(db, body, nowFn), 201);
+        sendMutatedOk(res, ctx, createRagPreset(ctx.db, body, nowFn), 201);
       } catch (err) {
         next(err);
       }
@@ -2095,10 +2421,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/presets/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "preset id");
         const body = (req.body ?? {}) as UpdateRagPresetRequest;
-        sendOk(res, updateRagPreset(db, id, body, nowFn));
+        sendMutatedOk(res, ctx, updateRagPreset(ctx.db, id, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -2109,9 +2435,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/presets/:id",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "preset id");
-        sendOk(res, deleteRagPreset(db, id));
+        sendMutatedOk(res, ctx, deleteRagPreset(ctx.db, id));
       } catch (err) {
         next(err);
       }
@@ -2120,9 +2446,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
 
   router.get(
     "/rag/ollama-config",
-    (_req: Request, res: Response, next: NextFunction) => {
+    (req: Request, res: Response, next: NextFunction) => {
       try {
-        sendOk(res, getRagOllamaConfig(db));
+        const ctx = resolveReadContext(req);
+        sendOk(res, getRagOllamaConfig(ctx.db));
       } catch (err) {
         next(err);
       }
@@ -2133,9 +2460,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/ollama-config",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        assertNotDemoMutation(req);
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as Partial<RagOllamaConfig>;
-        sendOk(res, setRagOllamaConfig(db, body, nowFn));
+        sendMutatedOk(res, ctx, setRagOllamaConfig(ctx.db, body, nowFn));
       } catch (err) {
         next(err);
       }
@@ -2146,8 +2473,9 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     "/rag/ollama-config/test",
     async (req: Request, res: Response, next: NextFunction) => {
       try {
+        const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as Partial<RagOllamaTestRequest>;
-        const current = getRagOllamaConfig(db);
+        const current = getRagOllamaConfig(ctx.db);
         const baseUrl =
           typeof body.baseUrl === "string" && body.baseUrl.trim()
             ? body.baseUrl.trim()
@@ -2183,11 +2511,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
 
   router.use(
     (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-      const eff = getEffectiveConfig(configPath);
-      const { status, error } = toActionableError(err, [
-        eff.localFolderPath,
-        eff.gdriveFolderUrl,
-      ]);
+      const { status, error } = toActionableError(err);
       res.status(status).json({ ok: false, error } satisfies ApiResult<never>);
     },
   );

@@ -15,7 +15,22 @@ export const DEFAULT_MIN_SAMPLE = 3;
 export const DEFAULT_PAGE_SIZE = 25;
 export const MAX_PAGE_SIZE = 200;
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_BACKUP_UPLOAD_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_IMPORT_HISTORY_LIMIT = 20;
+
+export const GDRIVE_FOLDER_URL_SETTING_KEY = "sync.gdrive_folder_url";
+export const SESSION_COOKIE_NAME = "deuxcer_session";
+export const CLOUD_SYNC_DEBOUNCE_MS = 15_000;
+export const CLOUD_SYNC_STATUSES = [
+  "idle",
+  "syncing",
+  "synced",
+  "dirty",
+  "conflict",
+  "reauth_required",
+  "error",
+  "disabled",
+] as const;
 
 export const MOOD_SCORE_MIN = 1;
 export const MOOD_SCORE_MAX = 5;
@@ -46,7 +61,7 @@ export const DATE_RANGE_PRESET_LABELS: Record<
 export const TREND_GRANULARITIES = ["day", "week", "month"] as const;
 export const MOOD_MODES = ["adjusted", "raw"] as const;
 export const DATA_MODES = ["live", "demo"] as const;
-export const SYNC_SOURCES = ["local_folder", "gdrive", "auto"] as const;
+export const SYNC_SOURCES = ["gdrive"] as const;
 export const IMPORT_SOURCE_TYPES = [
   "upload",
   "local_folder",

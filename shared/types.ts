@@ -4,6 +4,7 @@ import type {
   CLEANUP_CONFIDENCE_LEVELS,
   CLEANUP_PRIORITY_TIERS,
   CLEANUP_PRIVACY_MODES,
+  CLOUD_SYNC_STATUSES,
   DATA_MODES,
   DATE_RANGE_PRESETS,
   ENTITY_ALIAS_SOURCES,
@@ -32,7 +33,7 @@ export type BulletType = (typeof BULLET_TYPES)[number];
 export type ImportSourceType = (typeof IMPORT_SOURCE_TYPES)[number];
 export type ImportStatus = (typeof IMPORT_STATUSES)[number];
 export type SyncSource = (typeof SYNC_SOURCES)[number];
-export type DefaultSyncSource = SyncSource;
+export type CloudSyncStatus = (typeof CLOUD_SYNC_STATUSES)[number];
 
 export type ErrorCode =
   | "BAD_REQUEST"
@@ -41,6 +42,8 @@ export type ErrorCode =
   | "VALIDATION_ERROR"
   | "SOURCE_UNREACHABLE"
   | "PARSE_ERROR"
+  | "AUTH_REQUIRED"
+  | "REAUTH_REQUIRED"
   | "INTERNAL_ERROR";
 
 export interface ActionableError {
@@ -61,6 +64,8 @@ export interface HealthResponse {
   status: "ok";
   dbReady: boolean;
   entryCount: number;
+  authMode?: "google" | "none";
+  googleOAuthConfigured?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -561,13 +566,9 @@ export interface SyncImportRequest {
 // ---------------------------------------------------------------------------
 
 export interface ConfigPublicState {
-  localFolderConfigured: boolean;
-  localFolderHint: string | null;
-  localFolderSource: "file" | "env" | "none";
   gdriveFolderConfigured: boolean;
   gdriveFolderHint: string | null;
-  gdriveUrlSource: "file" | "env" | "none";
-  defaultSyncSource: DefaultSyncSource;
+  gdriveUrlSource: "db" | "env" | "none";
   configWritable: boolean;
   entryCount: number;
   dayCount: number;
@@ -580,13 +581,11 @@ export interface ConfigPublicState {
 }
 
 export interface ConfigSourcesUpdateRequest {
-  localFolderPath?: string | null;
   gdriveFolderUrl?: string | null;
-  defaultSyncSource?: DefaultSyncSource;
 }
 
 export interface ConfigSourceTestRequest {
-  source: "local_folder" | "gdrive";
+  source: "gdrive";
   value?: string;
 }
 
@@ -1670,4 +1669,75 @@ export interface UpdateRagPresetRequest {
   question?: string;
   plan?: RagRetrievalPlan;
   options?: RagPresetOptions;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Google OAuth Authentication & Drive appDataFolder Cloud Sync DTOs
+// ---------------------------------------------------------------------------
+
+export interface AuthUser {
+  id: string;
+  googleSub: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+}
+
+export interface CloudSyncConflictInfo {
+  localUpdatedAt: string | null;
+  remoteModifiedAt: string | null;
+  localEntryCount: number;
+  remoteEntryCount: number | null;
+  remoteRevision: number;
+  localBaseRevision: number;
+  reason: string;
+}
+
+export interface CloudSyncState {
+  status: CloudSyncStatus;
+  enabled: boolean;
+  dirty: boolean;
+  pendingChanges: boolean;
+  lastSyncedAt: string | null;
+  lastPulledAt: string | null;
+  lastPushedAt: string | null;
+  localRevision: number;
+  remoteRevision: number | null;
+  remoteModifiedAt: string | null;
+  remoteSizeBytes: number | null;
+  conflict: CloudSyncConflictInfo | null;
+  lastError: string | null;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  authRequired: boolean;
+  googleOAuthConfigured: boolean;
+  user: AuthUser | null;
+  cloudSync: CloudSyncState | null;
+  legacyLocalDbAvailable: boolean;
+}
+
+export interface CloudSyncActionResponse {
+  action:
+    | "push"
+    | "pull"
+    | "resolve_keep_local"
+    | "resolve_use_cloud"
+    | "restore_upload"
+    | "claim_legacy";
+  syncState: CloudSyncState;
+  message: string;
+  importedEntries?: number;
+  migratedGdriveUrl?: boolean;
+}
+
+export interface CloudSyncManifest {
+  version: 1;
+  revision: number;
+  sha256: string;
+  sizeBytes: number;
+  entryCount: number;
+  updatedAt: string;
+  schemaVersion: string;
 }
