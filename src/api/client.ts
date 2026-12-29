@@ -3,6 +3,7 @@ import type {
   ActivitiesResponse,
   ActivitiesUpdateRequest,
   ApiResult,
+  AuthMeResponse,
   BackgroundJobRecord,
   BlocklistAddRequest,
   BulkDeleteEntitiesRequest,
@@ -17,6 +18,8 @@ import type {
   CleanupRelayApplyResponse,
   CleanupRelayBatchResponse,
   CleanupRelayPreviewResponse,
+  CloudSyncActionResponse,
+  CloudSyncState,
   ConfigPublicState,
   ConfigSourcesUpdateRequest,
   ConfigSourceTestRequest,
@@ -45,6 +48,7 @@ import type {
   LifeEventCategory,
   LifeEventDetailResponse,
   LifeEventSummaryRecord,
+  LocalHandoffResponse,
   MergeEntitiesRequest,
   MoodMode,
   MoodsResponse,
@@ -129,6 +133,7 @@ async function requestEnvelope<T>(
   let response: Response;
   try {
     response = await fetch(url, {
+      credentials: "same-origin",
       ...init,
       headers: {
         ...(init?.body && !(init.body instanceof FormData)
@@ -202,7 +207,7 @@ function appendIfDefined(
 export async function fetchHealth(): Promise<HealthResponse> {
   let response: Response;
   try {
-    response = await fetch("/api/health");
+    response = await fetch("/api/health", { credentials: "same-origin" });
   } catch (err) {
     if (
       (err instanceof DOMException && err.name === "AbortError") ||
@@ -246,9 +251,11 @@ export function updateConfigSources(
 
 export function testConfigSource(
   body: ConfigSourceTestRequest,
+  mode: DataMode = "live",
 ): Promise<ConfigSourceTestResponse> {
+  const qs = mode === "demo" ? "?mode=demo" : "";
   return requestEnvelope<ConfigSourceTestResponse>(
-    `${API_BASE}/config/sources/test`,
+    `${API_BASE}/config/sources/test${qs}`,
     {
       method: "POST",
       body: JSON.stringify(body),
@@ -362,12 +369,105 @@ export function uploadCsvImport(
 }
 
 export function triggerSyncImport(
-  source: SyncSource = "auto",
+  source: SyncSource = "gdrive",
 ): Promise<ImportRunRecord> {
   return requestEnvelope<ImportRunRecord>(`${API_BASE}/imports/sync`, {
     method: "POST",
     body: JSON.stringify({ source }),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Google OAuth Authentication & Cloud Sync (Drive appDataFolder)
+// ---------------------------------------------------------------------------
+
+export function fetchAuthMe(): Promise<AuthMeResponse> {
+  return requestEnvelope<AuthMeResponse>("/api/auth/me");
+}
+
+export function logoutApi(): Promise<{ loggedOut: boolean }> {
+  return requestEnvelope<{ loggedOut: boolean }>("/api/auth/logout", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function createLocalHandoffApi(): Promise<LocalHandoffResponse> {
+  return requestEnvelope<LocalHandoffResponse>("/api/auth/local-handoff", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function getGoogleSignInUrl(
+  returnTo = "/?mode=live",
+  reauth = false,
+): string {
+  const params = new URLSearchParams({ returnTo });
+  if (reauth) params.set("reauth", "1");
+  return `/api/auth/google/start?${params.toString()}`;
+}
+
+export function fetchCloudSyncStatus(): Promise<CloudSyncState> {
+  return requestEnvelope<CloudSyncState>(`${API_BASE}/cloud-sync/status`);
+}
+
+export function pushCloudBackupApi(
+  force = false,
+): Promise<CloudSyncActionResponse> {
+  return requestEnvelope<CloudSyncActionResponse>(`${API_BASE}/cloud-sync/push`, {
+    method: "POST",
+    body: JSON.stringify({ force }),
+  });
+}
+
+export function pullCloudBackupApi(
+  force = false,
+): Promise<CloudSyncActionResponse> {
+  return requestEnvelope<CloudSyncActionResponse>(`${API_BASE}/cloud-sync/pull`, {
+    method: "POST",
+    body: JSON.stringify({ force }),
+  });
+}
+
+export function resolveCloudSyncConflictApi(
+  resolution: "keep_local" | "use_cloud",
+): Promise<CloudSyncActionResponse> {
+  return requestEnvelope<CloudSyncActionResponse>(
+    `${API_BASE}/cloud-sync/resolve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ resolution }),
+    },
+  );
+}
+
+export function getCloudBackupDownloadUrl(): string {
+  return `${API_BASE}/cloud-sync/export`;
+}
+
+export function restoreCloudBackupFileApi(
+  file: File,
+): Promise<CloudSyncActionResponse> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return requestEnvelope<CloudSyncActionResponse>(
+    `${API_BASE}/cloud-sync/restore`,
+    {
+      method: "POST",
+      body: form,
+    },
+  );
+}
+
+export function claimLegacyLocalDbApi(): Promise<CloudSyncActionResponse> {
+  return requestEnvelope<CloudSyncActionResponse>(
+    `${API_BASE}/cloud-sync/claim-legacy`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
 }
 
 export function triggerReparse(): Promise<ImportRunRecord> {
@@ -1191,8 +1291,11 @@ export function deleteRagPresetApi(
   );
 }
 
-export function fetchRagOllamaConfig(): Promise<RagOllamaConfig> {
-  return requestEnvelope<RagOllamaConfig>(`${API_BASE}/rag/ollama-config`);
+export function fetchRagOllamaConfig(
+  mode: DataMode = "live",
+): Promise<RagOllamaConfig> {
+  const qs = mode === "demo" ? "?mode=demo" : "";
+  return requestEnvelope<RagOllamaConfig>(`${API_BASE}/rag/ollama-config${qs}`);
 }
 
 export function updateRagOllamaConfigApi(

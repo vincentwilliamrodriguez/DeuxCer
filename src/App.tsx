@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ActionableError,
+  AuthMeResponse,
   BulletType,
   CarriedExplorerFilters,
+  CloudSyncState,
   ConfigPublicState,
   DashboardResponse,
   DataMode,
@@ -24,14 +26,22 @@ import {
 import {
   ApiClientError,
   attachBulletEntityApi,
+  claimLegacyLocalDbApi,
   createWikiPageApi,
   detachBulletEntityApi,
+  fetchAuthMe,
+  fetchCloudSyncStatus,
   fetchConfig,
   fetchDashboard,
   fetchDayDetail,
   fetchEntities,
   fetchExplorer,
   fetchImportHistory,
+  logoutApi,
+  pullCloudBackupApi,
+  pushCloudBackupApi,
+  resolveCloudSyncConflictApi,
+  restoreCloudBackupFileApi,
   triggerReparse,
   triggerSyncImport,
   uploadCsvImport,
@@ -60,6 +70,8 @@ import {
   SettingsModal,
   type SettingsTab,
 } from "./components/SettingsModal.js";
+import { SignInModal } from "./components/SignInModal.js";
+import { SyncConflictBanner } from "./components/SyncConflictBanner.js";
 import { Icon } from "./components/Icon.js";
 
 export interface DeuxCerModuleProps {
@@ -102,6 +114,11 @@ function toActionableError(err: unknown, fallback: string): ActionableError {
 export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
   const [activeTab, setActiveTab] = useState<ActiveViewTab>("overview");
   const [mode, setMode] = useState<DataMode>(() => getInitialMode(initialMode));
+  const [auth, setAuth] = useState<AuthMeResponse | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [cloudSync, setCloudSync] = useState<CloudSyncState | null>(null);
+  const [cloudSyncBusy, setCloudSyncBusy] = useState<boolean>(false);
+  const [signInOpen, setSignInOpen] = useState<boolean>(false);
 
   // Shared filter state
   const [range, setRange] = useState<DateRangePreset>("all");
@@ -162,7 +179,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
   const [activeImportRun, setActiveImportRun] =
     useState<ImportRunRecord | null>(null);
   const [importBusy, setImportBusy] = useState<
-    "upload" | "local_folder" | "gdrive" | "reparse" | null
+    "upload" | "gdrive" | "reparse" | null
   >(null);
   const [importError, setImportError] = useState<ActionableError | null>(null);
   const [quickSyncing, setQuickSyncing] = useState<boolean>(false);
@@ -198,8 +215,105 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => window.clearTimeout(timer);
   }, [explorerQueryRaw]);
 
+  // Initial Auth check: auto-load Demo mode for signed-out visitors when auth is required
+  const refreshAuthState = useCallback(async (): Promise<AuthMeResponse | null> => {
+    try {
+      const me = await fetchAuthMe();
+      setAuth(me);
+      setCloudSync(me.cloudSync);
+      return me;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const urlParams =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const authErrorParam = urlParams?.get("authError");
+    const explicitDemoParam =
+      initialMode === "demo" || urlParams?.get("mode") === "demo";
+
+    if (authErrorParam && typeof window !== "undefined") {
+      setBannerNotice({
+        kind: "error",
+        title: "Google Sign-In did not complete",
+        message:
+          authErrorParam === "access_denied"
+            ? "Google Sign-In was cancelled. You can continue exploring Demo Mode or try signing in again."
+            : `Authentication returned error: ${authErrorParam}. Please try signing in again.`,
+      });
+      urlParams?.delete("authError");
+      const nextSearch = urlParams?.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    }
+
+    fetchAuthMe()
+      .then((me) => {
+        if (cancelled) return;
+        setAuth(me);
+        setCloudSync(me.cloudSync);
+        if (explicitDemoParam) {
+          setMode("demo");
+        } else if (me.authRequired && !me.authenticated) {
+          // Signed-out visitors auto-load Demo Mode
+          setMode("demo");
+        } else {
+          setMode("live");
+        }
+      })
+      .catch(() => {
+        // Non-fatal; allow dashboard fetch to surface backend status
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAuthReady(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialMode]);
+
+  // Refresh cloudSync status after Live mutations & poll gently while pending/syncing
+  useEffect(() => {
+    if (!authReady || !auth?.authRequired || !auth.authenticated) return;
+    let cancelled = false;
+    fetchCloudSyncStatus()
+      .then((state) => {
+        if (!cancelled) setCloudSync(state);
+      })
+      .catch(() => {
+        // Non-fatal background sync status poll
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, auth?.authRequired, auth?.authenticated, refreshTick]);
+
+  useEffect(() => {
+    if (!authReady || !auth?.authRequired || !auth.authenticated) return;
+    if (cloudSync?.status !== "dirty" && cloudSync?.status !== "syncing") {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      fetchCloudSyncStatus()
+        .then((state) => setCloudSync(state))
+        .catch(() => {
+          // Ignore transient poll errors
+        });
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [authReady, auth?.authRequired, auth?.authenticated, cloudSync?.status]);
+
   // Fetch public config state (mode-isolated so Demo never leaks Live metadata)
   const loadConfig = useCallback(async () => {
+    if (!authReady) return;
     const seq = ++configSeqRef.current;
     try {
       const next = await fetchConfig(mode);
@@ -209,7 +323,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     } catch {
       // Non-fatal; dashboard fetch surfaces primary backend error.
     }
-  }, [mode]);
+  }, [authReady, mode]);
 
   useEffect(() => {
     void loadConfig();
@@ -233,6 +347,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
   // Fetch dashboard analytics whenever shared or carried-over filters change
   useEffect(() => {
+    if (!authReady) return;
     const seq = ++dashboardSeqRef.current;
     const controller = new AbortController();
     setDashboardLoading(true);
@@ -284,6 +399,12 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           return;
         }
         if (dashboardSeqRef.current !== seq) return;
+        if (err instanceof ApiClientError && err.code === "AUTH_REQUIRED") {
+          setMode("demo");
+          setSignInOpen(true);
+          void refreshAuthState();
+          return;
+        }
         setDashboardError(
           toActionableError(err, "Unable to load dashboard analytics."),
         );
@@ -296,6 +417,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
     return () => controller.abort();
   }, [
+    authReady,
     range,
     dateFrom,
     dateTo,
@@ -308,6 +430,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     minSample,
     mode,
     refreshTick,
+    refreshAuthState,
   ]);
 
   const explorerDateFrom =
@@ -325,7 +448,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
   // Fetch Explorer results when Explorer tab is active (or filters change)
   useEffect(() => {
-    if (activeTab !== "explorer") return;
+    if (!authReady || activeTab !== "explorer") return;
     const seq = ++explorerSeqRef.current;
     const controller = new AbortController();
     setExplorerLoading(true);
@@ -373,6 +496,12 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           return;
         }
         if (explorerSeqRef.current !== seq) return;
+        if (err instanceof ApiClientError && err.code === "AUTH_REQUIRED") {
+          setMode("demo");
+          setSignInOpen(true);
+          void refreshAuthState();
+          return;
+        }
         setExplorerError(
           toActionableError(err, "Unable to query journal explorer."),
         );
@@ -385,6 +514,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
     return () => controller.abort();
   }, [
+    authReady,
     activeTab,
     explorerQueryDebounced,
     explorerBulletTypes,
@@ -562,16 +692,26 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     setRefreshTick((t) => t + 1);
   }, []);
 
-  const handleModeChange = useCallback((nextMode: DataMode) => {
-    setMode(nextMode);
-    setSelectedDayDate(null);
-    setSelectedEntityId(null);
-    setSelectedLifeEventId(null);
-    setSelectedWikiPageId(null);
-    setPromoteEventDraft(null);
-    setExplorerPage(1);
-    setBannerNotice(null);
-  }, []);
+  const handleModeChange = useCallback(
+    (nextMode: DataMode) => {
+      if (nextMode === "live" && auth?.authRequired && !auth.authenticated) {
+        setSettingsOpen(false);
+        setImportOpen(false);
+        setAskRagOpen(false);
+        setSignInOpen(true);
+        return;
+      }
+      setMode(nextMode);
+      setSelectedDayDate(null);
+      setSelectedEntityId(null);
+      setSelectedLifeEventId(null);
+      setSelectedWikiPageId(null);
+      setPromoteEventDraft(null);
+      setExplorerPage(1);
+      setBannerNotice(null);
+    },
+    [auth?.authRequired, auth?.authenticated],
+  );
 
   const handleRangeChange = useCallback(
     (nextRange: DateRangePreset) => {
@@ -652,14 +792,15 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       setBannerNotice({
         kind: "warning",
         title: "Demo mode is read-only",
-        message: "Switch to Live mode to sync from your local folder or Google Drive.",
+        message:
+          "Switch to Live mode to sync Daylio CSV exports from Google Drive.",
       });
       return;
     }
     setQuickSyncing(true);
     setBannerNotice(null);
     try {
-      const run = await triggerSyncImport("auto");
+      const run = await triggerSyncImport("gdrive");
       setActiveImportRun(run);
       triggerFullRefresh();
       await loadImportHistory();
@@ -676,6 +817,163 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       setQuickSyncing(false);
     }
   }, [mode, triggerFullRefresh, loadImportHistory]);
+
+  const handleCloudPush = useCallback(async () => {
+    setCloudSyncBusy(true);
+    setBannerNotice(null);
+    try {
+      const res = await pushCloudBackupApi(false);
+      setCloudSync(res.syncState);
+      setBannerNotice({
+        kind: res.syncState.status === "conflict" ? "warning" : "success",
+        title:
+          res.syncState.status === "conflict"
+            ? "Cloud backup conflict"
+            : "Cloud backup complete",
+        message: res.message,
+      });
+    } catch (err) {
+      const actionable = toActionableError(err, "Cloud backup failed.");
+      setBannerNotice({
+        kind: "error",
+        title: actionable.title,
+        message: actionable.message,
+      });
+      void refreshAuthState();
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [refreshAuthState]);
+
+  const handleCloudPull = useCallback(async () => {
+    setCloudSyncBusy(true);
+    setBannerNotice(null);
+    try {
+      const res = await pullCloudBackupApi(false);
+      setCloudSync(res.syncState);
+      if (res.syncState.status !== "conflict") {
+        triggerFullRefresh();
+      }
+      setBannerNotice({
+        kind: res.syncState.status === "conflict" ? "warning" : "success",
+        title:
+          res.syncState.status === "conflict"
+            ? "Cloud backup conflict"
+            : "Cloud backup restored",
+        message: res.message,
+      });
+    } catch (err) {
+      const actionable = toActionableError(err, "Cloud restore failed.");
+      setBannerNotice({
+        kind: "error",
+        title: actionable.title,
+        message: actionable.message,
+      });
+      void refreshAuthState();
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [triggerFullRefresh, refreshAuthState]);
+
+  const handleResolveConflict = useCallback(
+    async (resolution: "keep_local" | "use_cloud") => {
+      setCloudSyncBusy(true);
+      setBannerNotice(null);
+      try {
+        const res = await resolveCloudSyncConflictApi(resolution);
+        setCloudSync(res.syncState);
+        triggerFullRefresh();
+        setBannerNotice({
+          kind: "success",
+          title: "Cloud conflict resolved",
+          message: res.message,
+        });
+      } catch (err) {
+        const actionable = toActionableError(err, "Could not resolve conflict.");
+        setBannerNotice({
+          kind: "error",
+          title: actionable.title,
+          message: actionable.message,
+        });
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [triggerFullRefresh],
+  );
+
+  const handleRestoreBackupFile = useCallback(
+    async (file: File) => {
+      setCloudSyncBusy(true);
+      try {
+        const res = await restoreCloudBackupFileApi(file);
+        setCloudSync(res.syncState);
+        triggerFullRefresh();
+        await loadConfig();
+        setBannerNotice({
+          kind: "success",
+          title: "Database backup restored",
+          message: res.message,
+        });
+      } finally {
+        setCloudSyncBusy(false);
+      }
+    },
+    [triggerFullRefresh, loadConfig],
+  );
+
+  const handleClaimLegacyDb = useCallback(async () => {
+    setCloudSyncBusy(true);
+    setBannerNotice(null);
+    try {
+      const res = await claimLegacyLocalDbApi();
+      setCloudSync(res.syncState);
+      await refreshAuthState();
+      triggerFullRefresh();
+      await loadConfig();
+      setBannerNotice({
+        kind: "success",
+        title: "Local database imported",
+        message: res.message,
+      });
+    } catch (err) {
+      const actionable = toActionableError(
+        err,
+        "Could not import existing local database.",
+      );
+      setBannerNotice({
+        kind: "error",
+        title: actionable.title,
+        message: actionable.message,
+      });
+      throw err;
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [refreshAuthState, triggerFullRefresh, loadConfig]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await logoutApi();
+    } catch {
+      // Proceed with local sign-out state transition regardless
+    }
+    const nextAuth = await refreshAuthState();
+    setSettingsOpen(false);
+    setImportOpen(false);
+    setSelectedDayDate(null);
+    setSelectedEntityId(null);
+    setSelectedLifeEventId(null);
+    setSelectedWikiPageId(null);
+    if (nextAuth?.authRequired) {
+      setMode("demo");
+    }
+    setBannerNotice({
+      kind: "success",
+      title: "Signed out",
+      message: "Switched to public Demo Mode. Sign in with Google to access your private workspace.",
+    });
+  }, [refreshAuthState]);
 
   const handleUploadCsv = useCallback(
     async (filename: string, csvText: string) => {
@@ -696,7 +994,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
   );
 
   const handleModalSync = useCallback(
-    async (source: "local_folder" | "gdrive") => {
+    async (source: "gdrive") => {
       setImportBusy(source);
       setImportError(null);
       try {
@@ -835,10 +1133,18 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         meta={dashboard?.meta ?? null}
         config={config}
         syncing={quickSyncing || importBusy !== null}
+        auth={auth}
+        cloudSync={cloudSync}
+        cloudSyncBusy={cloudSyncBusy}
         onOpenImport={handleOpenImport}
         onQuickSync={() => void handleQuickSync()}
         onOpenSettings={() => handleOpenSettings("sync")}
+        onOpenSyncAccountSettings={() => handleOpenSettings("sync")}
         onOpenUnmappedMoods={() => handleOpenSettings("moods")}
+        onOpenSignIn={() => setSignInOpen(true)}
+        onCloudPush={() => void handleCloudPush()}
+        onCloudPull={() => void handleCloudPull()}
+        onSignOut={() => void handleSignOut()}
       />
 
       {(activeTab === "overview" || activeTab === "explorer") && (
@@ -876,6 +1182,15 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       />
 
       <main id="dc-main" className="dc-main" tabIndex={-1}>
+        {mode === "live" && auth?.authenticated && (
+          <SyncConflictBanner
+            cloudSync={cloudSync}
+            busy={cloudSyncBusy}
+            onUseCloud={() => void handleResolveConflict("use_cloud")}
+            onKeepLocal={() => void handleResolveConflict("keep_local")}
+          />
+        )}
+
         {bannerNotice && (
           <div
             className={`dc-alert is-${bannerNotice.kind}`}
@@ -950,9 +1265,21 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
               live storage.
             </p>
             <div className="dc-empty-actions">
+              {auth?.authenticated && auth.legacyLocalDbAvailable && (
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-primary"
+                  disabled={cloudSyncBusy}
+                  onClick={() => void handleClaimLegacyDb()}
+                  data-testid="empty-claim-legacy-btn"
+                >
+                  <Icon name="download" size={14} />
+                  {cloudSyncBusy ? "Importing…" : "Import existing local DB"}
+                </button>
+              )}
               <button
                 type="button"
-                className="dc-btn dc-btn-primary"
+                className={`dc-btn ${auth?.authenticated && auth.legacyLocalDbAvailable ? "dc-btn-secondary" : "dc-btn-primary"}`}
                 onClick={handleOpenImport}
               >
                 <Icon name="upload" size={14} />
@@ -1283,7 +1610,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         open={askRagOpen}
         mode={mode}
         moodMode={moodMode}
-        isTopLayer={!selectedDayDate && !settingsOpen && !importOpen}
+        isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
         onClose={() => setAskRagOpen(false)}
         onOpenDate={(d) => setSelectedDayDate(d)}
         onOpenRagSettings={() => handleOpenSettings("rag")}
@@ -1329,7 +1656,11 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         open={settingsOpen}
         initialTab={settingsTab}
         mode={mode}
+        refreshTick={refreshTick}
         config={config}
+        auth={auth}
+        cloudSync={cloudSync}
+        cloudSyncBusy={cloudSyncBusy}
         onClose={() => setSettingsOpen(false)}
         onConfigUpdated={(next) => setConfig(next)}
         onDataChanged={async (result) => {
@@ -1343,6 +1674,25 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           }
         }}
         onSwitchToLive={() => handleModeChange("live")}
+        onCloudPush={handleCloudPush}
+        onCloudPull={handleCloudPull}
+        onRestoreBackupFile={handleRestoreBackupFile}
+        onClaimLegacyDb={handleClaimLegacyDb}
+        onOpenSignIn={() => {
+          setSettingsOpen(false);
+          setSignInOpen(true);
+        }}
+        onSignOut={handleSignOut}
+      />
+
+      <SignInModal
+        open={signInOpen}
+        googleOAuthConfigured={Boolean(auth?.googleOAuthConfigured)}
+        onClose={() => setSignInOpen(false)}
+        onContinueDemo={() => {
+          setSignInOpen(false);
+          setMode("demo");
+        }}
       />
     </div>
   );

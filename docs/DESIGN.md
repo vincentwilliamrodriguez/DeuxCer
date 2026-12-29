@@ -3,17 +3,17 @@
 | Field | Value |
 | --- | --- |
 | **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
-| **Version** | `4.1` |
-| **Status** | Verified & Reconciled — Phases 1–4 Implemented |
-| **Date** | 2026-12-26 |
-| **References** | [SRS v1.8](./SRS.md) |
+| **Version** | `4.2` |
+| **Status** | Verified & Reconciled — Phases 1–5 Implemented |
+| **Date** | 2026-12-29 |
+| **References** | [SRS v1.9](./SRS.md) |
 | **Module Path** | `deuxcer/` · Dev ports `5175` (Vite) / `3458` (Express) · API `/api/deuxcer` |
 
 ---
 
 ## 1. Document Control & Architecture Principles
 
-This specification translates [SRS v1.8](./SRS.md) into concrete module boundaries, SQLite schema definitions, parsing algorithms, REST API contracts, UI tokens, and wireframes for **Phase 1 / 1.1 (Core Analytics & Explorer)**, **Phase 2 (Entities, Cleanup Prompt Relay & Life Events)**, **Phase 3 (Personal Wiki)**, and **Phase 4 (Glass-Box RAG Prompt Generator)** while preserving strict zero-key, local-first operation.
+This specification translates [SRS v1.9](./SRS.md) into concrete module boundaries, SQLite schema definitions, parsing algorithms, REST API contracts, UI tokens, and wireframes for **Phase 1 / 1.1 (Core Analytics & Explorer)**, **Phase 2 (Entities, Cleanup Prompt Relay & Life Events)**, **Phase 3 (Personal Wiki)**, **Phase 4 (Glass-Box RAG Prompt Generator)**, and **Phase 5 (Google OAuth, Per-User Tenant Isolation & Drive `appDataFolder` Cloud Backup)**.
 
 - **Local-First, Zero-Key Default:** Runs entirely on Node.js (`>=20`) + built-in `node:sqlite` (WAL, `PRAGMA foreign_keys = ON`, FTS5). Zero Python runtime, zero external database server, zero mandatory API keys.
 - **Non-Destructive Idempotent Ingestion:** Daylio CSV imports upsert/reconcile source rows inside SQLite transactions without deleting user curations (activity offsets, mood/header rules, or future entities, life events, wiki articles, and RAG conversations).
@@ -38,21 +38,31 @@ deuxcer/
 │   ├── tsconfig.json
 │   └── src/
 │       ├── index.ts                    # Standalone Express server (port 3458)
-│       ├── app.ts                      # createApp(), mounts /api/health & /api/deuxcer
-│       ├── router.ts                   # createDeuxCerRouter() (super-app mount point)
-│       ├── config.ts                   # .deuxcer.local.json + env + secret redaction
+│       ├── app.ts                      # createApp(), trust proxy, /api/health, /api/auth & /api/deuxcer
+│       ├── router.ts                   # createDeuxCerRouter() (tenant resolution, dirty-marking, cloud-sync)
+│       ├── config.ts                   # Env, OAuth, encryption keys, legacy .deuxcer.local.json read-only helper
+│       ├── auth/                       # Phase 5 (Google OAuth 2.0 + Sessions)
+│       │   ├── crypto.ts               # AES-256-GCM token encryption, PKCE S256, SHA-256 session hashing
+│       │   ├── authDb.ts               # <dataDir>/auth.db (users, sessions, oauth_states, user_sync_state)
+│       │   ├── googleOAuth.ts          # PKCE auth URL, token exchange/refresh, userinfo, openid+drive.appdata
+│       │   └── authRouter.ts           # /api/auth/me, /google/start, /google/callback, /logout
 │       ├── db/
 │       │   ├── connection.ts           # node:sqlite openDatabase() & withTransaction()
-│       │   ├── schema.ts               # Versioned migrations (001, 002, 003, 003b, 003c, 004_personal_wiki)
+│       │   ├── userDbManager.ts        # Per-user SQLite LRU pool (<dataDir>/users/<subHash>/deuxcer.db) & lock/swap
+│       │   ├── schema.ts               # Versioned migrations (001..005)
 │       │   ├── seed.ts                 # Idempotent builtin moods/headers/regex rules
 │       │   └── sampleData.ts           # Synthetic :memory: demo dataset + Phase 2 demo entities/events
+│       ├── sync/                       # Phase 5 (Google Drive appDataFolder Backup & Restore)
+│       │   ├── driveAppDataClient.ts   # spaces=appDataFolder (deuxcer-backup.db.gz + deuxcer-manifest.json)
+│       │   ├── dbSnapshot.ts           # Atomic VACUUM INTO + job cleanup + gzip + strict restore validation
+│       │   └── syncManager.ts          # Auto-pull on sign-in, 15s debounced push, conflicts, manual/legacy ops
 │       ├── ingestion/
 │       │   ├── csvParser.ts            # RFC-4180 + BOM strip + dual date/time parser
+│       │   ├── csvFilenameUtils.ts     # Pure YYYY_MM_DD filename date parser & newest candidate selector
 │       │   ├── fingerprint.ts          # Collision-safe SHA-256 + sequence + reconcile
 │       │   ├── htmlBullets.ts          # DOM-order HTML bullet extractor & sanitizer
 │       │   ├── scaleAndMetrics.ts      # Scale (\u00a0) & custom regex metric parser
-│       │   ├── localFolder.ts          # Local dir scanner (latest YYYY_MM_DD CSV)
-│       │   ├── gdriveFetcher.ts        # Native Node Google Drive folder URL fetcher
+│       │   ├── gdriveFetcher.ts        # Native Node Google Drive folder URL fetcher (per-user app_settings)
 │       │   └── ingestService.ts        # Transactional upsert, re-parse & audit log
 │       ├── entities/
 │       │   ├── nerPreFilter.ts         # Normalization, noise filter, Levenshtein clustering
@@ -105,8 +115,10 @@ deuxcer/
 │       ├── WikiPromptRelayModal.tsx    # Phase 3: 5 templates, custom instructions, diff preview
 │       ├── AskRagModal.tsx             # Phase 4 (planned): Fixed bottom-right floating Ask button + Glass-Box RAG Prompt Generator modal
 │       ├── DayReaderDrawer.tsx         # Slide-over day inspector w/ manual entity tags & event promote
-│       ├── ImportModal.tsx             # Drag-drop CSV upload, sync trigger, run log
-│       ├── SettingsModal.tsx           # Sync, Moods, Activity Offsets, Parsing, Entity Labels, Wiki, Optional Ollama
+│       ├── ImportModal.tsx             # Drag-drop CSV upload, Google Drive CSV sync, run log
+│       ├── SettingsModal.tsx           # Sync & Account (Cloud Backup + Daylio CSV), Moods, Offsets, Parsing, Wiki, RAG
+│       ├── SignInModal.tsx             # Phase 5: Google Sign-In prompt modal (gated Live mode CTA)
+│       ├── SyncConflictBanner.tsx      # Phase 5: Non-destructive cloud sync conflict resolution banner
 │       ├── DropdownSelect.tsx          # Accessible keyboard-navigable select
 │       └── Icon.tsx                    # Monochrome SVG mask icon helper
 └── tests/
@@ -676,13 +688,31 @@ Shared super-app details: `28x28` `brand-notch` mark in the header, `1px` crisp 
 ```
 
 #### C. Import & Settings Modals
-- **Import Modal:** Drag-and-drop CSV zone + quick `"Sync Local Folder"` / `"Sync Google Drive"` buttons + live import summary banner + recent `import_runs` audit table (expandable warnings for unmapped moods or malformed scales).
+- **Import Modal:** Drag-and-drop CSV zone + quick `"Sync Google Drive"` button (Local Folder card removed in `v4.2`) + live import summary banner + recent `import_runs` audit table (historical `'local_folder'` rows still labeled cleanly for migrated DBs).
 - **Settings Modal:**
-  1. **Sync & Import:** Local folder path input + Test button, Google Drive folder URL input + Test button, default sync source selector.
+  1. **Sync & Account:** Two clear cards: (a) **Google Account & Cross-Device App Backup** (signed-in profile, Drive `appDataFolder` status, Backup Now, Restore from Cloud, Download `.db.gz`, Upload & Restore `.db`/`.db.gz`, Sign Out, and one-click "Import existing local DB" migration CTA when running locally with a legacy `data/deuxcer.db`); (b) **Daylio Journal CSV Sync** (per-user link-shared Google Drive folder URL stored in SQLite `app_settings`, Test, Save, Clear — zero Local Folder UI).
   2. **Moods:** Editable `name → score (1–5)` table with highlighted unmapped moods banner and `"Save & Re-parse"` action.
   3. **Activity Offsets:** Searchable activity list with numeric `+/-` offset inputs, instant preview hint (`clamp 1–5`), per-row reset, and `"Reset All to 0"`.
   4. **Parsing Rules:** Editable `bullet_header_rules` and `regex_metric_rules` (with live regex validation and `"Re-parse All Entries"` button).
-  5. **Entity Labels & Wiki Prompt *(Phases 2–3)*:** Editable single-word display labels for the 9 entity types (`PERSON`..`NORP`) and the global persistent **Wiki Custom Prompt Instructions** textarea (`wiki_custom_prompt_instructions`).
+  5. **Wiki & RAG:** Wiki typography, global Custom Prompt Instructions, local RAG embeddings status, and optional local Ollama config.
+
+#### H. Phase 5 — Authentication, Tenant Isolation & Drive `appDataFolder` Cloud Sync (`v4.2`)
+
+- **Central Auth DB (`<dataDir>/auth.db`):**
+  - `users(id, google_sub UNIQUE, email, name, avatar_url, encrypted_refresh_token, encrypted_access_token, access_token_expires_at, token_scopes, created_at, updated_at, last_login_at)`
+  - `sessions(id, user_id REFERENCES users(id) ON DELETE CASCADE, token_hash UNIQUE, expires_at, created_at, last_seen_at)`
+  - `oauth_states(state PRIMARY KEY, code_verifier, return_to, expires_at, created_at)`
+  - `user_sync_state(user_id PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, status, dirty, local_revision, base_remote_revision, remote_revision, remote_sha256, remote_modified_at, remote_size_bytes, remote_entry_count, last_synced_at, last_pulled_at, last_pushed_at, conflict_json, last_error, updated_at)`
+- **Crypto (`server/src/auth/crypto.ts`):** AES-256-GCM (`v1:<iv_b64url>:<tag_b64url>:<ct_b64url>`) for OAuth tokens at rest, PKCE S256 (`code_verifier` / `code_challenge`), and SHA-256 session token hashing (`deuxcer_session` HTTP-only, `SameSite=Lax`, `Secure` over HTTPS).
+- **Per-User SQLite Pool (`server/src/db/userDbManager.ts`):** Maps each user's `googleSub` to `<dataDir>/users/<sha256(sub).slice(0,32)>/deuxcer.db`, maintains an LRU pool of open `DatabaseSync` handles + per-user `AsyncJobRunner`, and serializes backup/restore/swap operations via an exclusive per-user async lock (`withUserLock`, `replaceUserDatabaseFile`).
+- **Drive App Backup (`server/src/sync/`):**
+  - `driveAppDataClient.ts`: Reads/writes `deuxcer-backup.db.gz` and `deuxcer-manifest.json` in `spaces=appDataFolder`, refreshing expired access tokens automatically and marking `reauth_required` on `invalid_grant`.
+  - `dbSnapshot.ts`: Creates atomic `VACUUM INTO` snapshots (clearing transient `background_jobs` rows on the snapshot copy before gzipping), and validates uploaded/downloaded `.db`/`.db.gz` files (magic bytes, SQLite header, core DeuxCer tables, `PRAGMA integrity_check`) before atomic file swap.
+  - `syncManager.ts`: Auto-pulls on sign-in when Drive revision > local revision (or sets conflict if both diverged), marks dirty and schedules a ~15s debounced auto-backup after every Live write & background job completion, and exposes manual `push`, `pull`, `resolveConflict("keep_local" | "use_cloud")`, `exportBackupGz`, `restoreFromBuffer`, and `claimLegacyLocalDb` (copying `data/deuxcer.db` without modifying it + migrating `gdriveFolderUrl` from `.deuxcer.local.json`).
+- **REST API Additions:**
+  - Auth: `GET /api/auth/me`, `GET /api/auth/google/start`, `GET /api/auth/google/callback`, `POST /api/auth/logout`.
+  - Cloud Sync (authenticated Live only): `GET /api/deuxcer/cloud-sync/status`, `POST /api/deuxcer/cloud-sync/push`, `POST /api/deuxcer/cloud-sync/pull`, `POST /api/deuxcer/cloud-sync/resolve`, `GET /api/deuxcer/cloud-sync/export`, `POST /api/deuxcer/cloud-sync/restore`, `POST /api/deuxcer/cloud-sync/claim-legacy`.
+- **Signed-Out & Signed-In UX:** Signed-out visitors auto-load Demo Mode; clicking Live or "Sign in with Google" opens `SignInModal`; signed-in users see an Account & Cloud Sync popover in `HeaderBar` and `SyncConflictBanner` above the main workspace whenever a conflict is active.
 
 #### D. Phase 2 — Entities Directory, Detail & Cleanup Relay Modal
 
@@ -827,4 +857,7 @@ Modal (dc-modal-xl):
 - [x] Fixed bottom-right floating **`Ask`** button opening the RAG Prompt Generator modal from any tab, with **Saved Query Presets** implemented.
 - [x] Instant `< 15 ms` deterministic editable Retrieval Plan (keywords, entities/aliases/Life Events/Wiki pages, natural-language dates — `moodFilter`/`bulletTypes` cleanly removed) + optional **`Expand with Local Ollama`** button implemented.
 - [x] Progressive day-level + Wiki local ONNX embeddings (`background_jobs` `kind = 'rag_embed'`, `Float32Array` BLOBs, `local-hash-v1` offline fallback, FTS5-only fallback → RRF hybrid upgrade) implemented.
-- [x] 1-hop bidirectional `journalDateRefs.ts` cross-reference following, toggleable Stats Snapshot header, Wiki-First Compression, 6-bullet conversational Answering Guidelines, always-expanded emerald `is-accent` packing controls (default `Bullet Cap = All`), and collapsible **Retrieved Evidence Preview** implemented.
+### Phase 5 — Google OAuth, Tenant Isolation & Drive App Backup (Completed)
+- [x] Local Folder sync removed across Settings, Import Modal, backend config, and shared sync constants while keeping `'local_folder'` readable for historical `import_runs` rows.
+- [x] Open Google OAuth 2.0 (`openid email profile drive.appdata`), `auth.db`, AES-256-GCM token encryption, per-user SQLite LRU pool (`UserDbManager`), `driveAppDataClient`, `dbSnapshot`, and `syncManager` (auto-pull, 15s debounced auto-backup, conflict detection/resolution, `.db`/`.db.gz` backup/restore, and legacy local DB claim) implemented and verified.
+- [x] Signed-out auto-Demo UX, `SignInModal`, `HeaderBar` Account & Cloud Sync popover, `SyncConflictBanner`, and two-card Settings → Sync & Account UI implemented and verified.

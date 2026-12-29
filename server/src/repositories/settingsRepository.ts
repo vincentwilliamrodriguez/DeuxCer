@@ -1,11 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
-import { BULLET_TYPES, MOOD_TIER_COLORS } from "../../../shared/constants.js";
+import {
+  BULLET_TYPES,
+  GDRIVE_FOLDER_URL_SETTING_KEY,
+  MOOD_TIER_COLORS,
+} from "../../../shared/constants.js";
 import { computeAdjustedEntryMood } from "../../../shared/moodMath.js";
 import type {
   ActivityOffsetUpdate,
   ActivityWithStatsRecord,
   BulletHeaderRuleRecord,
   BulletType,
+  ConfigPublicState,
   ImportStatus,
   MoodRecord,
   MoodScore,
@@ -16,8 +21,11 @@ import type {
   ScaleRecord,
 } from "../../../shared/types.js";
 import {
+  extractGdriveFolderId,
+  getEnvGdriveFolderUrl,
   HttpDomainError,
   makeBadRequestError,
+  redactGdriveUrlHint,
   type PublicConfigStats,
 } from "../config.js";
 import { withTransaction } from "../db/connection.js";
@@ -806,5 +814,137 @@ export function countConfigStats(db: DatabaseSync): PublicConfigStats {
     scaleCount: Number(scaleRow?.cnt ?? 0),
     lastImportAt: latestImport?.finished_at ?? latestImport?.started_at ?? null,
     lastImportStatus: latestImport?.status ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Per-User Google Drive Journal CSV Folder URL (stored in app_settings)
+// ---------------------------------------------------------------------------
+
+export function getStoredGdriveFolderUrl(db: DatabaseSync): string | null {
+  const row = db
+    .prepare("SELECT value_json FROM app_settings WHERE key = ?")
+    .get(GDRIVE_FOLDER_URL_SETTING_KEY) as { value_json: string } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value_json);
+    if (typeof parsed === "string" && parsed.trim().length > 0) {
+      return parsed.trim();
+    }
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof (parsed as { url?: unknown }).url === "string" &&
+      (parsed as { url: string }).url.trim().length > 0
+    ) {
+      return (parsed as { url: string }).url.trim();
+    }
+  } catch {
+    const raw = row.value_json.trim();
+    if (raw.startsWith("https://drive.google.com/")) {
+      return raw;
+    }
+  }
+  return null;
+}
+
+export function getEffectiveGdriveFolderUrl(db: DatabaseSync): {
+  url: string | null;
+  source: "db" | "env" | "none";
+} {
+  const stored = getStoredGdriveFolderUrl(db);
+  if (stored) {
+    return { url: stored, source: "db" };
+  }
+  const envUrl = getEnvGdriveFolderUrl();
+  if (envUrl) {
+    return { url: envUrl, source: "env" };
+  }
+  return { url: null, source: "none" };
+}
+
+export function setStoredGdriveFolderUrl(
+  db: DatabaseSync,
+  rawUrl: string | null,
+  now: () => Date = () => new Date(),
+): string | null {
+  if (rawUrl === null || rawUrl.trim() === "") {
+    db.prepare("DELETE FROM app_settings WHERE key = ?").run(
+      GDRIVE_FOLDER_URL_SETTING_KEY,
+    );
+    return null;
+  }
+
+  const trimmed = rawUrl.trim();
+  if (!/^https:\/\/drive\.google\.com\//i.test(trimmed)) {
+    throw new HttpDomainError(
+      makeBadRequestError(
+        "Invalid Google Drive folder URL",
+        "Google Drive folder URL must start with https://drive.google.com/.",
+        [
+          "Copy the shareable link of your Daylio exports folder from Google Drive.",
+          "Ensure the folder is shared with link access ('Anyone with the link can view').",
+        ],
+      ),
+    );
+  }
+  if (!extractGdriveFolderId(trimmed)) {
+    throw new HttpDomainError(
+      makeBadRequestError(
+        "Missing Google Drive folder ID",
+        "Could not extract a folder ID from the provided Google Drive URL.",
+        ["Use a URL shaped like https://drive.google.com/drive/folders/<FOLDER_ID>."],
+      ),
+    );
+  }
+
+  const ts = now().toISOString();
+  db.prepare(
+    `INSERT INTO app_settings (key, value_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value_json = excluded.value_json,
+       updated_at = excluded.updated_at`,
+  ).run(GDRIVE_FOLDER_URL_SETTING_KEY, JSON.stringify(trimmed), ts);
+
+  return trimmed;
+}
+
+export function buildConfigPublicState(
+  db: DatabaseSync,
+  options: { isDemo?: boolean } = {},
+): ConfigPublicState {
+  const stats = countConfigStats(db);
+  if (options.isDemo) {
+    return {
+      gdriveFolderConfigured: false,
+      gdriveFolderHint: null,
+      gdriveUrlSource: "none",
+      configWritable: false,
+      entryCount: stats.entryCount ?? 0,
+      dayCount: stats.dayCount ?? 0,
+      moodCount: stats.moodCount ?? 0,
+      unmappedMoodCount: stats.unmappedMoodCount ?? 0,
+      activityCount: stats.activityCount ?? 0,
+      scaleCount: stats.scaleCount ?? 0,
+      lastImportAt: stats.lastImportAt ?? null,
+      lastImportStatus: stats.lastImportStatus ?? null,
+    };
+  }
+
+  const gdrive = getEffectiveGdriveFolderUrl(db);
+  return {
+    gdriveFolderConfigured: Boolean(gdrive.url),
+    gdriveFolderHint: redactGdriveUrlHint(gdrive.url),
+    gdriveUrlSource: gdrive.source,
+    configWritable: true,
+    entryCount: stats.entryCount ?? 0,
+    dayCount: stats.dayCount ?? 0,
+    moodCount: stats.moodCount ?? 0,
+    unmappedMoodCount: stats.unmappedMoodCount ?? 0,
+    activityCount: stats.activityCount ?? 0,
+    scaleCount: stats.scaleCount ?? 0,
+    lastImportAt: stats.lastImportAt ?? null,
+    lastImportStatus: stats.lastImportStatus ?? null,
   };
 }

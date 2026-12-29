@@ -21,6 +21,7 @@ export interface AsyncJobRunnerOptions {
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
   embeddingAdapter?: RagEmbeddingAdapter;
+  onJobCompleted?: (job: BackgroundJobRecord) => void;
 }
 
 export interface AsyncJobRunner {
@@ -259,6 +260,14 @@ export function createJobRunner(
                   : `Scanned ${result.bulletsScanned} bullets · ${result.entitiesCreated} new entities · ${result.mentionsInserted} mentions`,
               meta: { scope, engine, ...result },
             });
+            const completed = getStatus(jobId);
+            if (completed && options.onJobCompleted) {
+              try {
+                options.onJobCompleted(completed);
+              } catch {
+                // Non-fatal callback error.
+              }
+            }
           }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -380,6 +389,14 @@ export function createJobRunner(
                   : `Indexed ${result.daysIndexed} days · ${result.wikiPagesIndexed} wiki pages (${result.engineUsed})`,
               meta: { scope, engine, ...result },
             });
+            const completed = getStatus(jobId);
+            if (completed && options.onJobCompleted) {
+              try {
+                options.onJobCompleted(completed);
+              } catch {
+                // Non-fatal callback error.
+              }
+            }
           }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
