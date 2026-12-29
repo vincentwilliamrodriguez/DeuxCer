@@ -1,0 +1,7 @@
+node_modules/
+dist/
+data/
+.deuxcer.local.json
+.env
+*.db*
+*.log

@@ -1,0 +1,269 @@
+# DeuxCer — Software Requirements Specification (SRS)
+
+| Field | Value |
+| --- | --- |
+| **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
+| **Version** | `1.8` |
+| **Status** | Verified & Reconciled — Phases 1–4 Implemented |
+| **Date** | 2026-12-26 |
+| **Module Path** | `deuxcer/` |
+| **Sibling Modules** | `Notion Testing` (`Ultimate Tasks 3.0`, `5173`/`3456`), `Events Tracker` (`LRT Events Tracker`, `5174`/`3457`) |
+
+---
+
+## 1. Document Overview & SDLC Context
+
+**DeuxCer** is a local-first "second brain" web application built around the journaling app **Daylio**. Its primary goal is to surface clear, interactive statistics across moods, custom scales, activities, structured journal sections, entities, and life events—laying the foundation for a personal Wikipedia-style wiki and a zero-key, glass-box RAG Prompt Generator.
+
+- **Product Role:** **Daylio companion first.** Daylio CSV exports remain the authoritative source of truth for journal entries. DeuxCer never overwrites or destroys user curations (mood offsets, entity merges/aliases/blocklists, curated life events, wiki pages, or saved RAG query presets) when new exports are imported.
+- **Super-App Alignment:** Built as a standalone module sharing the exact runtime, database engine, typography, and API conventions of sibling apps `Notion Testing` and `Events Tracker` so future unification into a single super-app requires minimal refactoring.
+- **SDLC Cadence:**
+  1. **Stage 1:** SRS *(this document)* → **Sign-off**
+  2. **Stage 2:** System & Database Design Spec (ERD, API contracts, UI wireframes) → **Sign-off**
+  3. **Stage 3:** Phase 1 Implementation → **Sign-off**
+  4. **Stage 4:** Testing & Verification (unit, integration, E2E) → repeat Stages 2–4 for Phases 2–4.
+
+---
+
+## 2. Phased Roadmap Summary
+
+| Phase | Scope | Key Deliverables |
+| --- | --- | --- |
+| **Phase 1 (MVP)** | Core Analytics & Explorer | Resilient Daylio CSV parser, UI upload + local folder + Google Drive URL sync, Demo mode, Settings (moods, headers, regex metrics, activity `+/-` mood offsets), KPI/Trend/Activity/Scale dashboard, FTS5 Journal & Bullet Explorer |
+| **Phase 2** | Entities & Life Events | Local ONNX NER + alias dictionary engine, **Entity Cleanup Prompt Relay** (zero-key copy-paste relay w/ pre-filtering, clustering, priority batches, privacy slider, confidence-tiered diff & batch undo), entity curation (merge, alias, re-type, blocklist, manual tag), entity analytics, daily `Significant events today:` stream + curated multi-day Life Events with mood impact |
+| **Phase 3** | Personal Wiki | Opt-in Wikipedia-style pages per Entity & Life Event (zero pages by default), top-level `Wiki` hub w/ staleness filter, split-anatomy read view (auto-TOC, declarative React Markdown, sticky live auto-computed infobox + revisable `Info` key-value facts), TipTap WYSIWYG rich-text editor w/ raw Markdown toggle & `[[` autocomplete, 5-template Wiki Prompt Relay (mandatory Lead Paragraph, `"Personality"` in Person template, draggable & keyboard-accessible heading order, persistent global custom instructions, hybrid-excerpted & salience-ranked evidence packing w/ `Full Days`, `Pin Full Date`, default `Bullet Cap = All`, live token meter, Full Draft vs. `+N new mentions` Incremental Update, diff preview), active `[[Wiki-Links]]` + uncreated "red links" + clickable tight `[1][2]` Day Reader citations + live backlinks, and revision history w/ 1-click restore |
+| **Phase 4** | Glass-Box RAG Prompt Generator | Fixed bottom-right floating **`Ask`** button opening a modal (accessible from any tab) focused 100% on prompt generation + **Saved Query Presets** (zero chat threads, zero reply paste-back, zero cloud API keys); transparent editable **Retrieval Plan** (instant `< 15 ms` deterministic planner + optional `Expand with Local Ollama`); optional/progressive day-level + Wiki local ONNX embeddings (`005_rag_generator`, deterministic `local-hash-v1` fallback when ONNX weights are unavailable) fusing semantic similarity with bullet-level FTS5 via RRF; 1-hop bidirectional journal cross-reference following; toggleable **Stats Snapshot**; **Wiki-First Compression**; reused Wiki Prompt Relay packing controls (default `Bullet Cap = All`) + collapsible **Retrieved Evidence Preview** with 1-click Exclude & Full Day pins |
+
+---
+
+## 3. Data Source Specification & Domain Rules
+
+Requirements below are grounded in inspection of the real sample export `daylio_export_2026_12_21.csv` (**513 rows**, **265 unique dates**, spanning 2022 and 2026).
+
+### 3.1 CSV Structure & Ingestion Edge Cases
+
+| Aspect | Observed Reality / Requirement |
+| --- | --- |
+| **Columns** | `full_date`, `date`, `weekday`, `time`, `mood`, `activities`, `scales`, `note_title`, `note` |
+| **Encoding / BOM** | First header carries a UTF-8 BOM (`\uFEFFfull_date`); parser MUST strip leading BOM before header matching |
+| **Date & Time Formats** | Sample uses `M/D/YYYY` and 12-hour `h:mm AM/PM`; parser MUST accept both `M/D/YYYY` and `YYYY-MM-DD`, plus 12h and 24h (`HH:mm`) times, normalizing to ISO `YYYY-MM-DD` and ISO-8601 local timestamps |
+| **Same-Minute Duplicates** | **56 duplicate `(full_date, time)` pairs** observed (up to 6 entries/day). Incremental upsert MUST use a deterministic, collision-safe content fingerprint (date, time, mood, title, normalized activities/scales/note hash, plus per-minute occurrence index for identical rows)—never keying solely on `(date, time)` |
+| **Non-Destructive Upsert** | Re-importing overlapping or newer exports inserts new rows and updates modified Daylio rows without deleting user curations or historical metadata |
+| **Historical Variance** | Older entries (e.g., 2022) lack `scales` and often contain plain-text prose instead of HTML lists; parser MUST treat missing fields gracefully |
+
+### 3.2 Pre-Seeded & Configurable Parsing Rules
+
+All mappings below are **pre-seeded** to match the user's Daylio template and **editable in Settings** so future template drift never breaks an import.
+
+- **Mood Mapping (`1–5` scale, 19 pre-seeded moods):**
+  - `5`: `rad`
+  - `4`: `good`, `successful`, `energetic`, `confident`, `delighted`, `generous`
+  - `3`: `meh`, `boring`, `tired`
+  - `2`: `bad`, `anxious`, `annoyed`, `tempted`, `sad`, `overwhelmed`, `disappointed`
+  - `1`: `awful`, `depressed`
+  - **Unmapped mood handling:** Must NOT throw or abort import. Flag unmapped moods in the import summary and Settings with a neutral fallback score (`3`) until explicitly mapped by the user.
+- **Main Journal Detection:**
+  - Any entry with a non-empty `note_title` (e.g., `🐕‍🦺 Awaw Template`) is flagged `is_main_journal = true`.
+  - If a date has no titled entry, the earliest entry of that date becomes main.
+  - If a date ever contains multiple titled entries, the earliest titled entry is selected without failing import.
+- **HTML Bullet Extraction:**
+  - Parse HTML DOM in document order while tracking the active bold (`<b>`) header—handling `<ol>`/`<ul>` wrapped inside nested `<div>` containers (observed in 104 of 204 HTML notes in the sample).
+  - Discard empty placeholder list items (e.g., `<li><br></li>`).
+  - Pre-seeded header mappings:
+    - `Accomplishments for today:` → `accomplishment`
+    - `Significant events today:` → `event`
+    - `Grateful for:` → `gratitude`
+    - `Worries:` → `worry`
+    - `Probing thoughts/ideas:` → `main`
+    - `Plans for tomorrow:` → `plan_old`
+    - `Thoughts:` → `main` *(legacy alias observed in sample)*
+  - Plain-text or listless non-empty notes (195 rows in sample) become a single bullet (`main` if main journal, else `extra`).
+- **Activities:** Pipe-delimited (` | `), trimmed, stored with entry-level foreign key (`journal_id`). (50 unique activities observed in sample.)
+- **Scales:** Pipe-delimited (` | `). Normalize non-breaking spaces (`\u00a0` / `&nbsp;`) and parse `Name: value/max [unit]` (e.g., `Productivity: 4/7 points`). Pre-observed scales: `Productivity`, `Internal Initiative`, `External Treatment`, `Energy`, `Butterflies`. Stored with entry-level foreign key (`journal_id`), numeric `value`, `max`, and optional `unit`.
+- **Custom Regex Metrics:** Pre-seeded `meaningfulness` rule matching `([\d.]+)% meaningful` (case-insensitive, numeric `0–100`). Extensible via Settings for future inline metrics.
+- **Main Journal Word Count:** For each main journal entry (`is_main_journal = 1`), count whitespace-delimited words across **all extracted bullet content** of that entry (including `accomplishment`, `event`, `gratitude`, `worry`, `main`, and `plan_old`), **excluding boilerplate section headings**. Main journals with `0` words (and all non-main entries) record `null` and are **excluded** from averages, trend points, and correlations.
+
+### 3.3 Mood Aggregation & Activity Offset Rules
+
+All journal entries logged on a date—**including** standalone `X% meaningful` rows recorded with mood `successful` (`4`)—**count** equally toward that day's mood average.
+
+Let $E_d$ be the set of all entries on date $d$, $m_e \in [1, 5]$ be entry $e$'s raw Daylio mood score, $A_e$ be the set of activities tagged on entry $e$, and $\delta_a \in \mathbb{R}$ be the optional manual mood offset configured for activity $a$ (default $\delta_a = 0$):
+
+$$\text{RawDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} m_e$$
+
+$$\text{AdjustedEntryMood}(e) = \min\!\Big(5,\; \max\!\big(1,\; m_e + \sum_{a \in A_e} \delta_a\big)\Big)$$
+
+$$\text{AdjustedDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} \text{AdjustedEntryMood}(e)$$
+
+- Adjusted entry mood is **strictly clamped** to `[1, 5]` before daily averaging.
+- The dashboard provides a global toggle between **Adjusted Mood** and **Raw Daylio Mood**.
+
+---
+
+## 4. Functional Requirements
+
+### 4.1 Phase 1 — Ingestion & Sync
+
+| ID | Requirement |
+| --- | --- |
+| `FR-ING-01` | **UI CSV Upload:** Users can upload or drag-and-drop a `daylio_export*.csv` file in the web UI for immediate parsing and incremental import. |
+| `FR-ING-02` | **Local Folder Sync:** Users can configure a local directory path (e.g., Google Drive for Desktop on Windows); Sync selects the newest file matching `YYYY_MM_DD` in filename (falling back to latest modified CSV) and imports it completely offline. |
+| `FR-ING-03` | **Google Drive Folder URL Sync:** Users can configure a link-shared Google Drive folder URL in Settings; Sync discovers and downloads the newest dated (`YYYY_MM_DD`) CSV export natively in Node.js without Python or `gdown`. |
+| `FR-ING-04` | **Non-Destructive Incremental Upsert & Audit Log:** Each sync/import runs inside a SQLite transaction, records an `import_runs` audit entry (source, timestamp, rows added, updated, unchanged, skipped, `UNMAPPED_MOOD` warnings, and deduplicated `UNMAPPED_HEADER` warnings for unrecognized colon-terminated `<b>`/`<strong>` section headers), and preserves all user curations. |
+| `FR-ING-05` | **Demo / Sample Mode:** Ships with an isolated, realistic synthetic sample dataset toggleable from the UI (mirroring sibling apps) so layouts and charts can be explored without touching live personal journals. Config, sync source hints, import history, and settings reads (`?mode=demo`) are strictly isolated from the live database. |
+| `FR-ING-06` | **In-Place Re-Parse:** When parsing rules (mood mappings, bullet headers, regex metrics) change in Settings, users can trigger a one-click re-parse over stored raw entries without re-uploading CSV files. |
+
+### 4.2 Phase 1 — Settings & Configuration
+
+| ID | Requirement |
+| --- | --- |
+| `FR-CFG-01` | **Sync Sources:** Configure and test local folder path and Google Drive folder URL; inspect last sync status and history. |
+| `FR-CFG-02` | **Mood Mapping Editor:** View, add, and edit mood-name-to-score (`1–5`) mappings, with a prominent banner/resolver for any unmapped moods detected during import. |
+| `FR-CFG-03` | **Activity Mood Offset Editor:** Searchable list of all known activities allowing manual `+/-` numeric mood offsets (unset defaults to `0`), quick single-row or global reset, and immediate effect on Adjusted Mood calculations. |
+| `FR-CFG-04` | **Template & Regex Metric Editor:** Edit bullet section header-to-type mappings and custom regex metric extraction rules (name, pattern, min/max, unit). |
+| `FR-CFG-05` | **Safe Public Config State:** Config APIs redact secrets/tokens and sensitive absolute credentials from public responses and error logs, following the pattern established in `Notion Testing` and `Events Tracker`. |
+
+### 4.3 Phase 1 — Overview Dashboard & Statistics
+
+| ID | Requirement |
+| --- | --- |
+| `FR-STAT-01` | **Sticky Filter Strip:** Single source of truth for shared filters across Overview and Explorer: Date range presets (`7D`, `30D`, `90D`, `1Y`, `All`, `Custom`), trend granularity (`Day` / `Week` / `Month`, hidden on Explorer where it has no effect), **Adjusted vs. Raw Mood** toggle, Mood filter, **multi-select Activity** filter, and unified `Reset` (including Explorer-only filters when on Explorer). |
+| `FR-STAT-02` | **KPI Summary Cards:** Total entries & unique days, current & longest logging streak, average mood (with period-over-period delta), average meaningfulness %, **average word count** (with total/max word count subtitle), top mood, and top activity. |
+| `FR-STAT-03` | **Multi-Series Trend Chart:** Interactive SVG time-series chart plotting Mood, Meaningfulness %, **`Words`** (auto-scaled overlay pill with exact word count in tooltips), and user-selectable Scale overlays with normalized axes, crosshair hover tooltips, and date drill-down. |
+| `FR-STAT-04` | **Mood Distribution & Temporal Patterns:** Tier (`1–5`) and granular mood label breakdown, GitHub-style calendar heatmap with **`Mood | Meaningful | Words`** toggle, and day-of-week mood/activity profile. |
+| `FR-STAT-05` | **Activity Analytics & Mood Lift:** Frequency table and chart showing avg mood when present, **mood lift** (difference vs. entries/days without the activity), configurable minimum-occurrence filter (to suppress noisy 1-off activities), and meaningfulness delta. |
+| `FR-STAT-06` | **Scale Analytics & Correlations:** Per-scale trend sparklines, score distributions, and a **Pearson `r` correlation matrix** across Mood, Meaningfulness %, **`Words`**, and all Scales (computed over daily-aligned non-null pairs). |
+| `FR-STAT-07` | **Cross-Filtering:** Clicking a mood tier, activity row, calendar cell, or trend point applies or clears the corresponding filter / opens the matching day in the Journal Reader. |
+| `FR-STAT-08` | **Carried-Over Explorer Filters on Overview:** Overview supports optional carried-over Explorer filters (`search query`, `bullet types`, `scale range`, and `single date`) applied via **day-level matching** (retaining all entries on every day that has at least one match so daily mood, Meaningfulness %, and Word Count remain intact), displayed as dismissible active-filter chips with a `"Clear all"` button. |
+| `FR-STAT-09` | **Journal Cross-Reference Arc Chart (Overview):** Compact full-width interactive Bible-style arc diagram rendered directly below the Calendar Heatmap row on Overview. Visualizes **narrative callbacks only** (`main`, `event`, `gratitude`, `worry`, `extra` — excluding `accomplishment` backlog notes such as `"Finished the Journal of ..."` and same-day self-references). Always spans the full all-time journal timeline (`minDate` → `maxDate`); when an Overview date, mood, activity, or carried-over filter is active, arcs originating from filtered days stay bright while out-of-filter arcs gently dim. Uses a log-scaled distance color spectrum tuned for DeuxCer's dark-green palette, alternating year/month baseline blocks, and hanging inverted word-count bars. Hovering an arc or day spotlights connected arcs and shows a floating tooltip (`sourceDate → targetDate · N days apart` + snippet); clicking an arc pins a compact footer bar with **`Open Source`** and **`Open Target`** buttons; clicking a baseline day bar opens that day in Day Reader. |
+
+### 4.4 Phase 1 — Journal & Bullet Explorer
+
+| ID | Requirement |
+| --- | --- |
+| `FR-EXP-01` | **Full-Text Search (FTS5):** Fast SQLite FTS5 search across journal notes, titles, and extracted bullets with highlighted matching snippets. Search input placeholder reads `"Search notes & bullets..."` (no `(FTS5 full-text search)` jargon). |
+| `FR-EXP-02` | **Faceted Filtering:** Shared Mood, multi-select Activity, and Date Range filters live in the sticky `FilterStrip` (single source of truth); Explorer adds bullet-type (`accomplishment`, `event`, `gratitude`, `worry`, `main`, `plan_old`, `extra`) and scale value range (`min`/`max` cross-validated) facets below it. |
+| `FR-EXP-03` | **Day / Entry Reader Panel:** Selecting a date displays all entries for that day chronologically, showing timestamp, raw & adjusted mood badges (with breakdown of active activity offsets), **`X words`** on main journal entry cards, activities, scales, meaningfulness %, and cleanly grouped bullet sections. |
+| `FR-EXP-04` | **Safe Content Rendering:** Render structured journal HTML/text strictly via sanitized allowlist parsing or declarative React nodes—never raw `dangerouslySetInnerHTML`. |
+| `FR-EXP-05` | **Single-Date Lookup:** Compact single-date picker directly in Explorer's facet row (with quick clear `×` and `"Open Day"` shortcut) filtering Explorer to that exact date; picking a date preset clears it, and picking a single date overrides the preset without crowding the shared Filter Strip. |
+| `FR-EXP-06` | **"Analyze in Overview" Carry-Over:** Explicit `"Analyze in Overview"` button in Explorer that carries active Explorer filters (`search`, `bullet types`, `scale range`, `single date`, plus shared mood/activity/range filters) into Overview and switches tabs. Without clicking `"Analyze in Overview"`, Explorer's search/bullet/scale/single-date filters do NOT affect Overview. |
+| `FR-EXP-07` | **Inline Journal Date Reference Links (Day Reader & Explorer):** Parses natural-language references to past journals in **Day Reader** (bullets + plain-note fallback) and **Explorer** (ledger snippets) only — including pure parentheticals (`(refer to the Journal of December 18, 2025)`, `(see the Journal of ...)` linking the full `(...)`), mixed parentheticals (`(context; refer to the journal of March 3, 2025)` linking only the reference clause), running prose (`Journal of December 18, 2025`), yearless mentions (inferring the most recent valid calendar date on or before `entryDate`), and two-date phrases (`Journals of <Date1> and <Date2>`). Keeps original phrase text visible (no `[1]` superscript), styles as an inline accent link with dotted underline, reuses `.dc-wiki-cite-tooltip` showing only the ISO date (`YYYY-MM-DD`) on hover/focus, preserves Explorer `<mark className="dc-highlight">` search highlights inside links, stops click propagation from Explorer rows, and jumps directly in Day Reader without a back-history stack. |
+
+### 4.5 Phase 2 — Entities & Life Events
+
+| ID | Requirement |
+| --- | --- |
+| `FR-ENT-01` | **Local ONNX NER + Alias Dictionary:** Run Named Entity Recognition locally in Node.js via `@huggingface/transformers` (ONNX) plus exact/fuzzy dictionary matching for user-defined aliases; execute asynchronously with job status polling. |
+| `FR-ENT-02` | **Entity Curation UI:** Create canonical entities, add/remove aliases, merge duplicate entities (with similarity-first candidate ordering, then alphabetical), re-type using concise single-word UI labels (`PERSON` → `Person`, `ORG` → `Organization`, `LOC` → `Location`, `GPE` → `Geopolitical`, `FAC` → `Venue`, `PRODUCT` → `Product`, `EVENT` → `Event`, `WORK_OF_ART` → `Media`, `NORP` → `Group`), mass-delete low-mention entities (`mentionCount < N`, optional type filter, blocklist-by-default), and ignore/blocklist false positives. |
+| `FR-ENT-03` | **Manual Entity Tagging & Non-NER Scan:** Manually attach/detach entities on any journal bullet; trigger a per-entity non-NER **Scan Journals** action that matches the canonical name and all aliases across all bullets using smart-case whole-word rules (`4+` chars case-insensitive, `1–3` chars case-sensitive), persisting exact per-bullet `occurrence_count` directly into `bullet_entity_mentions` (`source = 'dictionary'`) while preserving `manual`/`ner` sources. All curations persist across Daylio re-imports. |
+| `FR-ENT-04` | **Entity Analytics:** Searchable directory with occurrence-aware mention counts, first/last seen dates, **daily mention calendar heatmap timeline** (clickable cells open Day Reader), mood & meaningfulness lift vs. baseline, and top co-occurring entities/activities. |
+| `FR-ENT-05` | **Mentioning Bullets Drill-Down:** Every entity detail view links back to a paginated chronological list of exact journal bullets mentioning it, with inline smart-case highlighting of the entity/aliases and per-bullet occurrence count badges (`N×`). |
+| `FR-ENT-06` | **Entity Cleanup Prompt Relay:** Support external AI cleanup of extracted entities via a **zero-key copy-paste prompt relay** (no mandatory API keys or in-app cloud runners) without exporting full journals. Locally pre-filter obvious noise (exact case/whitespace variants, weekdays, months, numbers), pre-group look-alike candidates alongside existing canonical entities, include the full `CODE (Label)` reference mapping for all 9 entity types in the generated prompt, and queue unreviewed entities in mention-count priority batches (prioritizing frequent entities and deferring 1-mention noise) with a configurable **Batch Size** (`40` default · `150` · `250` · `1000` · `All`, warning when `> 250` entities may exceed LLM output limits) and a privacy slider (`names + counts only` vs. `1 short context snippet for ambiguous terms`). Validate returned JSON cleanup plans (`merge`, `retype`, `blocklist`, `keep` with `high`/`medium`/`low` confidence) into a confidence-tiered diff preview (one-click bulk approve for collapsed high-confidence changes; expanded review for medium/low-confidence edge cases), apply approved actions transactionally with full batch undo (and anytime manual edits later), and run incrementally on future Daylio syncs to surface only newly discovered unreviewed names. |
+| `FR-EVT-01` | **Dual Event Model & Aliases:** Preserve parsed `Significant events today:` bullets as a browsable daily event stream AND support first-class curated **Life Events** (`title`, `start_date`, optional `end_date`, `category`, `summary`, and user-managed **aliases** matching Entity aliases). Life Event aliases are searchable, displayed in the Wiki Infobox, used in `[[Wiki-Link]]` resolution / `[[` autocomplete, and included in Prompt Relay excerpt matching. |
+| `FR-EVT-02` | **Promotion & Linking:** One-click promotion of daily event bullets or NER `EVENT` mentions into curated Life Events, with many-to-many links to bullets and entities plus alias management (`add`/`remove`). |
+| `FR-EVT-03` | **Event Mood Impact:** Compute average mood, meaningfulness, and scale scores for *before*, *during*, and *after* windows around any Life Event. |
+| `FR-EVT-04` | **Timeline Markers:** Overlay curated Life Events as subtle markers/bands on the main Dashboard trend chart. |
+
+### 4.6 Phase 3 — Personal Wiki
+
+| ID | Requirement |
+| --- | --- |
+| `FR-WIKI-01` | **Opt-In Page Lifecycle & Top-Level `Wiki` Hub:** Zero wiki pages exist by default until explicitly created. Every Entity and Life Event detail pane provides a **`Create Wiki Page`** button (switching to **`Open Wiki Page`** once created). Creating a page immediately mounts its live auto-computed Infobox alongside an empty article body offering two onboarding actions: **`Open Prompt Relay`** and **`Start Writing`**. A top-level **`Wiki`** tab (`Overview \| Explorer \| Entities \| Events \| Wiki`) provides a searchable, filterable hub of **created Entity & Life Event pages only** with target/entity type filters, sort controls, and a **`Has new mentions`** staleness filter. |
+| `FR-WIKI-02` | **Split-Anatomy Read View, Adjustable Typography & Info:** Read mode uses a **single-row page header bar** (non-heading breadcrumb title so the article `<h1>` stays the sole primary heading) and a Wikipedia-style article anatomy: (a) **Article Title (`H1`) → Lead Paragraph(s) → Collapsible Table of Contents** (from `H2`/`H3` headings with smooth jump anchors clearing the sticky header) **→ Sections**, with **white `H3` subheadings** and sensible defaults (**justified** alignment with CSS `hyphens: auto`, `14.5px` font size, `1.72` line height, indented paragraphs `On`, and `Comfortable` list item spacing); (b) **adjustable Wiki Typography** inside Settings' **`Wiki`** tab (alongside Global Custom Prompt Instructions): font size (`13–18px`), line height (`1.5–2.0`), text alignment (`Justified`/`Left`), paragraph indent (`On`/`Off`), and list spacing (`Compact`/`Comfortable`/`Relaxed`), with live preview and `Reset Defaults`; (c) declarative React rendering of canonical Markdown (`body_md`, strictly never raw `dangerouslySetInnerHTML`); and (d) a sticky right-rail **Live Infobox** (clearing the sticky header) combining always-fresh auto-computed metrics (no Top Activities block) with a revisable **`Info`** key-value section. Clicking **Revisions** hides the article body and backlinks in the main column and displays the Revisions panel in their place. |
+| `FR-WIKI-03` | **TipTap WYSIWYG Rich-Text Editor & `[[` Autocomplete:** Manual editing uses a **TipTap** WYSIWYG editor backed by canonical Markdown (`body_md`) so manual edits, Prompt Relay diffs, links, and revision history share one source of truth. Includes a formatting toolbar (`H2`, `H3`, bold, italic, bullet/numbered lists, blockquote, callout, undo/redo), a **Raw Markdown** source toggle, and a `[[` autocomplete popup searching canonical names and aliases across all Entities and Life Events to insert clean `[[Wiki-Links]]`. |
+| `FR-WIKI-04` | **Wiki Prompt Relay (Templates, Custom Instructions, Authentic Tone & Smart Evidence Packing):** Zero-key copy-paste Prompt Relay modal for drafting or updating wiki articles via external web LLMs (or local Ollama). Every prompt enforces a **mandatory Lead Paragraph**, plus a toggle between **`Let AI decide remaining sections`** and **`Select from Template`** (section checkboxes, **draggable + keyboard `←`/`→` heading reordering**, and optional ad-hoc custom heading input) across **5 hardcoded template groups**: (1) **Person** (`PERSON`): *Background & How We Met · Personality · Key Moments & Timeline · Relationship Dynamics · Memorable Quotes / Notes · Open Threads*; (2) **Organization / Group** (`ORG`, `NORP`): *Involvement & Role · Key People · Notable Events & Milestones · Impressions & Takeaways*; (3) **Place / Venue** (`LOC`, `GPE`, `FAC`): *Visits & Routine · Atmosphere & Impressions · People & Activities Here · Notable Memories*; (4) **Product / Media** (`PRODUCT`, `WORK_OF_ART`): *Context & Usage · Impressions & Critique · Impact & Takeaways*; (5) **Event / Life Event** (`EVENT`, Curated Life Events): *Lead-Up & Context · Key Moments · People Involved · Reflections & Aftermath*. Includes a persistent global **Custom Instructions** field (`wiki_custom_prompt_instructions` in `app_settings`) appended to every generated prompt and editable both inside the modal and in Settings' **`Wiki`** tab. **Prompt authoring rules:** keep the compact aggregate context header for AI background context, while strictly forbidding journal tracking meta-stats (average mood, mood lift, meaningfulness %, mention counts, active days) inside the written article prose or `Info`; require plain text only inside **`Info`** (**no `[[Wiki-Links]]`, no Markdown links, and no `[YYYY-MM-DD]` citations**); instruct thorough, Wikipedia-length detail; forbid wrapping `[[Wiki-Links]]` or `[YYYY-MM-DD]` dates in backticks; require **tight post-punctuation date citations with no spaces between consecutive brackets** (e.g., `...sentence.[2024-08-30][2024-09-26]`, never comma-separated or spaced); encourage rich-text features (blockquotes `> ...`, callouts `> [!NOTE] ...`, bold/italic, lists); and explicitly forbid unsupported Markdown features (tables `\| col \|`, raw HTML, footnotes `[^1]`, images). **Evidence packing** pulls from `bullet_entity_mentions` for Entity pages, and from the deduplicated union of `life_event_bullets` plus all bullets recorded during `[start_date .. end_date ?? start_date]` for Curated Life Event pages (including Life Event aliases in excerpt matching). When candidates exceed the cap, selection uses **Chronological Strata + Salience Ranking** (reserving earliest/latest anchors and Life Event-linked bullets first, then scoring per-stratum candidates by `occurrence_count`, high-signal `bullet_type`, and mood/meaningfulness deviation, emitted in chronological order). **Hybrid Excerpting** keeps short structured bullets (`<= 350 chars`) verbatim and trims long `Main Thought` essays to `±1–2` sentence windows around matching mentions (merging overlaps; ` ... ` between disjoint windows), with a toggle to send full bullets. Modal controls expose **Bullet Cap** (`25 / 50 / 100 / All`, **default `All`**), optional **Date Range**, **Focused Excerpts vs. Full Bullets** toggle, **`Full Days`** (`0 / 5 / 10 / 20`, default `10`) + **`Pin Full Date`** overrides, and a **live estimated token meter** (`X of Y mentions · ~N est. tokens`). |
+| `FR-WIKI-05` | **Full Draft vs. Incremental Update, Hybrid Two-Part Output & Diff Preview:** Supports both **Full Draft / Rewrite** and **Incremental Update** modes. When new journal mentions arrive after a page's `last_drafted_at`, a **`+N new mentions`** staleness badge appears on the Wiki hub card and page header with a 1-click launch into Incremental Update mode (packing existing `Info`, existing `bodyMd`, and only mentions added since `last_drafted_at`). The AI outputs a **Hybrid Two-Part Format**: a small ` ```json ` array block at the top for **`Info`** (`[{ "label": "...", "value": "..." }]`) followed directly by **raw, unescaped Markdown** for the article body (also accepting legacy `{ "info", "bodyMd" }` JSON objects for compatibility). Validation errors render **inline inside Step 2** right next to `Validate & Preview Diff`. Valid pastes open a combined **Info + Body Diff Preview** before atomically replacing both `Info` and `bodyMd` and snapshotting the prior revision automatically. |
+| `FR-WIKI-06` | **`[[Wiki-Links]]`, Self-Links, Red Links, Tight Superscript Date Citations & Backlinks:** `[[Target]]` tokens resolve against canonical names and aliases of both **Entities** and **Life Events** (defensively unwrapping accidental backticked `` `[[Name]]` `` tokens): **`currentTarget` (title/name + aliases) matches first** so self-links render as **bold plain text** without brackets and never create self-backlinks; on collisions between an Entity and a Life Event on another page, resolution prefers whichever already has a Wiki page (or the curated Life Event over an uncreated same-named `EVENT` entity). Targets with an existing wiki page render as **active wiki links** navigating directly to that Wiki page; targets without a wiki page yet render distinctly as **uncreated "red links"** navigating directly to that Entity or Life Event's detail pane. Inline `[YYYY-MM-DD]` date citations (defensively unwrapping backticked dates `` `[2026-11-04]` ``, splitting comma-separated brackets, and trimming whitespace between adjacent citations) render as **tight Wikipedia-style superscript numbers** (`[1][2]`, **no spaces between adjacent citations**), **unique per distinct date** in order of first appearance, with a **styled instant hover tooltip** showing the date and click opening the **Day Reader Drawer** (no References section). Outgoing links are materialized on save (`wiki_links`) to power a live **Backlinks** section at the bottom of every target Wiki page. |
+| `FR-WIKI-07` | **Revision History & 1-Click Restore:** Every save (`manual`, `prompt_relay`, or `restore`) persists a timestamped snapshot (`body_md`, `custom_facts_json`, `source`, `summary`) in `wiki_revisions`. Users can inspect timestamped diffs against the current version and restore any prior revision in one click without losing history. Deleting a Wiki page deletes only the wiki article, revisions, and link edges—never the underlying Entity or Life Event. |
+
+### 4.7 Phase 4 — Glass-Box RAG Prompt Generator
+
+| ID | Requirement |
+| --- | --- |
+| `FR-RAG-01` | **Floating `Ask` Button, Modal & Saved Query Presets (Zero Chat Bloat):** Provides a fixed (`position: fixed`) floating **`Ask`** button anchored to the bottom-right corner of the screen—accessible from any tab without crowding the top header—that opens the Glass-Box RAG Prompt Generator modal. Focused 100% on generating clean, copy-ready RAG prompts for any external AI tool, with lightweight **Saved Query Presets** (bookmarked question + editable filter/plan defaults). Explicitly omits saved conversation threads, AI reply paste-back, and cloud API key management. |
+| `FR-RAG-02` | **Transparent, Editable Query Planner:** Typing a question runs an instant deterministic planner (`< 15 ms`, zero extra models) that populates a visible, fully editable **Retrieval Plan**: (a) **Keywords** (meaningful terms & quoted phrases, stopwords stripped) for FTS5; (b) **Entities, Life Events & Wiki Pages** (smart-case canonical & alias matching, auto-attaching existing Wiki pages and auto-proposing a matched Life Event's date span; once indexed, Wiki vector similarity also suggests topically relevant Wiki pages even when unnamed); and (c) **Dates / Date Ranges** (natural-language parsing such as `"December 2025"`, `"2024"`, `"last 30 days"`, `"since Sep 2025"`, and ISO dates). Mood and bullet-type filters are intentionally omitted from the RAG Retrieval Plan & presets to keep the modal focused and uncluttered (legacy keys stored in older `plan_json` rows are ignored harmlessly). Users can freely add or remove any chip, and if local Ollama is configured in Settings, click **`Expand with Local Ollama`** to suggest extra conceptual synonyms, keywords, or Wiki pages directly into the same editable chips. |
+| `FR-RAG-03` | **Lightweight Day-Level + Wiki Embeddings & Progressive Hybrid Retrieval:** Uses an additive `005_rag_generator` schema storing 1 compact `Float32Array` BLOB per journal day and 1 per Wiki page (`rag_embeddings`, ~2.5 MB for ~1,700 days with a lightweight local model such as `all-MiniLM-L6-v2` at 384 dims via `@huggingface/transformers`, falling back to a deterministic `local-hash-v1` feature-hashing embedder when ONNX weights are unavailable offline). Runs via the existing `background_jobs` queue (`kind = 'rag_embed'`), indexing incrementally on future Daylio syncs (`< 1 s`). Retrieval works **immediately** via bullet-level FTS5 + Entities + Dates before embeddings exist and progressively upgrades to **Hybrid (Keyword + Semantic)** search using Reciprocal Rank Fusion once indexed. |
+| `FR-RAG-04` | **1-Hop Cross-Reference Following, Stats Snapshot, Wiki-First Compression & Conversational Guidelines:** Provides three context toggles/behaviors: (a) **`Include referenced journals (1-hop)`** checkbox reusing `shared/journalDateRefs.ts` to bidirectionally pull both outgoing `(refer to the Journal of ...)` targets and incoming backlinks touching retrieved days/ranges (safely capped and tagged `[Ref from/to YYYY-MM-DD]`); (b) **`Include Stats Snapshot`** toggle injecting a compact aggregate stats header (avg mood, meaningfulness %, word count, scale averages, and top activity lifts for the active scope) so external LLMs answer quantitative questions accurately; and (c) **Wiki-First Compression**, including selected Wiki pages as compressed long-term memory alongside only the highest-signal or post-wiki raw journal bullets. Generated prompts include explicit **Answering Guidelines** instructing external AIs to be genuine and conversational (talking directly to the author), treat stats/meta-info as background evidence only, use clear simple human vocabulary, limit inline date citations, stay strictly grounded, and avoid rigid templated structures on follow-up questions. |
+| `FR-RAG-05` | **Reused Prompt Relay Packing Controls & Live Token Meter:** Reuses `wikiPromptRelay.ts` packing mechanics directly (always expanded with emerald `is-accent` active pills): **Bullet Cap** (`25 / 50 / 100 / All`, **default `All`**), **Focused Excerpts vs. Full Bullets**, **Full Days** (`0 / 5 / 10 / 20`, default `10`) + **Pin Full Date**, **Live Estimated Token Meter**, and a one-click copy-ready prompt box. |
+| `FR-RAG-06` | **Collapsible "Retrieved Evidence Preview":** Displayed between the editable Retrieval Plan and the Copy Prompt box, listing each matched day/bullet with match-reason badges (`Keyword` / `Semantic` / `Entity` / `Cross-Ref`), clickable dates opening the **Day Reader Drawer**, and 1-click **Exclude (`×`)** or **Full Day** pin actions before copying. |
+
+---
+
+## 5. Non-Functional Requirements & Super-App Integration
+
+### 5.1 Architecture & Data Flow
+
+```mermaid
+flowchart LR
+  subgraph Sources["Data Sources"]
+    CSV["UI CSV Upload"]
+    Local["Local Folder (Drive Desktop)"]
+    GDrive["Google Drive Folder URL"]
+    Demo["Sample Demo Dataset"]
+  end
+
+  subgraph Core["DeuxCer Backend (Node.js / Express 5)"]
+    Ingest["Resilient Parser & Upsert"]
+    DB[("SQLite (WAL + FTS5)")]
+    API["/api/deuxcer/* REST API"]
+    Jobs["Async Local ONNX Jobs (Phase 2 & 4)"]
+  end
+
+  subgraph UI["React 19 + Vite UI (dc- prefix)"]
+    P1["Phase 1: Dashboard, Explorer, Settings"]
+    P2["Phase 2: Entities & Life Events"]
+    P3["Phase 3: Personal Wiki"]
+    P4["Phase 4: Floating Ask Modal (RAG Generator)"]
+  end
+
+  CSV --> Ingest
+  Local --> Ingest
+  GDrive --> Ingest
+  Demo --> API
+  Ingest --> DB
+  DB --> API
+  DB <--> Jobs
+  API --> P1
+  API --> P2
+  API --> P3
+  API --> P4
+```
+
+### 5.2 Stack, Ports & Integration Standards
+
+| Attribute | Specification |
+| --- | --- |
+| **Runtime & Stack** | Node.js `>=20`, TypeScript, React 19, Vite 8, Express 5, `node:sqlite` (WAL mode, `PRAGMA foreign_keys = ON`, versioned migrations), Vitest + Playwright |
+| **Module Isolation** | Folder: `deuxcer/` · Vite dev port: `5175` · Express port: `3458` · API mount: `/api/deuxcer/*` + `/api/health` · CSS class prefix: `dc-` |
+| **Visual Identity** | **Modernistic techno dark green** palette matching Daylio's dark-green aesthetic (deep pine-obsidian dark surfaces, crisp emerald/mint techno accents, sharp hairline borders) |
+| **Shared Design Grammar** | IBM Plex Sans + IBM Plex Mono (`tabular-nums`), nested radii (`4 / 8 / 12 / 16px`), signature `brand-notch` icon mark, `prefers-reduced-motion`, full keyboard focus visibility |
+| **Privacy & Security** | Local-only SQLite database (`data/deuxcer.db`, gitignored); zero mandatory external API keys; strict HTML sanitization; secret redaction in logs & public config endpoints |
+| **Performance** | Incremental import of `1,000+` rows `< 2s`; dashboard/filter API queries `< 150ms`; FTS5 search `< 100ms`; transactional writes; non-blocking async jobs for NER & embeddings |
+| **Accessibility & Responsiveness** | Desktop-first analytical layout responsive down to tablet widths (`768px`); WCAG AA contrast on dark-green surfaces (`--dc-text-muted: #8ca69a`, capped correlation alpha); shared `useModalFocusTrap` hook across all dialogs/drawers (initial focus, Tab trap, top-layer Escape, return focus); inline confirmation banners for destructive mutations; keyboard-accessible charts, tables, and tablists; semantic HTML, ARIA labels, and accessible SVG chart summaries |
+
+---
+
+## 6. Out of Scope
+
+- Native daily journal authoring/editing replacing Daylio (DeuxCer is companion-first).
+- Multi-user authentication, cloud database hosting, or native mobile apps.
+- **Deferred / Excluded from Phase 4 (Glass-Box RAG Prompt Generator):**
+  - Saved chat conversation threads (`rag_conversations` / `rag_messages`) and AI reply paste-back.
+  - Cloud LLM API key management or in-app cloud answer synthesis.
+  - External vector databases (all optional embeddings live locally as `Float32Array` BLOBs in SQLite).
+- **Deferred from Phase 3 (Personal Wiki):**
+  - Standalone non-entity concept wiki pages (Phase 3 pages strictly attach to an Entity or Life Event).
+  - Per-page custom prompt instruction overrides (Phase 3 uses a single global persistent Custom Instructions setting).
+  - Obsidian `.zip` or bulk Markdown vault export.
+
+---
+
+## 7. Implementation & Audit Status (Phases 1–4 Reconciled)
+
+All four phases (`FR-ING-01..06`, `FR-CFG-01..05`, `FR-STAT-01..09`, `FR-EXP-01..07`, `FR-ENT-01..06`, `FR-EVT-01..04`, `FR-WIKI-01..07`, and `FR-RAG-01..06`) are **implemented, audited, and reconciled** as of `v1.8`:
+
+- [x] **Phase 1 / 1.1 — Core Analytics & Explorer:** Unified `FilterStrip` (multi-select Activities, `Day/Wk/Mo` hidden on Explorer), `UNMAPPED_HEADER` import warning, strict Demo Mode isolation (`/config`, `/imports/history`, `/settings/*`), Pearson `r` correlation matrix.
+- [x] **Phase 2 — Entities & Life Events:** Zero-key copy-paste Cleanup Relay, inline confirmation banners for Delete/Blocklist/Merge/Mass Delete, daily mention heatmap w/ keyboard focus & legend.
+- [x] **Phase 3 — Personal Wiki:** Default `Bullet Cap = All`, `"Personality"` Person heading, draggable + keyboard `←`/`→` heading reordering, `Full Days` + `Pin Full Date`, plain-text `Info` rule, `hyphens: auto` on justified text, caret-anchored `[[` autocomplete, dirty-state protection.
+- [x] **Phase 4 — Glass-Box RAG Prompt Generator:** Floating bottom-right `Ask` button & modal, `moodFilter`/`bulletTypes` cleanly removed from Retrieval Plan & presets, `local-hash-v1` offline fallback embedder, 6-bullet conversational Answering Guidelines, default `Bullet Cap = All`, always-expanded emerald `is-accent` packing pills.
+- [x] **Shared Accessibility & Contrast:** `useModalFocusTrap` across all 7 dialogs/drawers, WCAG AA contrast (`--dc-text-muted: #8ca69a`, muted `.dc-btn-primary:disabled`), and dynamic `--dc-topbar-height` sticky header clearance.
