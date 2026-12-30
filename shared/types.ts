@@ -1731,7 +1731,8 @@ export interface CloudSyncActionResponse {
     | "resolve_keep_local"
     | "resolve_use_cloud"
     | "restore_upload"
-    | "claim_legacy";
+    | "claim_legacy"
+    | "recover_prev";
   syncState: CloudSyncState;
   message: string;
   importedEntries?: number;
@@ -1746,4 +1747,52 @@ export interface CloudSyncManifest {
   entryCount: number;
   updatedAt: string;
   schemaVersion: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 Part B — Local-First OPFS SQLite-WASM & LWW Sync DTOs
+// ---------------------------------------------------------------------------
+
+export interface CloudSyncHeadResponse {
+  exists: boolean;
+  revision: number;
+  sha256: string | null;
+  entryCount: number;
+  updatedAt: string | null;
+  serverTime: string;
+  hasRemotePrev: boolean;
+  remotePrevModifiedAt: string | null;
+  driveEnabled: boolean;
+  syncState: CloudSyncState | null;
+}
+
+export interface CloudSyncSnapshotPushResponse {
+  winner: "local" | "remote";
+  isLwwOverride: boolean;
+  prevSnapshotSaved: boolean;
+  revision: number;
+  sha256: string | null;
+  entryCount: number;
+  updatedAt: string;
+  serverTime: string;
+  syncState: CloudSyncState | null;
+  message: string;
+}
+
+export interface LocalEngineSyncStatus {
+  engineReady: boolean;
+  engineType: "opfs-sahpool" | "server-fallback";
+  storagePersisted: boolean;
+  isOnline: boolean;
+  syncing: boolean;
+  dirty: boolean;
+  pendingEditCount: number;
+  baseRemoteRevision: number;
+  lastSyncedAt: string | null;
+  localUpdatedAt: string | null;
+  hasLocalPrevSnapshot: boolean;
+  localPrevSavedAt: string | null;
+  hasRemotePrevSnapshot: boolean;
+  sessionExpiredOffline: boolean;
+  lastError: string | null;
 }

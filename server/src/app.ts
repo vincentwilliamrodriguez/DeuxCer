@@ -88,6 +88,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
   const oauthConfig = getGoogleOAuthConfig(options.oauthConfig);
 
   let singleDb: DatabaseSync | null = null;
+  let singleDbPath: string | null = null;
   let authDb: AuthDb | null = null;
   let userDbManager: UserDbManager | null = null;
   let syncManager: SyncManager | null = null;
@@ -143,6 +144,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     syncManagerRef = syncManager;
   } else {
     const dbPath = getDbPath(options.dbPath);
+    singleDbPath = dbPath;
     singleDb = initializeDatabase(dbPath);
   }
 
@@ -232,6 +234,10 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     createDeuxCerRouter({
       authMode,
       db: singleDb ?? undefined,
+      singleDbPath: singleDbPath ?? undefined,
+      onSingleDbReplaced: (nextDb) => {
+        singleDb = nextDb;
+      },
       authDb,
       userDbManager,
       syncManager,
@@ -249,7 +255,23 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
   const indexHtmlPath = path.join(clientDistDir, "index.html");
 
   if (fs.existsSync(indexHtmlPath)) {
-    app.use(express.static(clientDistDir));
+    app.use(
+      express.static(clientDistDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === "sw.js" ||
+            base === "precache-manifest.json" ||
+            base === "manifest.webmanifest"
+          ) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+          if (base.endsWith(".wasm")) {
+            res.setHeader("Content-Type", "application/wasm");
+          }
+        },
+      }),
+    );
     app.get("/{*splat}", (req: Request, res: Response, next) => {
       if (req.path.startsWith("/api/")) {
         next();

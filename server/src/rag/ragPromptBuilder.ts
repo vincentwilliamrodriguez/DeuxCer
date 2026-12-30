@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   RAG_DEFAULT_BULLET_CAP,
   RAG_DEFAULT_FULL_DAY_LIMIT,
@@ -31,7 +31,7 @@ import type {
  * LLMs can answer quantitative questions accurately alongside qualitative text.
  */
 export function computeRagStatsSnapshot(
-  db: DatabaseSync,
+  db: SqlDb,
   scopeDates: readonly string[],
   moodMode: MoodMode,
   scopeLabel: string,

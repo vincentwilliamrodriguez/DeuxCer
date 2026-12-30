@@ -44,6 +44,7 @@ export interface AskRagModalProps {
   open: boolean;
   mode: DataMode;
   moodMode: MoodMode;
+  isOnline?: boolean;
   /** False when DayReaderDrawer or SettingsModal is layered above this modal */
   isTopLayer: boolean;
   onClose: () => void;
@@ -63,6 +64,7 @@ export function AskRagModal({
   open,
   mode,
   moodMode,
+  isOnline = true,
   isTopLayer,
   onClose,
   onOpenDate,
@@ -820,19 +822,23 @@ export function AskRagModal({
                 <button
                   type="button"
                   className="dc-btn dc-btn-secondary dc-btn-sm"
-                  disabled={isDemo}
+                  disabled={isDemo || !isOnline}
                   title={
-                    isDemo
-                      ? "Switch to Live mode to build local embeddings"
-                      : "Build or incrementally update local day-level & Wiki embeddings"
+                    !isOnline
+                      ? "Offline — Semantic re-indexing runs online on the server; existing synced vectors still work offline"
+                      : isDemo
+                        ? "Switch to Live mode to build local embeddings"
+                        : "Build or incrementally update local day-level & Wiki embeddings"
                   }
                   onClick={() => void handleStartEmbedIndex()}
                   data-testid="rag-embed-index-btn"
                 >
-                  <Icon name="layers" size={13} />
-                  {embedStatus && embedStatus.dayVectorsCount > 0
-                    ? "Update Index"
-                    : "Build Index"}
+                  <Icon name={!isOnline ? "wifiOff" : "layers"} size={13} />
+                  {!isOnline
+                    ? "Index (Offline)"
+                    : embedStatus && embedStatus.dayVectorsCount > 0
+                      ? "Update Index"
+                      : "Build Index"}
                 </button>
               )}
             </div>
@@ -945,12 +951,21 @@ export function AskRagModal({
               <button
                 type="button"
                 className="dc-btn dc-btn-secondary"
-                disabled={expandingOllama || !question.trim()}
+                disabled={expandingOllama || !question.trim() || !isOnline}
+                title={
+                  !isOnline
+                    ? "Offline — Remote Ollama query expansion requires internet"
+                    : undefined
+                }
                 onClick={() => void handleOllamaExpand()}
                 data-testid="rag-ollama-expand-btn"
               >
-                <Icon name="sparkles" size={14} />
-                {expandingOllama ? "Expanding…" : "Expand with Local Ollama"}
+                <Icon name={!isOnline ? "wifiOff" : "sparkles"} size={14} />
+                {!isOnline
+                  ? "Ollama (Offline)"
+                  : expandingOllama
+                    ? "Expanding…"
+                    : "Expand with Local Ollama"}
               </button>
             ) : (
               <button

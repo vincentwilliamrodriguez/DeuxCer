@@ -13,6 +13,18 @@ if (!rootEl) {
   throw new Error("Root element #root not found");
 }
 
+if (
+  import.meta.env.PROD &&
+  typeof window !== "undefined" &&
+  "serviceWorker" in navigator
+) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+      // Non-fatal in unsupported contexts (e.g., restricted private windows)
+    });
+  });
+}
+
 createRoot(rootEl).render(
   <StrictMode>
     <App />

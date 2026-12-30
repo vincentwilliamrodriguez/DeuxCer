@@ -1,6 +1,6 @@
 import { WEEKDAY_NAMES_SUN_FIRST } from "../../../shared/constants.js";
 import type { ImportWarning } from "../../../shared/types.js";
-import { HttpDomainError } from "../config.js";
+import { HttpDomainError } from "../../../shared/errors.js";
 
 export interface ParsedCsvRow {
   rowNumber: number;

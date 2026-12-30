@@ -72,6 +72,7 @@ const NER_SCOPE_OPTIONS: DropdownOption[] = [
 export interface EntitiesViewProps {
   mode: DataMode;
   moodMode: MoodMode;
+  isOnline?: boolean;
   initialSelectedEntityId?: number | null;
   refreshTick: number;
   onSelectDate: (date: string) => void;
@@ -97,6 +98,7 @@ function formatSigned(val: number | null, decimals = 2, suffix = ""): string {
 export function EntitiesView({
   mode,
   moodMode,
+  isOnline = true,
   initialSelectedEntityId = null,
   refreshTick,
   onSelectDate,
@@ -854,21 +856,27 @@ export function EntitiesView({
             <button
               type="button"
               className="dc-btn dc-btn-secondary dc-btn-sm"
-              disabled={isDemo || Boolean(jobRunning)}
+              disabled={isDemo || !isOnline || Boolean(jobRunning)}
               onClick={() => void handleRunNer()}
               data-testid="run-ner-btn"
               title={
-                isDemo
-                  ? "Switch to Live mode to run local ONNX NER extraction"
-                  : "Run local ONNX NER + alias dictionary extraction"
+                !isOnline
+                  ? "Offline — Neural NER runs on the server when online (use Scan Journals offline)"
+                  : isDemo
+                    ? "Switch to Live mode to run local ONNX NER extraction"
+                    : "Run local ONNX NER + alias dictionary extraction"
               }
             >
               <Icon
-                name={jobRunning ? "refresh" : "play"}
+                name={jobRunning ? "refresh" : !isOnline ? "wifiOff" : "play"}
                 size={13}
                 className={jobRunning ? "dc-spin" : ""}
               />
-              {jobRunning ? `Extracting ${Math.round(activeJob.progress)}%` : "Run NER"}
+              {jobRunning
+                ? `Extracting ${Math.round(activeJob.progress)}%`
+                : !isOnline
+                  ? "Run NER (Offline)"
+                  : "Run NER"}
             </button>
 
             <button

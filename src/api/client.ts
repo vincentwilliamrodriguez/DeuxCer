@@ -87,8 +87,85 @@ import type {
   WikiSettingsUpdateRequest,
   WikiTargetType,
 } from "../../shared/types.js";
+import { localEngine } from "../local/localEngine.js";
+import type { WorkerRpcMethod } from "../local/workerProtocol.js";
 
 const API_BASE = "/api/deuxcer";
+
+// Tracks server-side heavy jobs (`ner_extract`, `rag_embed`) that need an OPFS pull upon completion.
+// Runs a lightweight background poller per job so closing Settings/Ask/Entities modals mid-job
+// still pulls the updated server snapshot back into OPFS automatically.
+const pendingHeavyJobIds = new Set<string>();
+const heavyJobPollTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearHeavyJobPoller(jobId: string): void {
+  const timer = heavyJobPollTimers.get(jobId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    heavyJobPollTimers.delete(jobId);
+  }
+}
+
+async function finalizeHeavyJob(
+  jobId: string,
+  status: BackgroundJobRecord["status"],
+): Promise<void> {
+  if (!pendingHeavyJobIds.has(jobId)) return;
+  pendingHeavyJobIds.delete(jobId);
+  clearHeavyJobPoller(jobId);
+  if (status === "completed" && localEngine.isLocalPrimaryActive()) {
+    await localEngine.pullAfterHeavyAction().catch(() => {});
+  }
+}
+
+function trackPendingHeavyJob(job: BackgroundJobRecord): void {
+  if (!localEngine.isLocalPrimaryActive()) return;
+  if (
+    job.status === "completed" ||
+    job.status === "failed" ||
+    job.status === "cancelled"
+  ) {
+    return;
+  }
+  pendingHeavyJobIds.add(job.id);
+  clearHeavyJobPoller(job.id);
+
+  let polls = 0;
+  const maxPolls = 600; // ~10 minutes ceiling
+  const scheduleNext = () => {
+    if (!pendingHeavyJobIds.has(job.id) || polls >= maxPolls) {
+      clearHeavyJobPoller(job.id);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      heavyJobPollTimers.delete(job.id);
+      if (!pendingHeavyJobIds.has(job.id)) return;
+      polls += 1;
+      if (!localEngine.getStatus().isOnline) {
+        scheduleNext();
+        return;
+      }
+      try {
+        const latest = await requestEnvelope<BackgroundJobRecord>(
+          `${API_BASE}/jobs/${encodeURIComponent(job.id)}?mode=live`,
+        );
+        if (
+          latest.status === "completed" ||
+          latest.status === "failed" ||
+          latest.status === "cancelled"
+        ) {
+          await finalizeHeavyJob(job.id, latest.status);
+          return;
+        }
+      } catch {
+        // Retry on transient error until maxPolls
+      }
+      scheduleNext();
+    }, 1000);
+    heavyJobPollTimers.set(job.id, timer);
+  };
+  scheduleNext();
+}
 
 export class ApiClientError extends Error {
   readonly code: string;
@@ -124,6 +201,46 @@ function buildNetworkError(err: unknown): ApiClientError {
     },
     0,
   );
+}
+
+function toApiClientError(err: unknown): ApiClientError {
+  if (err instanceof ApiClientError) return err;
+  if (err && typeof err === "object" && "code" in err && "title" in err) {
+    const actionable = err as ActionableError;
+    return new ApiClientError(actionable, actionable.httpStatusHint ?? 400);
+  }
+  return new ApiClientError(
+    {
+      code: "INTERNAL_ERROR",
+      title: "Local database error",
+      message: err instanceof Error ? err.message : String(err),
+      steps: ["Reload the page and try again."],
+      httpStatusHint: 500,
+    },
+    500,
+  );
+}
+
+async function shouldUseLocalLive(mode: DataMode = "live"): Promise<boolean> {
+  if (mode === "demo") return false;
+  await localEngine.waitForBootstrap();
+  return localEngine.isLocalPrimaryActive();
+}
+
+function useLocalLive(mode: DataMode = "live"): boolean {
+  return mode !== "demo" && localEngine.isLocalPrimaryActive();
+}
+
+async function runLocalRpc<T>(
+  method: WorkerRpcMethod,
+  payload?: unknown,
+  options: { isMutation?: boolean } = {},
+): Promise<T> {
+  try {
+    return await localEngine.executeRpc<T>(method, payload, options);
+  } catch (err) {
+    throw toApiClientError(err);
+  }
 }
 
 async function requestEnvelope<T>(
@@ -233,7 +350,10 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return data;
 }
 
-export function fetchConfig(mode: DataMode = "live"): Promise<ConfigPublicState> {
+export async function fetchConfig(mode: DataMode = "live"): Promise<ConfigPublicState> {
+  if (await shouldUseLocalLive(mode)) {
+    return runLocalRpc<ConfigPublicState>("config");
+  }
   const params = new URLSearchParams();
   if (mode === "demo") params.set("mode", "demo");
   const qs = params.toString();
@@ -243,16 +363,30 @@ export function fetchConfig(mode: DataMode = "live"): Promise<ConfigPublicState>
 export function updateConfigSources(
   patch: ConfigSourcesUpdateRequest,
 ): Promise<ConfigPublicState> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<ConfigPublicState>(
+      "updateConfigSources",
+      { patch },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<ConfigPublicState>(`${API_BASE}/config/sources`, {
     method: "PUT",
     body: JSON.stringify(patch),
   });
 }
 
-export function testConfigSource(
+export async function testConfigSource(
   body: ConfigSourceTestRequest,
   mode: DataMode = "live",
 ): Promise<ConfigSourceTestResponse> {
+  if (mode === "live" && localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.flushBeforeHeavyAction("Testing Google Drive CSV folder");
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
   const qs = mode === "demo" ? "?mode=demo" : "";
   return requestEnvelope<ConfigSourceTestResponse>(
     `${API_BASE}/config/sources/test${qs}`,
@@ -267,10 +401,19 @@ export function testConfigSource(
 // Dashboard, Explorer & Day Reader
 // ---------------------------------------------------------------------------
 
-export function fetchDashboard(
+export async function fetchDashboard(
   query: DashboardQuery = {},
   signal?: AbortSignal,
 ): Promise<DashboardResponse> {
+  if (await shouldUseLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<DashboardResponse>("dashboard", {
+      query: {
+        ...query,
+        tzOffsetMinutes: query.tzOffsetMinutes ?? new Date().getTimezoneOffset(),
+      },
+    });
+  }
+
   const params = new URLSearchParams();
   appendIfDefined(params, "range", query.range);
   appendIfDefined(params, "dateFrom", query.dateFrom);
@@ -305,10 +448,14 @@ export function fetchDashboard(
   );
 }
 
-export function fetchExplorer(
+export async function fetchExplorer(
   query: ExplorerQuery = {},
   signal?: AbortSignal,
 ): Promise<ExplorerResponse> {
+  if (await shouldUseLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<ExplorerResponse>("explorer", { query });
+  }
+
   const params = new URLSearchParams();
   appendIfDefined(params, "q", query.q);
   if (query.bulletTypes && query.bulletTypes.length > 0) {
@@ -341,6 +488,9 @@ export function fetchDayDetail(
   date: string,
   mode: DataMode = "live",
 ): Promise<DayDetailResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<DayDetailResponse>("dayDetail", { date });
+  }
   const params = new URLSearchParams({ mode });
   return requestEnvelope<DayDetailResponse>(
     `${API_BASE}/days/${encodeURIComponent(date)}?${params.toString()}`,
@@ -351,9 +501,21 @@ export function fetchDayDetail(
 // Imports & Sync
 // ---------------------------------------------------------------------------
 
-export function uploadCsvImport(
+export async function uploadCsvImport(
   input: UploadImportRequest | File,
 ): Promise<ImportRunRecord> {
+  if (await shouldUseLocalLive("live")) {
+    const normalized: UploadImportRequest =
+      input instanceof File
+        ? { filename: input.name, csvText: await input.text() }
+        : input;
+    return runLocalRpc<ImportRunRecord>(
+      "uploadCsv",
+      { input: normalized },
+      { isMutation: true },
+    );
+  }
+
   if (input instanceof File) {
     const form = new FormData();
     form.append("file", input, input.name);
@@ -368,13 +530,29 @@ export function uploadCsvImport(
   });
 }
 
-export function triggerSyncImport(
+export async function triggerSyncImport(
   source: SyncSource = "gdrive",
 ): Promise<ImportRunRecord> {
-  return requestEnvelope<ImportRunRecord>(`${API_BASE}/imports/sync`, {
+  // Online Heavy-Action Bridge: flush OPFS -> Railway fetches Drive CSV -> pull updated .db.gz into OPFS
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.flushBeforeHeavyAction("Syncing Daylio Drive folder");
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+  const run = await requestEnvelope<ImportRunRecord>(`${API_BASE}/imports/sync`, {
     method: "POST",
     body: JSON.stringify({ source }),
   });
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.pullAfterHeavyAction();
+    } catch {
+      // Non-fatal; next focus/sync will reconcile
+    }
+  }
+  return run;
 }
 
 // ---------------------------------------------------------------------------
@@ -385,11 +563,13 @@ export function fetchAuthMe(): Promise<AuthMeResponse> {
   return requestEnvelope<AuthMeResponse>("/api/auth/me");
 }
 
-export function logoutApi(): Promise<{ loggedOut: boolean }> {
-  return requestEnvelope<{ loggedOut: boolean }>("/api/auth/logout", {
+export async function logoutApi(): Promise<{ loggedOut: boolean }> {
+  const res = await requestEnvelope<{ loggedOut: boolean }>("/api/auth/logout", {
     method: "POST",
     body: JSON.stringify({}),
   });
+  await localEngine.onSignOutClearLocal();
+  return res;
 }
 
 export function createLocalHandoffApi(): Promise<LocalHandoffResponse> {
@@ -412,43 +592,136 @@ export function fetchCloudSyncStatus(): Promise<CloudSyncState> {
   return requestEnvelope<CloudSyncState>(`${API_BASE}/cloud-sync/status`);
 }
 
-export function pushCloudBackupApi(
+export async function pushCloudBackupApi(
   force = false,
 ): Promise<CloudSyncActionResponse> {
+  if (localEngine.isLocalPrimaryActive()) {
+    const st = localEngine.getStatus();
+    if (!st.isOnline) {
+      throw toApiClientError({
+        code: "SOURCE_UNREACHABLE",
+        title: "Offline — Cloud backup unavailable",
+        message: "Your edits are safely saved locally in OPFS and will sync automatically when you reconnect.",
+        steps: ["Reconnect to the internet to push to Google Drive."],
+        httpStatusHint: 503,
+      } satisfies ActionableError);
+    }
+    if (st.dirty) {
+      await localEngine.syncNow({ trigger: "manual", forcePush: force });
+    }
+  }
   return requestEnvelope<CloudSyncActionResponse>(`${API_BASE}/cloud-sync/push`, {
     method: "POST",
     body: JSON.stringify({ force }),
   });
 }
 
-export function pullCloudBackupApi(
+export async function pullCloudBackupApi(
   force = false,
 ): Promise<CloudSyncActionResponse> {
-  return requestEnvelope<CloudSyncActionResponse>(`${API_BASE}/cloud-sync/pull`, {
-    method: "POST",
-    body: JSON.stringify({ force }),
-  });
+  const res = await requestEnvelope<CloudSyncActionResponse>(
+    `${API_BASE}/cloud-sync/pull`,
+    {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    },
+  );
+  if (localEngine.isLocalPrimaryActive() && res.syncState.status !== "conflict") {
+    try {
+      await localEngine.pullSnapshotFromServer({ saveLocalPrev: true });
+    } catch {
+      // Non-fatal
+    }
+  }
+  return res;
 }
 
-export function resolveCloudSyncConflictApi(
+export async function resolveCloudSyncConflictApi(
   resolution: "keep_local" | "use_cloud",
 ): Promise<CloudSyncActionResponse> {
-  return requestEnvelope<CloudSyncActionResponse>(
+  if (resolution === "keep_local" && localEngine.isLocalPrimaryActive()) {
+    const st = localEngine.getStatus();
+    if (st.dirty) {
+      await localEngine.syncNow({ trigger: "manual", forcePush: true });
+    }
+  }
+  const res = await requestEnvelope<CloudSyncActionResponse>(
     `${API_BASE}/cloud-sync/resolve`,
     {
       method: "POST",
       body: JSON.stringify({ resolution }),
     },
   );
+  if (resolution === "use_cloud" && localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.pullSnapshotFromServer({ saveLocalPrev: true });
+    } catch {
+      // Non-fatal
+    }
+  }
+  return res;
 }
 
 export function getCloudBackupDownloadUrl(): string {
   return `${API_BASE}/cloud-sync/export`;
 }
 
-export function restoreCloudBackupFileApi(
+/**
+ * Downloads a `.db.gz` backup directly from OPFS (works 100% offline!) when
+ * the local SQLite-WASM engine is active, or falls back to the server endpoint.
+ */
+export async function downloadLocalOrServerBackupGz(): Promise<void> {
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      const { blob, filename } = await localEngine.exportLocalBackupGz();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return;
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+  window.location.assign(getCloudBackupDownloadUrl());
+}
+
+export async function restoreCloudBackupFileApi(
   file: File,
 ): Promise<CloudSyncActionResponse> {
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      const restored = await localEngine.restoreLocalBackupFile(file);
+      const st = localEngine.getStatus();
+      return {
+        action: "restore_upload",
+        importedEntries: restored.entryCount,
+        message: restored.message,
+        syncState: {
+          status: st.isOnline ? "dirty" : "dirty",
+          enabled: true,
+          dirty: true,
+          pendingChanges: true,
+          lastSyncedAt: st.lastSyncedAt,
+          lastPulledAt: st.lastSyncedAt,
+          lastPushedAt: st.lastSyncedAt,
+          localRevision: st.baseRemoteRevision + 1,
+          remoteRevision: st.baseRemoteRevision || null,
+          remoteModifiedAt: st.lastSyncedAt,
+          remoteSizeBytes: null,
+          conflict: null,
+          lastError: null,
+        },
+      };
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+
   const form = new FormData();
   form.append("file", file, file.name);
   return requestEnvelope<CloudSyncActionResponse>(
@@ -460,17 +733,42 @@ export function restoreCloudBackupFileApi(
   );
 }
 
-export function claimLegacyLocalDbApi(): Promise<CloudSyncActionResponse> {
-  return requestEnvelope<CloudSyncActionResponse>(
+export async function recoverPreviousSnapshotApi(): Promise<{
+  entryCount: number;
+  source: "opfs" | "cloud";
+  message: string;
+}> {
+  try {
+    return await localEngine.recoverPreviousSnapshot();
+  } catch (err) {
+    throw toApiClientError(err);
+  }
+}
+
+export async function claimLegacyLocalDbApi(): Promise<CloudSyncActionResponse> {
+  const res = await requestEnvelope<CloudSyncActionResponse>(
     `${API_BASE}/cloud-sync/claim-legacy`,
     {
       method: "POST",
       body: JSON.stringify({}),
     },
   );
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.pullAfterHeavyAction();
+    } catch {
+      // Non-fatal
+    }
+  }
+  return res;
 }
 
 export function triggerReparse(): Promise<ImportRunRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<ImportRunRecord>("reparse", undefined, {
+      isMutation: true,
+    });
+  }
   return requestEnvelope<ImportRunRecord>(`${API_BASE}/imports/reparse`, {
     method: "POST",
     body: JSON.stringify({}),
@@ -481,6 +779,9 @@ export function fetchImportHistory(
   limit = 20,
   mode: DataMode = "live",
 ): Promise<ImportHistoryResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<ImportHistoryResponse>("importHistory", { limit });
+  }
   const params = new URLSearchParams({ limit: String(limit) });
   if (mode === "demo") params.set("mode", "demo");
   return requestEnvelope<ImportHistoryResponse>(
@@ -493,6 +794,9 @@ export function fetchImportHistory(
 // ---------------------------------------------------------------------------
 
 export function fetchMoods(mode: DataMode = "live"): Promise<MoodsResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<MoodsResponse>("moods");
+  }
   const qs = mode === "demo" ? "?mode=demo" : "";
   return requestEnvelope<MoodsResponse>(`${API_BASE}/settings/moods${qs}`);
 }
@@ -500,6 +804,13 @@ export function fetchMoods(mode: DataMode = "live"): Promise<MoodsResponse> {
 export function updateMoods(
   body: MoodsUpdateRequest,
 ): Promise<MoodsUpdateResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<MoodsUpdateResponse>(
+      "updateMoods",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<MoodsUpdateResponse>(`${API_BASE}/settings/moods`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -510,6 +821,9 @@ export function fetchActivities(
   search?: string,
   mode: DataMode = "live",
 ): Promise<ActivitiesResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<ActivitiesResponse>("activities", { search });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "search", search);
   if (mode === "demo") params.set("mode", "demo");
@@ -523,6 +837,13 @@ export function updateActivityOffsets(
   updates: Array<{ id: number; moodOffset: number }>,
 ): Promise<ActivitiesResponse> {
   const body: ActivitiesUpdateRequest = { updates };
+  if (useLocalLive("live")) {
+    return runLocalRpc<ActivitiesResponse>(
+      "updateActivities",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<ActivitiesResponse>(`${API_BASE}/settings/activities`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -531,6 +852,13 @@ export function updateActivityOffsets(
 
 export function resetAllActivityOffsets(): Promise<ActivitiesResponse> {
   const body: ActivitiesUpdateRequest = { resetAll: true };
+  if (useLocalLive("live")) {
+    return runLocalRpc<ActivitiesResponse>(
+      "resetActivities",
+      undefined,
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<ActivitiesResponse>(`${API_BASE}/settings/activities`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -540,6 +868,9 @@ export function resetAllActivityOffsets(): Promise<ActivitiesResponse> {
 export function fetchParsingSettings(
   mode: DataMode = "live",
 ): Promise<ParsingRulesResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<ParsingRulesResponse>("parsing");
+  }
   const qs = mode === "demo" ? "?mode=demo" : "";
   return requestEnvelope<ParsingRulesResponse>(`${API_BASE}/settings/parsing${qs}`);
 }
@@ -547,6 +878,13 @@ export function fetchParsingSettings(
 export function updateParsingSettings(
   body: ParsingRulesUpdateRequest,
 ): Promise<ParsingRulesResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<ParsingRulesResponse>(
+      "updateParsing",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<ParsingRulesResponse>(`${API_BASE}/settings/parsing`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -554,39 +892,70 @@ export function updateParsingSettings(
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2 — Background Jobs (NER)
+// Phase 2 — Background Jobs (NER — Online Heavy-Action Bridge)
 // ---------------------------------------------------------------------------
 
-export function startNerJob(
+export async function startNerJob(
   body: NerJobRequest = {},
 ): Promise<BackgroundJobRecord> {
-  return requestEnvelope<BackgroundJobRecord>(`${API_BASE}/jobs/ner`, {
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.flushBeforeHeavyAction("Neural NER extraction");
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+  const job = await requestEnvelope<BackgroundJobRecord>(`${API_BASE}/jobs/ner`, {
     method: "POST",
     body: JSON.stringify(body),
   });
+  if (localEngine.isLocalPrimaryActive()) {
+    if (job.status === "completed") {
+      await localEngine.pullAfterHeavyAction().catch(() => {});
+    } else {
+      trackPendingHeavyJob(job);
+    }
+  }
+  return job;
 }
 
-export function fetchJobs(
+export async function fetchJobs(
   limit = 20,
   mode: DataMode = "live",
 ): Promise<{ jobs: BackgroundJobRecord[] }> {
+  if (mode === "live" && !localEngine.getStatus().isOnline) {
+    return { jobs: [] };
+  }
   const params = new URLSearchParams({ limit: String(limit), mode });
   return requestEnvelope<{ jobs: BackgroundJobRecord[] }>(
     `${API_BASE}/jobs?${params.toString()}`,
   );
 }
 
-export function fetchJobStatus(
+export async function fetchJobStatus(
   jobId: string,
   mode: DataMode = "live",
 ): Promise<BackgroundJobRecord> {
   const params = new URLSearchParams({ mode });
-  return requestEnvelope<BackgroundJobRecord>(
+  const job = await requestEnvelope<BackgroundJobRecord>(
     `${API_BASE}/jobs/${encodeURIComponent(jobId)}?${params.toString()}`,
   );
+  if (
+    mode === "live" &&
+    localEngine.isLocalPrimaryActive() &&
+    pendingHeavyJobIds.has(jobId) &&
+    (job.status === "completed" ||
+      job.status === "failed" ||
+      job.status === "cancelled")
+  ) {
+    await finalizeHeavyJob(jobId, job.status);
+  }
+  return job;
 }
 
 export function cancelJob(jobId: string): Promise<BackgroundJobRecord> {
+  pendingHeavyJobIds.delete(jobId);
+  clearHeavyJobPoller(jobId);
   return requestEnvelope<BackgroundJobRecord>(
     `${API_BASE}/jobs/${encodeURIComponent(jobId)}/cancel`,
     { method: "POST" },
@@ -601,6 +970,9 @@ export function fetchEntities(
   query: EntityDirectoryQuery = {},
   signal?: AbortSignal,
 ): Promise<EntityDirectoryResponse> {
+  if (useLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<EntityDirectoryResponse>("entities", { query });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "q", query.q);
   appendIfDefined(params, "entityType", query.entityType);
@@ -620,6 +992,9 @@ export function fetchEntityDetail(
   moodMode: MoodMode = "adjusted",
   mode: DataMode = "live",
 ): Promise<EntityDetailResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<EntityDetailResponse>("entityDetail", { id, moodMode });
+  }
   const params = new URLSearchParams({ moodMode, mode });
   return requestEnvelope<EntityDetailResponse>(
     `${API_BASE}/entities/${id}?${params.toString()}`,
@@ -629,6 +1004,13 @@ export function fetchEntityDetail(
 export function createEntityApi(
   body: CreateEntityRequest,
 ): Promise<EntityDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<EntityDetailResponse>(
+      "createEntity",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<EntityDetailResponse>(`${API_BASE}/entities`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -639,6 +1021,13 @@ export function updateEntityApi(
   id: number,
   body: UpdateEntityRequest,
 ): Promise<EntityDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<EntityDetailResponse>(
+      "updateEntity",
+      { id, body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<EntityDetailResponse>(`${API_BASE}/entities/${id}`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -646,12 +1035,26 @@ export function updateEntityApi(
 }
 
 export function deleteEntityApi(id: number): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "deleteEntity",
+      { id },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedId: number }>(`${API_BASE}/entities/${id}`, {
     method: "DELETE",
   });
 }
 
 export function scanEntityMentionsApi(id: number): Promise<EntityScanResult> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<EntityScanResult>(
+      "scanEntity",
+      { id },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<EntityScanResult>(`${API_BASE}/entities/${id}/scan`, {
     method: "POST",
     body: JSON.stringify({}),
@@ -661,6 +1064,13 @@ export function scanEntityMentionsApi(id: number): Promise<EntityScanResult> {
 export function bulkDeleteEntitiesApi(
   body: BulkDeleteEntitiesRequest,
 ): Promise<BulkDeleteEntitiesResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<BulkDeleteEntitiesResponse>(
+      "bulkDeleteEntities",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<BulkDeleteEntitiesResponse>(
     `${API_BASE}/entities/bulk-delete`,
     {
@@ -674,6 +1084,13 @@ export function addEntityAliasApi(
   entityId: number,
   aliasText: string,
 ): Promise<EntityAliasRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<EntityAliasRecord>(
+      "addEntityAlias",
+      { entityId, aliasText },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<EntityAliasRecord>(
     `${API_BASE}/entities/${entityId}/aliases`,
     {
@@ -687,6 +1104,13 @@ export function removeEntityAliasApi(
   entityId: number,
   aliasId: number,
 ): Promise<{ deletedAliasId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedAliasId: number }>(
+      "removeEntityAlias",
+      { entityId, aliasId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedAliasId: number }>(
     `${API_BASE}/entities/${entityId}/aliases/${aliasId}`,
     { method: "DELETE" },
@@ -696,6 +1120,13 @@ export function removeEntityAliasApi(
 export function mergeEntitiesApi(
   body: MergeEntitiesRequest,
 ): Promise<EntityDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<EntityDetailResponse>(
+      "mergeEntities",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<EntityDetailResponse>(`${API_BASE}/entities/merge`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -705,6 +1136,9 @@ export function mergeEntitiesApi(
 export function fetchEntityBlocklist(
   mode: DataMode = "live",
 ): Promise<{ items: EntityBlocklistRecord[] }> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<{ items: EntityBlocklistRecord[] }>("blocklist");
+  }
   const params = new URLSearchParams({ mode });
   return requestEnvelope<{ items: EntityBlocklistRecord[] }>(
     `${API_BASE}/entities/blocklist?${params.toString()}`,
@@ -714,6 +1148,12 @@ export function fetchEntityBlocklist(
 export function addEntityBlocklistApi(
   body: BlocklistAddRequest,
 ): Promise<{ entry: EntityBlocklistRecord; deletedEntityId: number | null }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{
+      entry: EntityBlocklistRecord;
+      deletedEntityId: number | null;
+    }>("addBlocklist", { body }, { isMutation: true });
+  }
   return requestEnvelope<{
     entry: EntityBlocklistRecord;
     deletedEntityId: number | null;
@@ -726,6 +1166,13 @@ export function addEntityBlocklistApi(
 export function removeEntityBlocklistApi(
   id: number,
 ): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "removeBlocklist",
+      { id },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedId: number }>(
     `${API_BASE}/entities/blocklist/${id}`,
     { method: "DELETE" },
@@ -736,6 +1183,13 @@ export function attachBulletEntityApi(
   bulletId: number,
   body: BulletEntityAttachRequest,
 ): Promise<{ bulletId: number; mentions: BulletEntityTag[] }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ bulletId: number; mentions: BulletEntityTag[] }>(
+      "attachBulletEntity",
+      { bulletId, body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ bulletId: number; mentions: BulletEntityTag[] }>(
     `${API_BASE}/bullets/${bulletId}/entities`,
     {
@@ -749,6 +1203,13 @@ export function detachBulletEntityApi(
   bulletId: number,
   entityId: number,
 ): Promise<{ bulletId: number; mentions: BulletEntityTag[] }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ bulletId: number; mentions: BulletEntityTag[] }>(
+      "detachBulletEntity",
+      { bulletId, entityId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ bulletId: number; mentions: BulletEntityTag[] }>(
     `${API_BASE}/bullets/${bulletId}/entities/${entityId}`,
     { method: "DELETE" },
@@ -765,6 +1226,9 @@ export function fetchCleanupRelayBatch(options: {
   limit?: number | "all";
   mode?: DataMode;
 } = {}): Promise<CleanupRelayBatchResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<CleanupRelayBatchResponse>("cleanupBatch", { options });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "priorityTier", options.priorityTier);
   appendIfDefined(params, "privacyMode", options.privacyMode);
@@ -780,6 +1244,11 @@ export function previewCleanupRelayPlan(
   rawJson: string,
   mode: DataMode = "live",
 ): Promise<CleanupRelayPreviewResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<CleanupRelayPreviewResponse>("cleanupPreview", {
+      rawJson,
+    });
+  }
   const params = new URLSearchParams({ mode });
   return requestEnvelope<CleanupRelayPreviewResponse>(
     `${API_BASE}/entities/cleanup-relay/preview?${params.toString()}`,
@@ -793,6 +1262,13 @@ export function previewCleanupRelayPlan(
 export function applyCleanupRelayPlan(
   body: CleanupRelayApplyRequest,
 ): Promise<CleanupRelayApplyResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<CleanupRelayApplyResponse>(
+      "cleanupApply",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<CleanupRelayApplyResponse>(
     `${API_BASE}/entities/cleanup-relay/apply`,
     {
@@ -806,6 +1282,11 @@ export function fetchCleanupBatches(
   limit = 20,
   mode: DataMode = "live",
 ): Promise<{ batches: CleanupBatchRecord[] }> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<{ batches: CleanupBatchRecord[] }>("cleanupBatches", {
+      limit,
+    });
+  }
   const params = new URLSearchParams({ limit: String(limit), mode });
   return requestEnvelope<{ batches: CleanupBatchRecord[] }>(
     `${API_BASE}/entities/cleanup-relay/batches?${params.toString()}`,
@@ -815,6 +1296,13 @@ export function fetchCleanupBatches(
 export function undoCleanupBatchApi(
   batchId: string,
 ): Promise<CleanupBatchUndoResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<CleanupBatchUndoResponse>(
+      "cleanupUndo",
+      { batchId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<CleanupBatchUndoResponse>(
     `${API_BASE}/entities/cleanup-relay/batches/${encodeURIComponent(batchId)}/undo`,
     { method: "POST" },
@@ -837,6 +1325,9 @@ export function fetchDailyEventsStream(
   } = {},
   signal?: AbortSignal,
 ): Promise<DailyEventsStreamResponse> {
+  if (useLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<DailyEventsStreamResponse>("dailyEvents", { query });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "q", query.q);
   appendIfDefined(params, "dateFrom", query.dateFrom);
@@ -863,6 +1354,12 @@ export function fetchLifeEvents(
   } = {},
   signal?: AbortSignal,
 ): Promise<{ total: number; items: LifeEventSummaryRecord[] }> {
+  if (useLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<{ total: number; items: LifeEventSummaryRecord[] }>(
+      "lifeEvents",
+      { query },
+    );
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "q", query.q);
   appendIfDefined(params, "category", query.category);
@@ -881,6 +1378,12 @@ export function fetchLifeEventDetail(
   id: number,
   options: { windowDays?: number; moodMode?: MoodMode; mode?: DataMode } = {},
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<LifeEventDetailResponse>("lifeEventDetail", {
+      id,
+      options,
+    });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "windowDays", options.windowDays);
   appendIfDefined(params, "moodMode", options.moodMode);
@@ -894,6 +1397,13 @@ export function fetchLifeEventDetail(
 export function createLifeEventApi(
   body: CreateLifeEventRequest,
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventDetailResponse>(
+      "createLifeEvent",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventDetailResponse>(`${API_BASE}/events/life`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -904,6 +1414,13 @@ export function updateLifeEventApi(
   id: number,
   body: UpdateLifeEventRequest,
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventDetailResponse>(
+      "updateLifeEvent",
+      { id, body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventDetailResponse>(
     `${API_BASE}/events/life/${id}`,
     {
@@ -914,6 +1431,13 @@ export function updateLifeEventApi(
 }
 
 export function deleteLifeEventApi(id: number): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "deleteLifeEvent",
+      { id },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedId: number }>(
     `${API_BASE}/events/life/${id}`,
     { method: "DELETE" },
@@ -924,6 +1448,13 @@ export function linkBulletToLifeEventApi(
   lifeEventId: number,
   bulletId: number,
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventDetailResponse>(
+      "linkBulletEvent",
+      { lifeEventId, bulletId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventDetailResponse>(
     `${API_BASE}/events/life/${lifeEventId}/bullets`,
     {
@@ -937,6 +1468,13 @@ export function unlinkBulletFromLifeEventApi(
   lifeEventId: number,
   bulletId: number,
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventDetailResponse>(
+      "unlinkBulletEvent",
+      { lifeEventId, bulletId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventDetailResponse>(
     `${API_BASE}/events/life/${lifeEventId}/bullets/${bulletId}`,
     { method: "DELETE" },
@@ -947,6 +1485,13 @@ export function linkEntityToLifeEventApi(
   lifeEventId: number,
   entityId: number,
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventDetailResponse>(
+      "linkEntityEvent",
+      { lifeEventId, entityId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventDetailResponse>(
     `${API_BASE}/events/life/${lifeEventId}/entities`,
     {
@@ -960,6 +1505,13 @@ export function unlinkEntityFromLifeEventApi(
   lifeEventId: number,
   entityId: number,
 ): Promise<LifeEventDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventDetailResponse>(
+      "unlinkEntityEvent",
+      { lifeEventId, entityId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventDetailResponse>(
     `${API_BASE}/events/life/${lifeEventId}/entities/${entityId}`,
     { method: "DELETE" },
@@ -970,6 +1522,13 @@ export function addLifeEventAliasApi(
   lifeEventId: number,
   aliasText: string,
 ): Promise<LifeEventAliasRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<LifeEventAliasRecord>(
+      "addEventAlias",
+      { lifeEventId, aliasText },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<LifeEventAliasRecord>(
     `${API_BASE}/events/life/${lifeEventId}/aliases`,
     {
@@ -983,6 +1542,13 @@ export function deleteLifeEventAliasApi(
   lifeEventId: number,
   aliasId: number,
 ): Promise<{ deletedAliasId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedAliasId: number }>(
+      "deleteEventAlias",
+      { lifeEventId, aliasId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedAliasId: number }>(
     `${API_BASE}/events/life/${lifeEventId}/aliases/${aliasId}`,
     { method: "DELETE" },
@@ -997,6 +1563,9 @@ export function fetchWikiHub(
   query: WikiHubQuery = {},
   signal?: AbortSignal,
 ): Promise<WikiHubResponse> {
+  if (useLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<WikiHubResponse>("wikiHub", { query });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "q", query.q);
   appendIfDefined(params, "targetType", query.targetType);
@@ -1016,6 +1585,13 @@ export function createWikiPageApi(
   body: CreateWikiPageRequest,
   moodMode: MoodMode = "adjusted",
 ): Promise<WikiPageDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<WikiPageDetailResponse>(
+      "createWikiPage",
+      { body, moodMode },
+      { isMutation: true },
+    );
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "moodMode", moodMode);
   return requestEnvelope<WikiPageDetailResponse>(
@@ -1032,6 +1608,12 @@ export function fetchWikiPageDetail(
   options: { moodMode?: MoodMode; mode?: DataMode } = {},
   signal?: AbortSignal,
 ): Promise<WikiPageDetailResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<WikiPageDetailResponse>("wikiPageDetail", {
+      pageId,
+      moodMode: options.moodMode,
+    });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "moodMode", options.moodMode);
   appendIfDefined(params, "mode", options.mode);
@@ -1047,6 +1629,13 @@ export function fetchWikiPageByTarget(
   targetId: number,
   options: { moodMode?: MoodMode; mode?: DataMode } = {},
 ): Promise<WikiByTargetResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<WikiByTargetResponse>("wikiPageByTarget", {
+      targetType,
+      targetId,
+      moodMode: options.moodMode,
+    });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "moodMode", options.moodMode);
   appendIfDefined(params, "mode", options.mode);
@@ -1061,6 +1650,13 @@ export function updateWikiPageApi(
   body: UpdateWikiPageRequest,
   moodMode: MoodMode = "adjusted",
 ): Promise<WikiPageDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<WikiPageDetailResponse>(
+      "updateWikiPage",
+      { pageId, body, moodMode },
+      { isMutation: true },
+    );
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "moodMode", moodMode);
   return requestEnvelope<WikiPageDetailResponse>(
@@ -1075,6 +1671,13 @@ export function updateWikiPageApi(
 export function deleteWikiPageApi(
   pageId: number,
 ): Promise<{ deletedPageId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedPageId: number }>(
+      "deleteWikiPage",
+      { pageId },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedPageId: number }>(
     `${API_BASE}/wiki/${pageId}`,
     { method: "DELETE" },
@@ -1085,6 +1688,12 @@ export function fetchWikiRevisions(
   pageId: number,
   options: { limit?: number; mode?: DataMode } = {},
 ): Promise<WikiRevisionsResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<WikiRevisionsResponse>("wikiRevisions", {
+      pageId,
+      limit: options.limit,
+    });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "limit", options.limit);
   appendIfDefined(params, "mode", options.mode);
@@ -1099,6 +1708,13 @@ export function restoreWikiRevisionApi(
   revId: number,
   moodMode: MoodMode = "adjusted",
 ): Promise<WikiPageDetailResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<WikiPageDetailResponse>(
+      "restoreWikiRevision",
+      { pageId, revId, moodMode },
+      { isMutation: true },
+    );
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "moodMode", moodMode);
   return requestEnvelope<WikiPageDetailResponse>(
@@ -1111,6 +1727,12 @@ export function fetchWikiLinkSuggestions(
   q: string,
   options: { limit?: number; mode?: DataMode } = {},
 ): Promise<WikiLinkSuggestionsResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<WikiLinkSuggestionsResponse>("wikiLinkSuggestions", {
+      q,
+      limit: options.limit ?? 15,
+    });
+  }
   const params = new URLSearchParams();
   params.set("q", q);
   appendIfDefined(params, "limit", options.limit ?? 15);
@@ -1123,6 +1745,9 @@ export function fetchWikiLinkSuggestions(
 export function fetchWikiSettings(
   mode: DataMode = "live",
 ): Promise<WikiSettingsResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<WikiSettingsResponse>("wikiSettings");
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<WikiSettingsResponse>(
@@ -1135,6 +1760,13 @@ export function updateWikiSettingsApi(
 ): Promise<WikiSettingsResponse> {
   const body: WikiSettingsUpdateRequest =
     typeof input === "string" ? { customInstructions: input } : input;
+  if (useLocalLive("live")) {
+    return runLocalRpc<WikiSettingsResponse>(
+      "updateWikiSettings",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<WikiSettingsResponse>(`${API_BASE}/wiki/settings`, {
     method: "PUT",
     body: JSON.stringify(body),
@@ -1146,6 +1778,13 @@ export function generateWikiPromptRelayApi(
   body: WikiPromptRelayGenerateRequest,
   options: { moodMode?: MoodMode; mode?: DataMode } = {},
 ): Promise<WikiPromptRelayGenerateResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<WikiPromptRelayGenerateResponse>("wikiRelayGenerate", {
+      pageId,
+      body,
+      moodMode: options.moodMode,
+    });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "moodMode", options.moodMode);
   appendIfDefined(params, "mode", options.mode);
@@ -1164,6 +1803,12 @@ export function previewWikiPromptRelayApi(
   rawJson: string,
   mode: DataMode = "live",
 ): Promise<WikiPromptRelayPreviewResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<WikiPromptRelayPreviewResponse>("wikiRelayPreview", {
+      pageId,
+      rawJson,
+    });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<WikiPromptRelayPreviewResponse>(
@@ -1184,6 +1829,9 @@ export function planRagQueryApi(
   mode: DataMode = "live",
   signal?: AbortSignal,
 ): Promise<RagPlanResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<RagPlanResponse>("ragPlan", { question });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<RagPlanResponse>(
@@ -1196,10 +1844,19 @@ export function planRagQueryApi(
   );
 }
 
-export function expandRagPlanWithOllamaApi(
+export async function expandRagPlanWithOllamaApi(
   body: RagOllamaExpandRequest,
   mode: DataMode = "live",
 ): Promise<RagOllamaExpandResponse> {
+  if (!localEngine.getStatus().isOnline) {
+    throw toApiClientError({
+      code: "SOURCE_UNREACHABLE",
+      title: "Offline — Ollama expansion unavailable",
+      message: "Remote Ollama query expansion requires a network connection.",
+      steps: ["Reconnect to your network and try again."],
+      httpStatusHint: 503,
+    } satisfies ActionableError);
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<RagOllamaExpandResponse>(
@@ -1216,6 +1873,9 @@ export function generateRagPromptApi(
   mode: DataMode = "live",
   signal?: AbortSignal,
 ): Promise<RagPromptGenerateResponse> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<RagPromptGenerateResponse>("ragGenerate", { body });
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<RagPromptGenerateResponse>(
@@ -1231,6 +1891,12 @@ export function generateRagPromptApi(
 export function fetchRagEmbeddingsStatus(
   mode: DataMode = "live",
 ): Promise<RagEmbeddingsStatusResponse> {
+  if (
+    useLocalLive(mode) &&
+    (pendingHeavyJobIds.size === 0 || !localEngine.getStatus().isOnline)
+  ) {
+    return runLocalRpc<RagEmbeddingsStatusResponse>("ragEmbeddingsStatus");
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<RagEmbeddingsStatusResponse>(
@@ -1238,21 +1904,40 @@ export function fetchRagEmbeddingsStatus(
   );
 }
 
-export function startRagEmbeddingsIndexApi(
+export async function startRagEmbeddingsIndexApi(
   body: RagEmbedJobRequest = {},
 ): Promise<BackgroundJobRecord> {
-  return requestEnvelope<BackgroundJobRecord>(
+  // Online Heavy-Action Bridge: flush OPFS -> server ONNX/hash indexing -> pull updated vectors into OPFS
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.flushBeforeHeavyAction("Semantic embedding re-indexing");
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+  const job = await requestEnvelope<BackgroundJobRecord>(
     `${API_BASE}/rag/embeddings/index`,
     {
       method: "POST",
       body: JSON.stringify(body),
     },
   );
+  if (localEngine.isLocalPrimaryActive()) {
+    if (job.status === "completed") {
+      await localEngine.pullAfterHeavyAction().catch(() => {});
+    } else {
+      trackPendingHeavyJob(job);
+    }
+  }
+  return job;
 }
 
 export function fetchRagPresets(
   mode: DataMode = "live",
 ): Promise<{ presets: RagQueryPresetRecord[] }> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<{ presets: RagQueryPresetRecord[] }>("ragPresets");
+  }
   const params = new URLSearchParams();
   appendIfDefined(params, "mode", mode);
   return requestEnvelope<{ presets: RagQueryPresetRecord[] }>(
@@ -1263,6 +1948,13 @@ export function fetchRagPresets(
 export function createRagPresetApi(
   body: CreateRagPresetRequest,
 ): Promise<RagQueryPresetRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<RagQueryPresetRecord>(
+      "createRagPreset",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<RagQueryPresetRecord>(`${API_BASE}/rag/presets`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -1273,6 +1965,13 @@ export function updateRagPresetApi(
   id: number,
   body: UpdateRagPresetRequest,
 ): Promise<RagQueryPresetRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<RagQueryPresetRecord>(
+      "updateRagPreset",
+      { id, body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<RagQueryPresetRecord>(
     `${API_BASE}/rag/presets/${id}`,
     {
@@ -1285,6 +1984,13 @@ export function updateRagPresetApi(
 export function deleteRagPresetApi(
   id: number,
 ): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "deleteRagPreset",
+      { id },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<{ deletedId: number }>(
     `${API_BASE}/rag/presets/${id}`,
     { method: "DELETE" },
@@ -1294,6 +2000,9 @@ export function deleteRagPresetApi(
 export function fetchRagOllamaConfig(
   mode: DataMode = "live",
 ): Promise<RagOllamaConfig> {
+  if (useLocalLive(mode)) {
+    return runLocalRpc<RagOllamaConfig>("ragOllamaConfig");
+  }
   const qs = mode === "demo" ? "?mode=demo" : "";
   return requestEnvelope<RagOllamaConfig>(`${API_BASE}/rag/ollama-config${qs}`);
 }
@@ -1301,15 +2010,31 @@ export function fetchRagOllamaConfig(
 export function updateRagOllamaConfigApi(
   body: Partial<RagOllamaConfig>,
 ): Promise<RagOllamaConfig> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<RagOllamaConfig>(
+      "updateRagOllamaConfig",
+      { body },
+      { isMutation: true },
+    );
+  }
   return requestEnvelope<RagOllamaConfig>(`${API_BASE}/rag/ollama-config`, {
     method: "PUT",
     body: JSON.stringify(body),
   });
 }
 
-export function testRagOllamaConfigApi(
+export async function testRagOllamaConfigApi(
   body: RagOllamaTestRequest,
 ): Promise<RagOllamaTestResponse> {
+  if (!localEngine.getStatus().isOnline) {
+    throw toApiClientError({
+      code: "SOURCE_UNREACHABLE",
+      title: "Offline — Ollama test unavailable",
+      message: "Testing a remote Ollama server requires a network connection.",
+      steps: ["Reconnect to your network and try again."],
+      httpStatusHint: 503,
+    } satisfies ActionableError);
+  }
   return requestEnvelope<RagOllamaTestResponse>(
     `${API_BASE}/rag/ollama-config/test`,
     {

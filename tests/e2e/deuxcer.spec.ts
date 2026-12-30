@@ -8,6 +8,7 @@ import { initializeDatabase } from "../../server/src/db/connection.js";
 import { createHeuristicNerAdapter } from "../../server/src/entities/nerExtractor.js";
 import { ingestCsvText } from "../../server/src/ingestion/ingestService.js";
 import { createDeterministicHashEmbeddingAdapter } from "../../server/src/rag/ragEmbeddings.js";
+import { createCompressedSnapshot } from "../../server/src/sync/dbSnapshot.js";
 import type { DriveAppDataClient } from "../../server/src/sync/driveAppDataClient.js";
 import type { CloudSyncManifest } from "../../shared/types.js";
 
@@ -1048,11 +1049,11 @@ test.describe("Phase 5 Auth, Cloud Sync & Local Folder Removal E2E", () => {
     ]);
 
     await page.goto(baseUrl);
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
     await expect(page.getByTestId("mode-live")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
 
     // Empty live DB displays one-click legacy local DB import CTA
     await expect(page.getByTestId("empty-claim-legacy-btn")).toBeVisible();
@@ -1102,6 +1103,607 @@ test.describe("Phase 5 Auth, Cloud Sync & Local Folder Removal E2E", () => {
     );
 
     expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile Viewport E2E", () => {
+  let tmpDir: string;
+  let csvPath: string;
+  let appInstance: AppInstance;
+  let server: http.Server;
+  let baseUrl: string;
+  let remoteBucket: {
+    backupGz: Buffer;
+    manifest: CloudSyncManifest;
+    modifiedTime: string;
+  } | null = null;
+  let remotePrevBucket: {
+    backupGz: Buffer;
+    modifiedTime: string;
+  } | null = null;
+
+  test.beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "deuxcer-e2e-pwa-"));
+    csvPath = path.join(tmpDir, "daylio_offline_2026_12_16.csv");
+    fs.writeFileSync(csvPath, E2E_CSV, "utf8");
+
+    const mockDrive: DriveAppDataClient = {
+      async readManifest() {
+        if (!remoteBucket) return null;
+        return {
+          fileId: "manifest-pwa",
+          manifest: remoteBucket.manifest,
+          modifiedTime: remoteBucket.modifiedTime,
+        };
+      },
+      async downloadBackupGz() {
+        if (!remoteBucket) return null;
+        return {
+          fileId: "backup-pwa",
+          data: Buffer.from(remoteBucket.backupGz),
+          modifiedTime: remoteBucket.modifiedTime,
+        };
+      },
+      async uploadBackupAndManifest(_userId, backupGz, manifest) {
+        const modifiedTime = new Date().toISOString();
+        remoteBucket = {
+          backupGz: Buffer.from(backupGz),
+          manifest: { ...manifest },
+          modifiedTime,
+        };
+        return {
+          backupFileId: "backup-pwa",
+          manifestFileId: "manifest-pwa",
+          modifiedTime,
+        };
+      },
+      async uploadPrevBackupGz(_userId, backupGz) {
+        const modifiedTime = new Date().toISOString();
+        remotePrevBucket = {
+          backupGz: Buffer.from(backupGz),
+          modifiedTime,
+        };
+        return { fileId: "prev-pwa", modifiedTime };
+      },
+      async downloadPrevBackupGz() {
+        if (!remotePrevBucket) return null;
+        return {
+          fileId: "prev-pwa",
+          data: Buffer.from(remotePrevBucket.backupGz),
+          modifiedTime: remotePrevBucket.modifiedTime,
+        };
+      },
+      async getPrevBackupMeta() {
+        if (!remotePrevBucket) return null;
+        return {
+          id: "prev-pwa",
+          name: "deuxcer-backup-prev.db.gz",
+          modifiedTime: remotePrevBucket.modifiedTime,
+          size: remotePrevBucket.backupGz.length,
+        };
+      },
+    };
+
+    appInstance = createApp({
+      authMode: "google",
+      dataDir: path.join(tmpDir, "data"),
+      clientDistDir: path.resolve("dist/client"),
+      oauthConfig: {
+        clientId: "pwa-client-id",
+        clientSecret: "pwa-client-secret",
+        redirectUri: "http://127.0.0.1/api/auth/google/callback",
+        publicBaseUrl: "http://127.0.0.1",
+      },
+      driveClient: mockDrive,
+      syncDebounceMs: 60_000,
+    });
+
+    await new Promise<void>((resolve) => {
+      server = appInstance.app.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    appInstance.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("12. Smartphone viewport (390x844): PWA manifest/SW, mobile bottom nav & FAB clearance, offline CSV import/FTS5/entity scan, offline cold reload into Live mode, and reconnect auto-sync", async ({
+    page,
+    context,
+  }) => {
+    remoteBucket = null;
+    remotePrevBucket = null;
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // Verify PWA webmanifest is served and installable
+    const manifestRes = await page.request.get(`${baseUrl}/manifest.webmanifest`);
+    expect(manifestRes.status()).toBe(200);
+    const manifestJson = (await manifestRes.json()) as {
+      display: string;
+      theme_color: string;
+      background_color: string;
+      icons: Array<{ purpose?: string; sizes?: string }>;
+    };
+    expect(manifestJson.display).toBe("standalone");
+    expect(manifestJson.theme_color).toBe("#0b120e");
+    expect(manifestJson.background_color).toBe("#0b120e");
+    expect(manifestJson.icons.some((i) => i.purpose === "maskable")).toBe(true);
+
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-pwa-mobile-1",
+      email: "mobile.pwa@example.com",
+      name: "Mobile PWA User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
+    await expect(
+      page.getByText(/No Daylio entries imported yet/i),
+    ).toBeVisible();
+    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Wait for Service Worker precaching to activate so offline cold reload works with 0 network
+    await page.evaluate(async () => {
+      if ("serviceWorker" in navigator) {
+        await navigator.serviceWorker.ready;
+      }
+    });
+    // Reload once online so the active SW controls the document client
+    await page.reload();
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
+    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Verify mobile bottom navigation bar renders and floating Ask FAB clears it cleanly
+    const bottomNav = page.getByTestId("mobile-bottom-nav");
+    const askFab = page.getByTestId("floating-ask-btn");
+    await expect(bottomNav).toBeVisible();
+    await expect(askFab).toBeVisible();
+
+    const navBox = await bottomNav.boundingBox();
+    const fabBox = await askFab.boundingBox();
+    expect(navBox).not.toBeNull();
+    expect(fabBox).not.toBeNull();
+    expect(fabBox!.y + fabBox!.height).toBeLessThanOrEqual(navBox!.y + 1);
+
+    // Verify zero horizontal overflow at 390px smartphone width
+    const overflowOnline = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(overflowOnline).toBe(false);
+
+    // --- ENTER AIRPLANE MODE (OFFLINE) ---
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+
+    await expect(page.getByTestId("offline-sync-pill")).toContainText("Offline");
+    await expect(page.getByTestId("sync-btn")).toBeDisabled();
+
+    // 1. Offline manual Daylio CSV import works 100% locally in OPFS
+    await page.getByTestId("open-import-btn").click();
+    await expect(
+      page.getByRole("dialog", { name: /Import & Sync/i }),
+    ).toBeVisible();
+    await page.locator('input[type="file"]').setInputFiles(csvPath);
+    await expect(page.getByText("+4 added")).toBeVisible();
+    await page.getByRole("button", { name: "Close import modal" }).click();
+
+    await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
+    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+      /Offline · 1 unsynced edit/i,
+    );
+
+    // 2. Offline Explorer FTS5 search & Day Reader Drawer work at 0ms locally
+    await page.getByTestId("tab-explorer").click();
+    const searchInput = page.getByRole("searchbox", {
+      name: "Search journal notes and bullets",
+    });
+    await searchInput.fill("alpha");
+    await expect(page.locator("mark.dc-highlight").first()).toContainText(
+      /alpha/i,
+    );
+
+    // 3. Offline Entities CRUD + Scan Journals work; online-only Run NER is disabled
+    await page.getByTestId("tab-entities").click();
+    await expect(page.getByTestId("run-ner-btn")).toBeDisabled();
+    await page.getByTestId("new-entity-btn").click();
+    await page.getByTestId("create-entity-name").fill("Elena");
+    await page.getByTestId("create-entity-submit").click();
+    await expect(page.getByTestId("entity-detail-pane")).toContainText("Elena");
+    await page.getByTestId("entity-scan-journals-btn").click();
+    await expect(page.getByTestId("entities-view")).toContainText(
+      /Scanned journals for "Elena"/i,
+    );
+    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+      /Offline · \d+ unsynced edits/i,
+    );
+
+    // 4. Offline Glass-Box RAG modal works; Build Index is disabled while offline
+    await askFab.click();
+    await expect(page.getByTestId("ask-rag-modal")).toBeVisible();
+    await expect(page.getByTestId("rag-embed-index-btn")).toBeDisabled();
+    await page.getByTestId("rag-question-input").fill("What did Elena do?");
+    await page.getByTestId("rag-plan-btn").click();
+    await expect(page.getByTestId("rag-entities-chips")).toContainText("Elena");
+    await expect(page.getByTestId("rag-prompt-output")).toHaveValue(
+      /Morning coffee walk with Elena/,
+    );
+    await page.getByTestId("rag-close-btn").click();
+
+    // Check zero horizontal overflow across mobile tabs while offline
+    for (const tabId of ["overview", "explorer", "entities", "events", "wiki"]) {
+      await page.getByTestId(`tab-${tabId}`).click();
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 2,
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
+    // 5. COLD RELOAD WHILE STILL COMPLETELY OFFLINE!
+    await page.reload();
+    // Boots straight into Live Mode (NOT Demo Mode) from cached auth profile + OPFS!
+    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
+    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+      /Offline · \d+ unsynced edits/i,
+    );
+
+    // Verify FTS5 still works immediately after offline cold reload
+    await page.getByTestId("tab-explorer").click();
+    await page
+      .getByRole("searchbox", { name: "Search journal notes and bullets" })
+      .fill("migration");
+    await expect(page.locator("mark.dc-highlight").first()).toContainText(
+      /migration/i,
+    );
+
+    // --- RECONNECT (EXIT AIRPLANE MODE) ---
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+    // Wait for automatic LWW reconnect sync to push offline edits to mock Google Drive
+    await expect
+      .poll(() => remoteBucket?.manifest.entryCount ?? 0, { timeout: 10000 })
+      .toBe(4);
+    await expect(page.getByTestId("offline-sync-pill")).toHaveCount(0);
+
+    // Allow only expected network-offline errors from fetchAuthMe during offline cold reload
+    const unexpectedErrors = consoleErrors.filter(
+      (msg) =>
+        !msg.includes("ERR_INTERNET_DISCONNECTED") &&
+        !msg.includes("Failed to fetch") &&
+        !msg.includes("net::ERR_FAILED"),
+    );
+    expect(unexpectedErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("13. Tablet viewport (768x1024): Diverged LWW reconnect applies newer copy without blocking modal and recovers OPFS prev.db snapshot in Settings", async ({
+    page,
+    context,
+  }) => {
+    remoteBucket = null;
+    remotePrevBucket = null;
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 768, height: 1024 });
+
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-pwa-lww-2",
+      email: "lww.tablet@example.com",
+      name: "Tablet LWW User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("mobile-bottom-nav")).toBeVisible();
+
+    // Upload initial CSV online & sync it to Drive (rev 1)
+    await page.getByTestId("open-import-btn").click();
+    await page.locator('input[type="file"]').setInputFiles(csvPath);
+    await expect(page.getByText("+4 added")).toBeVisible();
+    await page.getByRole("button", { name: "Close import modal" }).click();
+
+    await page.getByTestId("account-menu-btn").click();
+    await page.getByTestId("account-backup-now-btn").click();
+    await expect
+      .poll(() => remoteBucket?.manifest.revision ?? 0, { timeout: 8000 })
+      .toBeGreaterThanOrEqual(1);
+
+    // Go offline and create an offline entity ("Offline Draft Entity")
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+
+    await page.getByTestId("tab-entities").click();
+    await page.getByTestId("new-entity-btn").click();
+    await page.getByTestId("create-entity-name").fill("Offline Draft Entity");
+    await page.getByTestId("create-entity-submit").click();
+    await expect(page.getByTestId("entity-detail-pane")).toContainText(
+      "Offline Draft Entity",
+    );
+
+    // Meanwhile, simulate PC pushing a NEWER revision (+10 min in the future) to Google Drive!
+    const pcDb = initializeDatabase(":memory:");
+    ingestCsvText(pcDb, {
+      csvText: [
+        "full_date,time,mood,activities,scales,note_title,note",
+        '2026-12-22,21:00,rad,gym,Energy: 7/7 points,PC Sync Day,"<div><b>Accomplishments for today:</b><ol><li>PC Newer Cloud Entry landed first.</li></ol></div>"',
+      ].join("\n"),
+      sourceType: "upload",
+      sourceLabel: "pc_newer.csv",
+    });
+    const pcSnap = createCompressedSnapshot(pcDb);
+    pcDb.close();
+
+    const futureIso = new Date(Date.now() + 10 * 60_000).toISOString();
+    remoteBucket = {
+      backupGz: pcSnap.gzBuffer,
+      manifest: {
+        version: 1,
+        revision: 50,
+        sha256: pcSnap.sha256,
+        sizeBytes: pcSnap.sizeBytes,
+        entryCount: pcSnap.entryCount,
+        updatedAt: futureIso,
+        schemaVersion: pcSnap.schemaVersion,
+      },
+      modifiedTime: futureIso,
+    };
+
+    // Reconnect -> LWW automatically applies the newer PC copy with NO blocking conflict modal!
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+    await expect(page.getByTestId("sync-toast")).toContainText(
+      "Synced — newer copy applied",
+      { timeout: 10000 },
+    );
+    await expect(page.getByTestId("sync-conflict-banner")).toHaveCount(0);
+
+    // Verify PC's newer entry is now active in Explorer
+    await page.getByTestId("tab-explorer").click();
+    await page
+      .getByRole("searchbox", { name: "Search journal notes and bullets" })
+      .fill("PC Newer Cloud Entry");
+    await expect(page.locator("mark.dc-highlight").first()).toBeVisible();
+    await expect(page.getByText(/PC Newer Cloud Entry landed first/i)).toBeVisible();
+
+    // Open Settings -> Sync & Account -> Recover Previous Snapshot from OPFS prev.db!
+    await page.getByTestId("settings-btn").click();
+    await expect(page.getByTestId("settings-recover-prev-btn")).toBeVisible();
+    await page.getByTestId("settings-recover-prev-btn").click();
+    await expect(page.getByTestId("settings-recover-prev-confirm")).toBeVisible();
+    await page.getByTestId("settings-confirm-recover-prev-btn").click();
+    await expect(
+      page.getByText(/Previous snapshot recovered/i).first(),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Close settings modal" }).click();
+
+    // Verify our offline draft entity is back!
+    await page.getByTestId("tab-entities").click();
+    await expect(page.getByTestId("entities-directory")).toContainText(
+      "Offline Draft Entity",
+    );
+
+    const overflowTablet = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(overflowTablet).toBe(false);
+
+    const unexpectedErrors = consoleErrors.filter(
+      (msg) =>
+        !msg.includes("ERR_INTERNET_DISCONNECTED") &&
+        !msg.includes("Failed to fetch") &&
+        !msg.includes("net::ERR_FAILED"),
+    );
+    expect(unexpectedErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("14. Edge cases: offline WAL-mode .db restore + corrupt file rollback, and expired-session online reload preserving OPFS edits until re-login", async ({
+    page,
+    context,
+  }) => {
+    remoteBucket = null;
+    remotePrevBucket = null;
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // Create a real WAL-mode .db file (bytes 18 & 19 = 0x02) and a corrupt .db file
+    const walDbPath = path.join(tmpDir, "wal-mode-backup.db");
+    const walDb = initializeDatabase(walDbPath);
+    ingestCsvText(walDb, {
+      csvText: [
+        "full_date,time,mood,activities,scales,note_title,note",
+        '2026-12-25,20:00,rad,reading,Energy: 7/7 points,WAL Restore Day,"<div><b>Accomplishments for today:</b><ol><li>WAL backup restored cleanly offline.</li></ol></div>"',
+      ].join("\n"),
+      sourceType: "upload",
+      sourceLabel: "wal.csv",
+    });
+    // Flush WAL frames into the main DB file while KEEPING journal_mode = WAL (header bytes 18 & 19 = 2)
+    walDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    walDb.close();
+    const walHeader = fs.readFileSync(walDbPath).subarray(0, 24);
+    expect(walHeader[18]).toBe(2);
+    expect(walHeader[19]).toBe(2);
+
+    const corruptDbPath = path.join(tmpDir, "corrupt-backup.db");
+    const corruptBuf = Buffer.alloc(4096, 0xab);
+    Buffer.from("SQLite format 3\0", "ascii").copy(corruptBuf, 0);
+    fs.writeFileSync(corruptDbPath, corruptBuf);
+
+    const { user, sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-pwa-edge-3",
+      email: "edge.pwa@example.com",
+      name: "Edge PWA User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
+    await expect(
+      page.getByText(/No Daylio entries imported yet/i),
+    ).toBeVisible();
+    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Go offline and verify Header Sign Out is disabled while offline
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-sign-out-btn")).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    // Verify WAL-mode raw .db restore succeeds cleanly offline!
+    await page.getByTestId("settings-btn").click();
+    const backupFileInput = page.locator('input[type="file"][accept*=".db"]');
+    await backupFileInput.setInputFiles(walDbPath);
+    await page.getByTestId("settings-confirm-restore-file-btn").click();
+    await expect(page.getByText(/Restored backup from "wal-mode-backup\.db"/i)).toBeVisible({
+      timeout: 8000,
+    });
+
+    // Attempting to restore a corrupt SQLite file offline must fail gracefully and keep WAL entries intact
+    await backupFileInput.setInputFiles(corruptDbPath);
+    await page.getByTestId("settings-confirm-restore-file-btn").click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    await page.getByRole("button", { name: "Close settings modal" }).click();
+
+    await page.getByTestId("tab-explorer").click();
+    await page
+      .getByRole("searchbox", { name: "Search journal notes and bullets" })
+      .fill("WAL backup restored");
+    await expect(page.locator("mark.dc-highlight").first()).toBeVisible();
+
+    // Verify the restored WAL-mode database is also 100% WRITABLE offline in opfs-sahpool!
+    await page.getByTestId("tab-entities").click();
+    await page.getByTestId("new-entity-btn").click();
+    await page.getByTestId("create-entity-name").fill("Post-WAL Entity");
+    await page.getByTestId("create-entity-submit").click();
+    await expect(page.getByTestId("entity-detail-pane")).toContainText(
+      "Post-WAL Entity",
+    );
+
+    // Now expire the user's server session while offline (delete all sessions from auth.db)
+    appInstance.authDb!.db.exec("DELETE FROM sessions;");
+
+    // Come back online and reload the page (simulating reopening app after session expired)
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.reload();
+
+    // Must preserve unsynced OPFS edits and surface a clear "Sign in to sync" indicator
+    await expect(page.getByTestId("header-sign-in-btn")).toBeVisible();
+    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+      /Sign in to sync/i,
+    );
+
+    // Simulate signing back in as the SAME Google user -> preserved OPFS edits sync automatically to Drive!
+    const renewed = appInstance.createTestSession!({
+      googleSub: user.googleSub,
+      email: user.email,
+      name: user.name,
+      accessToken: "mock-access-2",
+      refreshToken: "mock-refresh-2",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: renewed.sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+    await page.reload();
+    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect
+      .poll(() => remoteBucket?.manifest.entryCount ?? 0, { timeout: 10000 })
+      .toBe(1);
+
+    const unexpectedErrors = consoleErrors.filter(
+      (msg) =>
+        !msg.includes("ERR_INTERNET_DISCONNECTED") &&
+        !msg.includes("Failed to fetch") &&
+        !msg.includes("net::ERR_FAILED"),
+    );
+    expect(unexpectedErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 });

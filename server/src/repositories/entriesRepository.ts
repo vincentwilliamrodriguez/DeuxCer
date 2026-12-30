@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import { getEntityTagsByBulletIds } from "./entitiesRepository.js";
 import {
   BULLET_TYPES,
@@ -105,14 +105,14 @@ function computeWeekdayFromIsoDate(isoDate: string): string {
   return WEEKDAY_NAMES_SUN_FIRST[dt.getUTCDay()] ?? "";
 }
 
-export function getHealthEntryCount(db: DatabaseSync): number {
+export function getHealthEntryCount(db: SqlDb): number {
   const row = db
     .prepare("SELECT COUNT(*) AS cnt FROM journal_entries")
     .get() as { cnt: number } | undefined;
   return Number(row?.cnt ?? 0);
 }
 
-export function getDateBounds(db: DatabaseSync): DateBoundsResult {
+export function getDateBounds(db: SqlDb): DateBoundsResult {
   const row = db
     .prepare(
       `SELECT
@@ -139,7 +139,7 @@ export function getDateBounds(db: DatabaseSync): DateBoundsResult {
   };
 }
 
-export function listAllEntryDates(db: DatabaseSync): string[] {
+export function listAllEntryDates(db: SqlDb): string[] {
   const rows = db
     .prepare(
       "SELECT DISTINCT entry_date FROM journal_entries ORDER BY entry_date ASC",
@@ -154,7 +154,7 @@ export function listAllEntryDates(db: DatabaseSync): string[] {
  * `singleDate`). Returns `null` when no carried filter is active.
  */
 export function resolveCarriedFilterDates(
-  db: DatabaseSync,
+  db: SqlDb,
   filters: CarriedExplorerFilters,
 ): string[] | null {
   const rawSearch = (filters.q ?? "").trim();
@@ -251,7 +251,7 @@ export function resolveCarriedFilterDates(
 }
 
 export function loadDashboardEntries(
-  db: DatabaseSync,
+  db: SqlDb,
   options: {
     dateFrom?: string;
     dateTo?: string;
@@ -593,7 +593,7 @@ export function buildSnippetSegments(
 // ---------------------------------------------------------------------------
 
 export function queryExplorer(
-  db: DatabaseSync,
+  db: SqlDb,
   query: ExplorerQuery,
 ): ExplorerResponse {
   const rawSearch = (query.q ?? "").trim();
@@ -841,7 +841,7 @@ export function queryExplorer(
 // ---------------------------------------------------------------------------
 
 export function getDayDetail(
-  db: DatabaseSync,
+  db: SqlDb,
   date: string,
 ): DayDetailResponse {
   const entryRows = db

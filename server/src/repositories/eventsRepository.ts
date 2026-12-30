@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { withTransaction, type SqlDb } from "../../../shared/sqlDb.js";
 import {
   BULLET_TYPES,
   DEFAULT_PAGE_SIZE,
@@ -29,8 +29,7 @@ import {
   HttpDomainError,
   makeBadRequestError,
   makeNotFoundError,
-} from "../config.js";
-import { withTransaction } from "../db/connection.js";
+} from "../../../shared/errors.js";
 import { normalizeEntityKey } from "../entities/nerPreFilter.js";
 import { getEntityTagsByBulletIds } from "./entitiesRepository.js";
 import { loadDashboardEntries } from "./entriesRepository.js";
@@ -123,7 +122,7 @@ function validateCategory(raw?: string): LifeEventCategory {
  * Batch lookup of curated Life Events linked to a set of bullet IDs.
  */
 export function getLinkedLifeEventsByBulletIds(
-  db: DatabaseSync,
+  db: SqlDb,
   bulletIds: readonly number[],
 ): Map<number, Array<{ id: number; title: string }>> {
   const out = new Map<number, Array<{ id: number; title: string }>>();
@@ -155,7 +154,7 @@ export function getLinkedLifeEventsByBulletIds(
 // ---------------------------------------------------------------------------
 
 export function listDailyEventBullets(
-  db: DatabaseSync,
+  db: SqlDb,
   query: {
     q?: string;
     dateFrom?: string;
@@ -301,7 +300,7 @@ export function listDailyEventBullets(
 // ---------------------------------------------------------------------------
 
 function computeWindowStats(
-  db: DatabaseSync,
+  db: SqlDb,
   dateFrom: string,
   dateTo: string,
   moodMode: MoodMode,
@@ -379,7 +378,7 @@ function computeWindowStats(
 }
 
 export function computeLifeEventImpact(
-  db: DatabaseSync,
+  db: SqlDb,
   startDate: string,
   endDate: string | null,
   options: { windowDays?: number; moodMode?: MoodMode } = {},
@@ -452,7 +451,7 @@ export function computeLifeEventImpact(
 }
 
 function hydrateLifeEventSummaries(
-  db: DatabaseSync,
+  db: SqlDb,
   rows: Array<{
     id: number;
     title: string;
@@ -590,7 +589,7 @@ function hydrateLifeEventSummaries(
 }
 
 export function listLifeEvents(
-  db: DatabaseSync,
+  db: SqlDb,
   query: {
     q?: string;
     category?: LifeEventCategory;
@@ -650,7 +649,7 @@ export function listLifeEvents(
 }
 
 export function getLifeEventDetail(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
   options: { windowDays?: number; moodMode?: MoodMode } = {},
 ): LifeEventDetailResponse {
@@ -746,7 +745,7 @@ export function getLifeEventDetail(
 }
 
 export function createLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   req: CreateLifeEventRequest,
   now: () => Date = () => new Date(),
 ): LifeEventDetailResponse {
@@ -824,7 +823,7 @@ export function createLifeEvent(
 }
 
 export function updateLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
   req: UpdateLifeEventRequest,
   now: () => Date = () => new Date(),
@@ -904,7 +903,7 @@ export function updateLifeEvent(
 }
 
 export function deleteLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
 ): { deletedId: number } {
   return withTransaction(db, () => {
@@ -920,7 +919,7 @@ export function deleteLifeEvent(
 }
 
 export function linkBulletToLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   lifeEventId: number,
   bulletId: number,
   now: () => Date = () => new Date(),
@@ -942,7 +941,7 @@ export function linkBulletToLifeEvent(
 }
 
 export function unlinkBulletFromLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   lifeEventId: number,
   bulletId: number,
 ): LifeEventDetailResponse {
@@ -958,7 +957,7 @@ export function unlinkBulletFromLifeEvent(
 }
 
 export function linkEntityToLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   lifeEventId: number,
   entityId: number,
   now: () => Date = () => new Date(),
@@ -980,7 +979,7 @@ export function linkEntityToLifeEvent(
 }
 
 export function unlinkEntityFromLifeEvent(
-  db: DatabaseSync,
+  db: SqlDb,
   lifeEventId: number,
   entityId: number,
 ): LifeEventDetailResponse {
@@ -996,7 +995,7 @@ export function unlinkEntityFromLifeEvent(
 }
 
 export function addLifeEventAlias(
-  db: DatabaseSync,
+  db: SqlDb,
   lifeEventId: number,
   aliasText: string,
   now: () => Date = () => new Date(),
@@ -1069,7 +1068,7 @@ export function addLifeEventAlias(
 }
 
 export function deleteLifeEventAlias(
-  db: DatabaseSync,
+  db: SqlDb,
   lifeEventId: number,
   aliasId: number,
 ): { deletedAliasId: number } {
@@ -1093,7 +1092,7 @@ export function deleteLifeEventAlias(
  * Lists curated Life Events overlapping the active dashboard window for TrendChart overlay (`FR-EVT-04`).
  */
 export function listTimelineMarkers(
-  db: DatabaseSync,
+  db: SqlDb,
   dateFrom?: string | null,
   dateTo?: string | null,
 ): LifeEventTimelineMarker[] {

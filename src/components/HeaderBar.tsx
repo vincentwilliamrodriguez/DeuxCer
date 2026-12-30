@@ -5,6 +5,7 @@ import type {
   ConfigPublicState,
   DashboardMeta,
   DataMode,
+  LocalEngineSyncStatus,
 } from "../../shared/types.js";
 import { createLocalHandoffApi } from "../api/client.js";
 import { Icon } from "./Icon.js";
@@ -19,6 +20,9 @@ export type ActiveViewTab =
 export interface HeaderBarProps {
   activeTab: ActiveViewTab;
   onTabChange: (tab: ActiveViewTab) => void;
+  isMobileViewport?: boolean;
+  isOnline?: boolean;
+  localStatus?: LocalEngineSyncStatus | null;
   mode: DataMode;
   onModeChange: (mode: DataMode) => void;
   meta: DashboardMeta | null;
@@ -93,6 +97,9 @@ function getCloudStatusBadge(cloudSync: CloudSyncState | null): {
 export function HeaderBar({
   activeTab,
   onTabChange,
+  isMobileViewport = false,
+  isOnline = true,
+  localStatus = null,
   mode,
   onModeChange,
   meta,
@@ -203,6 +210,57 @@ export function HeaderBar({
     .charAt(0)
     .toUpperCase();
 
+  const offlinePill = (() => {
+    if (
+      localStatus?.sessionExpiredOffline &&
+      (localStatus?.pendingEditCount ?? 0) > 0
+    ) {
+      return {
+        kind: "offline" as const,
+        label: `Sign in to sync · ${localStatus.pendingEditCount} saved`,
+        dotClass: "is-error",
+      };
+    }
+    if (isDemo) return null;
+    if (!isOnline) {
+      const pending = localStatus?.pendingEditCount ?? 0;
+      return {
+        kind: "offline" as const,
+        label:
+          pending > 0
+            ? `Offline · ${pending} unsynced ${pending === 1 ? "edit" : "edits"}`
+            : "Offline",
+        dotClass: "is-demo",
+      };
+    }
+    if (localStatus?.syncing) {
+      return {
+        kind: "syncing" as const,
+        label: "Syncing…",
+        dotClass: "is-demo",
+      };
+    }
+    if (localStatus?.dirty && (localStatus?.pendingEditCount ?? 0) > 0) {
+      return {
+        kind: "dirty" as const,
+        label: `Pending · ${localStatus.pendingEditCount} unsynced`,
+        dotClass: "is-demo",
+      };
+    }
+    if (
+      localStatus?.engineType === "opfs-sahpool" &&
+      localStatus.lastSyncedAt &&
+      !showAuthControls
+    ) {
+      return {
+        kind: "synced" as const,
+        label: "Cloud Synced",
+        dotClass: "is-live",
+      };
+    }
+    return null;
+  })();
+
   return (
     <header className="dc-topbar" data-testid="header-bar">
       <div className="dc-brand-block">
@@ -212,6 +270,24 @@ export function HeaderBar({
         <div className="dc-brand-copy">
           <div className="dc-brand-title-row">
             <h1 className="dc-header-title">DeuxCer</h1>
+            {offlinePill && (
+              <span
+                className={`dc-offline-pill is-${offlinePill.kind}`}
+                data-testid="offline-sync-pill"
+                role="status"
+                aria-live="polite"
+              >
+                {offlinePill.kind === "offline" ? (
+                  <Icon name="wifiOff" size={11} />
+                ) : (
+                  <span
+                    className={`dc-status-dot ${offlinePill.dotClass}`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{offlinePill.label}</span>
+              </span>
+            )}
             {!isDemo && unmappedCount > 0 && (
               <button
                 type="button"
@@ -250,35 +326,37 @@ export function HeaderBar({
       </div>
 
       <nav className="dc-header-nav" aria-label="Primary navigation">
-        <div
-          className="dc-segmented-group"
-          role="tablist"
-          aria-label="Primary view"
-        >
-          {(
-            [
-              ["overview", "Overview"],
-              ["explorer", "Explorer"],
-              ["entities", "Entities"],
-              ["events", "Events"],
-              ["wiki", "Wiki"],
-            ] as Array<[ActiveViewTab, string]>
-          ).map(([tabId, label], idx) => (
-            <button
-              key={tabId}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tabId}
-              tabIndex={activeTab === tabId ? 0 : -1}
-              className={`dc-segmented-btn is-accent ${activeTab === tabId ? "is-active" : ""}`}
-              onClick={() => onTabChange(tabId)}
-              onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              data-testid={`tab-${tabId}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {!isMobileViewport && (
+          <div
+            className="dc-segmented-group"
+            role="tablist"
+            aria-label="Primary view"
+          >
+            {(
+              [
+                ["overview", "Overview"],
+                ["explorer", "Explorer"],
+                ["entities", "Entities"],
+                ["events", "Events"],
+                ["wiki", "Wiki"],
+              ] as Array<[ActiveViewTab, string]>
+            ).map(([tabId, label], idx) => (
+              <button
+                key={tabId}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tabId}
+                tabIndex={activeTab === tabId ? 0 : -1}
+                className={`dc-segmented-btn is-accent ${activeTab === tabId ? "is-active" : ""}`}
+                onClick={() => onTabChange(tabId)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                data-testid={`tab-${tabId}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div
           className="dc-segmented-group"
@@ -320,9 +398,9 @@ export function HeaderBar({
             type="button"
             className="dc-btn dc-btn-secondary"
             onClick={onQuickSync}
-            disabled={syncing || isDemo}
+            disabled={syncing || isDemo || !isOnline}
             style={
-              !isDemo && !syncing
+              !isDemo && !syncing && isOnline
                 ? {
                     borderColor: "var(--dc-accent-border)",
                     color: "var(--dc-accent-text)",
@@ -331,9 +409,11 @@ export function HeaderBar({
                 : undefined
             }
             title={
-              isDemo
-                ? "Switch to Live mode to sync Daylio CSV from Google Drive"
-                : "Sync latest Daylio CSV from Google Drive folder URL"
+              !isOnline
+                ? "Offline — Daylio Google Drive folder sync requires internet"
+                : isDemo
+                  ? "Switch to Live mode to sync Daylio CSV from Google Drive"
+                  : "Sync latest Daylio CSV from Google Drive folder URL"
             }
             data-testid="sync-btn"
           >
@@ -359,6 +439,8 @@ export function HeaderBar({
             <button
               type="button"
               className="dc-btn dc-btn-primary"
+              disabled={!isOnline}
+              title={!isOnline ? "Offline — Google Sign-In requires internet" : undefined}
               onClick={onOpenSignIn}
               data-testid="header-sign-in-btn"
             >
@@ -527,7 +609,8 @@ export function HeaderBar({
                       type="button"
                       role="menuitem"
                       className="dc-btn dc-btn-secondary dc-btn-sm"
-                      disabled={cloudSyncBusy || !cloudSync?.enabled}
+                      disabled={cloudSyncBusy || !cloudSync?.enabled || !isOnline}
+                      title={!isOnline ? "Offline — Cloud backup resumes automatically on reconnect" : undefined}
                       onClick={() => {
                         setAccountMenuOpen(false);
                         onCloudPush();
@@ -536,13 +619,18 @@ export function HeaderBar({
                       style={{ justifyContent: "flex-start" }}
                     >
                       <Icon name="upload" size={13} />
-                      {cloudSyncBusy ? "Syncing…" : "Back up Now"}
+                      {!isOnline
+                        ? "Back up Now (Offline)"
+                        : cloudSyncBusy
+                          ? "Syncing…"
+                          : "Back up Now"}
                     </button>
                     <button
                       type="button"
                       role="menuitem"
                       className="dc-btn dc-btn-secondary dc-btn-sm"
-                      disabled={cloudSyncBusy || !cloudSync?.enabled}
+                      disabled={cloudSyncBusy || !cloudSync?.enabled || !isOnline}
+                      title={!isOnline ? "Offline — Cloud restore requires internet" : undefined}
                       onClick={() => {
                         setAccountMenuOpen(false);
                         onCloudPull();
@@ -551,7 +639,7 @@ export function HeaderBar({
                       style={{ justifyContent: "flex-start" }}
                     >
                       <Icon name="cloud" size={13} />
-                      Restore from Cloud
+                      {!isOnline ? "Restore from Cloud (Offline)" : "Restore from Cloud"}
                     </button>
                     {auth.localDevHandoffAvailable && (
                       <div style={{ display: "grid", gap: 4 }}>
@@ -647,6 +735,12 @@ export function HeaderBar({
                       type="button"
                       role="menuitem"
                       className="dc-btn dc-btn-quiet dc-btn-sm"
+                      disabled={!isOnline}
+                      title={
+                        !isOnline
+                          ? "Sign out when back online to avoid losing unsynced offline edits"
+                          : undefined
+                      }
                       onClick={() => {
                         setAccountMenuOpen(false);
                         onSignOut();
@@ -658,7 +752,7 @@ export function HeaderBar({
                       }}
                     >
                       <Icon name="logOut" size={13} />
-                      Sign Out
+                      {!isOnline ? "Sign Out (Offline)" : "Sign Out"}
                     </button>
                   </div>
                 </div>

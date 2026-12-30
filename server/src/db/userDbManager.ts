@@ -55,8 +55,17 @@ export class UserDbManager {
     return path.join(this.usersRootDir, subHash, "deuxcer.db");
   }
 
+  public getUserPrevDbPath(googleSub: string): string {
+    const subHash = hashGoogleSub(googleSub);
+    return path.join(this.usersRootDir, subHash, "prev.db");
+  }
+
   public hasUserDbFile(googleSub: string): boolean {
     return fs.existsSync(this.getUserDbPath(googleSub));
+  }
+
+  public hasUserPrevDbFile(googleSub: string): boolean {
+    return fs.existsSync(this.getUserPrevDbPath(googleSub));
   }
 
   public getTenant(userId: string, googleSub: string): UserTenantHandle {
@@ -128,8 +137,10 @@ export class UserDbManager {
     userId: string,
     googleSub: string,
     validatedTempDbPath: string,
+    options: { savePrevCopy?: boolean } = {},
   ): Promise<UserTenantHandle> {
     const existing = this.pool.get(userId);
+    let prevSnapshotTempPath: string | null = null;
     if (existing) {
       // Cancel any running jobs before closing DB handle
       for (const kind of ["ner_extract", "rag_embed"] as const) {
@@ -143,6 +154,17 @@ export class UserDbManager {
         }
       }
       await existing.jobRunner.waitForIdle();
+      if (options.savePrevCopy) {
+        const prevPath = this.getUserPrevDbPath(googleSub);
+        prevSnapshotTempPath = `${prevPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+          fs.mkdirSync(path.dirname(prevPath), { recursive: true });
+          const escaped = prevSnapshotTempPath.replace(/'/g, "''");
+          existing.db.exec(`VACUUM INTO '${escaped}';`);
+        } catch {
+          prevSnapshotTempPath = null;
+        }
+      }
       this.pool.delete(userId);
       try {
         existing.db.close();
@@ -152,6 +174,7 @@ export class UserDbManager {
     }
 
     const dbPath = this.getUserDbPath(googleSub);
+    const prevDbPath = this.getUserPrevDbPath(googleSub);
     const dir = path.dirname(dbPath);
     fs.mkdirSync(dir, { recursive: true });
 
@@ -173,6 +196,27 @@ export class UserDbManager {
       // Re-open & apply any pending migrations on the restored database
       const reopened = this.getTenant(userId, googleSub);
 
+      if (options.savePrevCopy) {
+        if (prevSnapshotTempPath && fs.existsSync(prevSnapshotTempPath)) {
+          try {
+            fs.renameSync(prevSnapshotTempPath, prevDbPath);
+          } catch {
+            try {
+              fs.copyFileSync(prevSnapshotTempPath, prevDbPath);
+              fs.unlinkSync(prevSnapshotTempPath);
+            } catch {
+              // Best-effort prev snapshot save
+            }
+          }
+        } else if (movedOldToBackup && fs.existsSync(backupPath)) {
+          try {
+            fs.copyFileSync(backupPath, prevDbPath);
+          } catch {
+            // Best-effort prev snapshot save
+          }
+        }
+      }
+
       if (movedOldToBackup && fs.existsSync(backupPath)) {
         try {
           fs.unlinkSync(backupPath);
@@ -182,6 +226,13 @@ export class UserDbManager {
       }
       return reopened;
     } catch (err) {
+      if (prevSnapshotTempPath && fs.existsSync(prevSnapshotTempPath)) {
+        try {
+          fs.unlinkSync(prevSnapshotTempPath);
+        } catch {
+          // Ignore cleanup failure
+        }
+      }
       try {
         if (fs.existsSync(stagingPath)) fs.unlinkSync(stagingPath);
       } catch {

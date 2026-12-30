@@ -14,6 +14,7 @@ import type {
   EntityType,
   ExplorerResponse,
   ImportRunRecord,
+  LocalEngineSyncStatus,
   MoodMode,
   MoodScore,
   TrendGranularity,
@@ -40,6 +41,7 @@ import {
   logoutApi,
   pullCloudBackupApi,
   pushCloudBackupApi,
+  recoverPreviousSnapshotApi,
   resolveCloudSyncConflictApi,
   restoreCloudBackupFileApi,
   triggerReparse,
@@ -47,6 +49,12 @@ import {
   uploadCsvImport,
 } from "./api/client.js";
 import { HeaderBar, type ActiveViewTab } from "./components/HeaderBar.js";
+import { MobileBottomNav } from "./components/MobileBottomNav.js";
+import { useIsMobileViewport } from "./hooks/useIsMobileViewport.js";
+import {
+  localEngine,
+  type LocalSyncToast,
+} from "./local/localEngine.js";
 import {
   FilterStrip,
   type MoodFilterSelection,
@@ -119,6 +127,12 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
   const [cloudSync, setCloudSync] = useState<CloudSyncState | null>(null);
   const [cloudSyncBusy, setCloudSyncBusy] = useState<boolean>(false);
   const [signInOpen, setSignInOpen] = useState<boolean>(false);
+  const [localStatus, setLocalStatus] = useState<LocalEngineSyncStatus>(() =>
+    localEngine.getStatus(),
+  );
+  const [syncToast, setSyncToast] = useState<LocalSyncToast | null>(null);
+  const isMobileViewport = useIsMobileViewport();
+  const isOnline = localStatus.isOnline;
 
   // Shared filter state
   const [range, setRange] = useState<DateRangePreset>("all");
@@ -227,6 +241,37 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     }
   }, []);
 
+  // Subscribe to Local-First OPFS engine status, sync toasts, data updates & reconnect auth checks
+  useEffect(() => {
+    const unsubStatus = localEngine.subscribeStatus((st) => setLocalStatus(st));
+    const unsubData = localEngine.subscribeDataChanged(() => {
+      setRefreshTick((t) => t + 1);
+    });
+    const unsubCloud = localEngine.subscribeCloudSync((nextCloud) => {
+      if (nextCloud) setCloudSync(nextCloud);
+    });
+    const unsubAuth = localEngine.subscribeAuthRevalidated((me) => {
+      setAuth(me);
+      if (me.cloudSync) setCloudSync(me.cloudSync);
+    });
+    let toastTimer: number | null = null;
+    const unsubToast = localEngine.subscribeToast((toast) => {
+      setSyncToast(toast);
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => {
+        setSyncToast((cur) => (cur?.id === toast.id ? null : cur));
+      }, 5500);
+    });
+    return () => {
+      unsubStatus();
+      unsubData();
+      unsubCloud();
+      unsubAuth();
+      unsubToast();
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const urlParams =
@@ -252,28 +297,54 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       window.history.replaceState({}, "", nextUrl);
     }
 
-    fetchAuthMe()
-      .then((me) => {
-        if (cancelled) return;
-        setAuth(me);
-        setCloudSync(me.cloudSync);
-        if (explicitDemoParam) {
-          setMode("demo");
-        } else if (me.authRequired && !me.authenticated) {
-          // Signed-out visitors auto-load Demo Mode
-          setMode("demo");
-        } else {
-          setMode("live");
+    const boot = async () => {
+      const browserOffline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+
+      if (!browserOffline) {
+        try {
+          const me = await fetchAuthMe();
+          if (cancelled) return;
+
+          // Always run localEngine.bootstrap even when signed out so cached
+          // unsynced OPFS edits from an expired session are detected & surfaced.
+          if (!explicitDemoParam || me.authenticated || me.authRequired) {
+            await localEngine.bootstrap({ authMe: me, offlineBoot: false });
+          }
+
+          if (cancelled) return;
+          setAuth(me);
+          setCloudSync(me.cloudSync);
+          if (explicitDemoParam) {
+            setMode("demo");
+          } else if (me.authRequired && !me.authenticated) {
+            setMode("demo");
+          } else {
+            setMode("live");
+          }
+          return;
+        } catch {
+          // Network unreachable — fall through to Offline Cold Launch from OPFS
         }
-      })
-      .catch(() => {
-        // Non-fatal; allow dashboard fetch to surface backend status
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAuthReady(true);
-        }
+      }
+
+      const offlineBoot = await localEngine.bootstrap({
+        authMe: null,
+        offlineBoot: true,
       });
+      if (cancelled) return;
+      if (offlineBoot.ready && offlineBoot.offlineAuthMe) {
+        setAuth(offlineBoot.offlineAuthMe);
+        setCloudSync(offlineBoot.offlineAuthMe.cloudSync);
+        setMode("live");
+      }
+    };
+
+    void boot().finally(() => {
+      if (!cancelled) {
+        setAuthReady(true);
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -281,8 +352,18 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
   }, [initialMode]);
 
   // Refresh cloudSync status after Live mutations & poll gently while pending/syncing
+  // (Only needed in Part A server-fallback mode; in OPFS primary mode, localEngine
+  // updates cloudSync via /api/auth/me revalidation and syncNow without racing 401s.)
   useEffect(() => {
-    if (!authReady || !auth?.authRequired || !auth.authenticated) return;
+    if (
+      !authReady ||
+      !auth?.authRequired ||
+      !auth.authenticated ||
+      !isOnline ||
+      localStatus.engineType === "opfs-sahpool"
+    ) {
+      return;
+    }
     let cancelled = false;
     fetchCloudSyncStatus()
       .then((state) => {
@@ -294,10 +375,25 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, auth?.authRequired, auth?.authenticated, refreshTick]);
+  }, [
+    authReady,
+    auth?.authRequired,
+    auth?.authenticated,
+    isOnline,
+    localStatus.engineType,
+    refreshTick,
+  ]);
 
   useEffect(() => {
-    if (!authReady || !auth?.authRequired || !auth.authenticated) return;
+    if (
+      !authReady ||
+      !auth?.authRequired ||
+      !auth.authenticated ||
+      !isOnline ||
+      localStatus.engineType === "opfs-sahpool"
+    ) {
+      return;
+    }
     if (cloudSync?.status !== "dirty" && cloudSync?.status !== "syncing") {
       return;
     }
@@ -309,7 +405,14 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         });
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [authReady, auth?.authRequired, auth?.authenticated, cloudSync?.status]);
+  }, [
+    authReady,
+    auth?.authRequired,
+    auth?.authenticated,
+    isOnline,
+    localStatus.engineType,
+    cloudSync?.status,
+  ]);
 
   // Fetch public config state (mode-isolated so Demo never leaks Live metadata)
   const loadConfig = useCallback(async () => {
@@ -922,6 +1025,22 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     [triggerFullRefresh, loadConfig],
   );
 
+  const handleRecoverPrevSnapshot = useCallback(async () => {
+    setCloudSyncBusy(true);
+    try {
+      const res = await recoverPreviousSnapshotApi();
+      triggerFullRefresh();
+      await loadConfig();
+      setBannerNotice({
+        kind: "success",
+        title: "Previous snapshot recovered",
+        message: res.message,
+      });
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [triggerFullRefresh, loadConfig]);
+
   const handleClaimLegacyDb = useCallback(async () => {
     setCloudSyncBusy(true);
     setBannerNotice(null);
@@ -1128,6 +1247,9 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           }
           setActiveTab(tab);
         }}
+        isMobileViewport={isMobileViewport}
+        isOnline={isOnline}
+        localStatus={localStatus}
         mode={mode}
         onModeChange={handleModeChange}
         meta={dashboard?.meta ?? null}
@@ -1269,12 +1391,21 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 <button
                   type="button"
                   className="dc-btn dc-btn-primary"
-                  disabled={cloudSyncBusy}
+                  disabled={cloudSyncBusy || !isOnline}
+                  title={
+                    !isOnline
+                      ? "Offline — Importing the server's local database requires internet"
+                      : undefined
+                  }
                   onClick={() => void handleClaimLegacyDb()}
                   data-testid="empty-claim-legacy-btn"
                 >
                   <Icon name="download" size={14} />
-                  {cloudSyncBusy ? "Importing…" : "Import existing local DB"}
+                  {!isOnline
+                    ? "Import local DB (Offline)"
+                    : cloudSyncBusy
+                      ? "Importing…"
+                      : "Import existing local DB"}
                 </button>
               )}
               <button
@@ -1539,6 +1670,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           <EntitiesView
             mode={mode}
             moodMode={moodMode}
+            isOnline={isOnline}
             initialSelectedEntityId={selectedEntityId}
             refreshTick={refreshTick}
             onSelectDate={(d) => setSelectedDayDate(d)}
@@ -1610,6 +1742,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         open={askRagOpen}
         mode={mode}
         moodMode={moodMode}
+        isOnline={isOnline}
         isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
         onClose={() => setAskRagOpen(false)}
         onOpenDate={(d) => setSelectedDayDate(d)}
@@ -1638,6 +1771,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       <ImportModal
         open={importOpen}
         mode={mode}
+        isOnline={isOnline}
         config={config}
         history={importHistory}
         historyLoading={historyLoading}
@@ -1656,6 +1790,8 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         open={settingsOpen}
         initialTab={settingsTab}
         mode={mode}
+        isOnline={isOnline}
+        localStatus={localStatus}
         refreshTick={refreshTick}
         config={config}
         auth={auth}
@@ -1677,6 +1813,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         onCloudPush={handleCloudPush}
         onCloudPull={handleCloudPull}
         onRestoreBackupFile={handleRestoreBackupFile}
+        onRecoverPrevSnapshot={handleRecoverPrevSnapshot}
         onClaimLegacyDb={handleClaimLegacyDb}
         onOpenSignIn={() => {
           setSettingsOpen(false);
@@ -1694,6 +1831,39 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           setMode("demo");
         }}
       />
+      {syncToast && (
+        <div
+          className={`dc-sync-toast is-${syncToast.kind}`}
+          role="status"
+          aria-live="polite"
+          data-testid="sync-toast"
+        >
+          <div className="dc-sync-toast-body">
+            <div className="dc-sync-toast-title">{syncToast.title}</div>
+            <div className="dc-sync-toast-msg">{syncToast.message}</div>
+          </div>
+          <button
+            type="button"
+            className="dc-icon-btn"
+            aria-label="Dismiss sync notification"
+            onClick={() => setSyncToast(null)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      )}
+
+      {isMobileViewport && (
+        <MobileBottomNav
+          activeTab={activeTab}
+          onTabChange={(tab) => {
+            if (tab === "wiki" && activeTab === "wiki") {
+              setSelectedWikiPageId(null);
+            }
+            setActiveTab(tab);
+          }}
+        />
+      )}
     </div>
   );
 }

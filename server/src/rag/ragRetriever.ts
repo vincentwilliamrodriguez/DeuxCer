@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   BULLET_TYPES,
   RAG_DEFAULT_CROSS_REF_LIMIT,
@@ -23,7 +23,7 @@ import {
   resolveEmbeddingAdapter,
   searchStoredVectors,
   type RagEmbeddingAdapter,
-} from "./ragEmbeddings.js";
+} from "./ragVectorStore.js";
 
 export interface RetrievedBulletCandidate extends EvidenceBulletCandidate {
   /** Authentic DB entity occurrence count (never mutated by RRF/salience boosting). */
@@ -201,7 +201,7 @@ function rowToCandidate(
 }
 
 function loadWikiContextPages(
-  db: DatabaseSync,
+  db: SqlDb,
   wikiPageIds: readonly number[],
 ): LoadedWikiContextPage[] {
   const uniqueIds = [...new Set(wikiPageIds.filter((id) => Number.isInteger(id) && id > 0))];
@@ -263,7 +263,7 @@ function loadWikiContextPages(
 }
 
 function loadGlobalBaselines(
-  db: DatabaseSync,
+  db: SqlDb,
   moodMode: MoodMode,
 ): { baselineMood: number | null; baselineMeaningfulness: number | null } {
   const moodRow = db
@@ -321,7 +321,7 @@ function loadGlobalBaselines(
 }
 
 function loadMatchTerms(
-  db: DatabaseSync,
+  db: SqlDb,
   plan: RagRetrievalPlan,
 ): string[] {
   const terms: string[] = [...plan.keywords];
@@ -374,7 +374,7 @@ function dateInRanges(isoDate: string, ranges: readonly RagDateRange[]): boolean
  * - Honors `excludedBulletIds[]` and guarantees inclusion of manually `pinnedDates[]`.
  */
 export async function retrieveRagEvidence(
-  db: DatabaseSync,
+  db: SqlDb,
   question: string,
   plan: RagRetrievalPlan,
   options: RagRetrievalOptions,
@@ -585,6 +585,7 @@ export async function retrieveRagEvidence(
       const { adapter } = await resolveEmbeddingAdapter({
         adapter: options.embeddingAdapter,
         preferredModelName: storedModel.modelName,
+        preferredDimensions: storedModel.dimensions,
       });
 
       if (adapter.modelName === storedModel.modelName) {

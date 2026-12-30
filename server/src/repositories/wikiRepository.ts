@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { withTransaction, type SqlDb } from "../../../shared/sqlDb.js";
 import {
   BULLET_TYPES,
   DEFAULT_WIKI_TYPOGRAPHY,
@@ -42,8 +42,7 @@ import {
   HttpDomainError,
   makeBadRequestError,
   makeNotFoundError,
-} from "../config.js";
-import { withTransaction } from "../db/connection.js";
+} from "../../../shared/errors.js";
 import { normalizeEntityKey } from "../entities/nerPreFilter.js";
 import { getEntityDetail } from "./entitiesRepository.js";
 import { getLifeEventDetail } from "./eventsRepository.js";
@@ -127,7 +126,7 @@ export {
 // Global Custom Prompt Instructions (`app_settings`)
 // ---------------------------------------------------------------------------
 
-export function getWikiCustomInstructions(db: DatabaseSync): string {
+export function getWikiCustomInstructions(db: SqlDb): string {
   const row = db
     .prepare("SELECT value_json FROM app_settings WHERE key = ?")
     .get(WIKI_CUSTOM_INSTRUCTIONS_SETTING_KEY) as
@@ -152,7 +151,7 @@ export function getWikiCustomInstructions(db: DatabaseSync): string {
 }
 
 export function setWikiCustomInstructions(
-  db: DatabaseSync,
+  db: SqlDb,
   customInstructions: string,
   now: () => Date = () => new Date(),
 ): string {
@@ -188,7 +187,7 @@ function clampTypography(raw: Partial<WikiTypographySettings> | null | undefined
   };
 }
 
-export function getWikiTypographySettings(db: DatabaseSync): WikiTypographySettings {
+export function getWikiTypographySettings(db: SqlDb): WikiTypographySettings {
   const row = db
     .prepare("SELECT value_json FROM app_settings WHERE key = ?")
     .get(WIKI_TYPOGRAPHY_SETTING_KEY) as { value_json: string } | undefined;
@@ -202,7 +201,7 @@ export function getWikiTypographySettings(db: DatabaseSync): WikiTypographySetti
 }
 
 export function setWikiTypographySettings(
-  db: DatabaseSync,
+  db: SqlDb,
   partial: Partial<WikiTypographySettings>,
   now: () => Date = () => new Date(),
 ): WikiTypographySettings {
@@ -241,7 +240,7 @@ interface TargetLookupIndex {
   wikiPageIdByKey: Map<string, number>;
 }
 
-function buildTargetLookupIndex(db: DatabaseSync): TargetLookupIndex {
+function buildTargetLookupIndex(db: SqlDb): TargetLookupIndex {
   const entitiesByNorm = new Map<
     string,
     { id: number; canonicalName: string; entityType: EntityType }
@@ -349,7 +348,7 @@ function buildTargetLookupIndex(db: DatabaseSync): TargetLookupIndex {
 }
 
 export function resolveWikiLinksForBody(
-  db: DatabaseSync,
+  db: SqlDb,
   bodyMd: string,
   precomputedIndex?: TargetLookupIndex,
   currentTarget?: { targetType: WikiTargetType; targetId: number },
@@ -463,7 +462,7 @@ export function resolveWikiLinksForBody(
 }
 
 function materializeWikiLinks(
-  db: DatabaseSync,
+  db: SqlDb,
   sourcePageId: number,
   bodyMd: string,
 ): void {
@@ -509,7 +508,7 @@ function materializeWikiLinks(
 // ---------------------------------------------------------------------------
 
 export function computeNewMentionsCount(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
   lastDraftedAt: string | null,
@@ -568,7 +567,7 @@ interface RawWikiPageRow {
 }
 
 function loadTargetMeta(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
 ): {
@@ -623,7 +622,7 @@ function loadTargetMeta(
 }
 
 export function listWikiPages(
-  db: DatabaseSync,
+  db: SqlDb,
   query: WikiHubQuery = {},
 ): WikiHubResponse {
   const pageRows = db
@@ -756,7 +755,7 @@ export function listWikiPages(
 }
 
 function buildLiveInfobox(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
   moodMode: MoodMode,
@@ -833,7 +832,7 @@ function buildLiveInfobox(
 }
 
 function loadBacklinks(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
   currentPageId: number,
@@ -887,7 +886,7 @@ function loadBacklinks(
 }
 
 export function getWikiPageDetail(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
   moodMode: MoodMode = "adjusted",
 ): WikiPageDetailResponse {
@@ -967,7 +966,7 @@ export function getWikiPageDetail(
 }
 
 export function getWikiPageByTarget(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
   moodMode: MoodMode = "adjusted",
@@ -991,7 +990,7 @@ export function getWikiPageByTarget(
  * Idempotent: returns the existing page if one was already created.
  */
 export function createOrGetWikiPage(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
   now: () => Date = () => new Date(),
@@ -1040,7 +1039,7 @@ export function createOrGetWikiPage(
 }
 
 export function updateWikiPage(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
   req: UpdateWikiPageRequest,
   now: () => Date = () => new Date(),
@@ -1117,7 +1116,7 @@ export function updateWikiPage(
  * Underlying Entity or Life Event is strictly preserved (`FR-WIKI-07`).
  */
 export function deleteWikiPage(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
 ): { deletedPageId: number } {
   const res = db.prepare("DELETE FROM wiki_pages WHERE id = ?").run(pageId);
@@ -1133,7 +1132,7 @@ export function deleteWikiPage(
 }
 
 export function listWikiRevisions(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
   limit = 30,
 ): WikiRevisionRecord[] {
@@ -1180,7 +1179,7 @@ export function listWikiRevisions(
 }
 
 export function restoreWikiRevision(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
   revId: number,
   now: () => Date = () => new Date(),
@@ -1237,7 +1236,7 @@ export function restoreWikiRevision(
 // ---------------------------------------------------------------------------
 
 export function listWikiLinkSuggestions(
-  db: DatabaseSync,
+  db: SqlDb,
   q = "",
   limit = 15,
 ): WikiLinkSuggestion[] {
@@ -1408,7 +1407,7 @@ export function listWikiLinkSuggestions(
 // ---------------------------------------------------------------------------
 
 function loadBaselineMoodAndMeaning(
-  db: DatabaseSync,
+  db: SqlDb,
   moodMode: MoodMode,
 ): { baselineMood: number | null; baselineMeaningfulness: number | null } {
   const rows = db
@@ -1460,7 +1459,7 @@ function loadBaselineMoodAndMeaning(
 }
 
 function loadEntryMoodAndMeaningMap(
-  db: DatabaseSync,
+  db: SqlDb,
   journalIds: readonly number[],
   moodMode: MoodMode,
 ): Map<number, { moodValue: number; meaningfulness: number | null }> {
@@ -1512,7 +1511,7 @@ function loadEntryMoodAndMeaningMap(
 }
 
 export function generateWikiPromptRelay(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
   req: WikiPromptRelayGenerateRequest = {},
   moodMode: MoodMode = "adjusted",
@@ -1951,7 +1950,7 @@ export function generateWikiPromptRelay(
 }
 
 export function previewWikiPromptRelay(
-  db: DatabaseSync,
+  db: SqlDb,
   pageId: number,
   rawJsonInput: string,
 ): WikiPromptRelayPreviewResponse {

@@ -3,17 +3,17 @@
 | Field | Value |
 | --- | --- |
 | **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
-| **Version** | `4.2` |
-| **Status** | Verified & Reconciled — Phases 1–5 Implemented |
-| **Date** | 2026-12-29 |
-| **References** | [SRS v1.9](./SRS.md) |
+| **Version** | `5.0` |
+| **Status** | Verified & Reconciled — Phases 1–5 (Part A & Part B) Implemented |
+| **Date** | 2026-12-30 |
+| **References** | [SRS v2.0](./SRS.md) |
 | **Module Path** | `deuxcer/` · Dev ports `5175` (Vite) / `3458` (Express) · API `/api/deuxcer` |
 
 ---
 
 ## 1. Document Control & Architecture Principles
 
-This specification translates [SRS v1.9](./SRS.md) into concrete module boundaries, SQLite schema definitions, parsing algorithms, REST API contracts, UI tokens, and wireframes for **Phase 1 / 1.1 (Core Analytics & Explorer)**, **Phase 2 (Entities, Cleanup Prompt Relay & Life Events)**, **Phase 3 (Personal Wiki)**, **Phase 4 (Glass-Box RAG Prompt Generator)**, and **Phase 5 (Google OAuth, Per-User Tenant Isolation & Drive `appDataFolder` Cloud Backup)**.
+This specification translates [SRS v2.0](./SRS.md) into concrete module boundaries, SQLite schema definitions, parsing algorithms, REST API contracts, UI tokens, and wireframes for **Phase 1 / 1.1 (Core Analytics & Explorer)**, **Phase 2 (Entities, Cleanup Prompt Relay & Life Events)**, **Phase 3 (Personal Wiki)**, **Phase 4 (Glass-Box RAG Prompt Generator)**, **Phase 5 Part A (Google OAuth, Per-User Tenant Isolation & Drive `appDataFolder` Cloud Backup)**, and **Phase 5 Part B (Android Offline-First Installable PWA & Local-First SQLite-WASM OPFS Engine)**.
 
 - **Local-First, Zero-Key Default:** Runs entirely on Node.js (`>=20`) + built-in `node:sqlite` (WAL, `PRAGMA foreign_keys = ON`, FTS5). Zero Python runtime, zero external database server, zero mandatory API keys.
 - **Non-Destructive Idempotent Ingestion:** Daylio CSV imports upsert/reconcile source rows inside SQLite transactions without deleting user curations (activity offsets, mood/header rules, or future entities, life events, wiki articles, and RAG conversations).
@@ -29,9 +29,17 @@ deuxcer/
 ├── docs/
 │   ├── SRS.md                          # Stage 1 Software Requirements Spec
 │   └── DESIGN.md                       # Stage 2 System & DB Design Spec (this file)
+├── public/
+│   ├── manifest.webmanifest            # Phase 5B: Standalone dark-emerald Android PWA manifest
+│   ├── sw.js                           # Phase 5B: Offline Service Worker (precaches shell, fonts, WASM)
+│   └── icons/                          # Phase 5B: icon-192.png, icon-512.png, icon-maskable-512.png, icon.svg
 ├── shared/
 │   ├── constants.ts                    # Presets, bullet types, pre-seeded moods/headers
 │   ├── types.ts                        # Shared ApiResult<T>, DTOs, filter/query types
+│   ├── sqlDb.ts                        # Phase 5B: Thin synchronous SqlDb interface & withTransaction()
+│   ├── cryptoUtils.ts                  # Phase 5B: Universal synchronous SHA-256 & WebCrypto UUID v4
+│   ├── errors.ts                       # Phase 5B: Runtime-agnostic HttpDomainError & Drive URL helpers
+│   ├── lwwSync.ts                      # Phase 5B: Pure Last-Write-Wins arbitrator w/ clock-skew adjustment
 │   ├── moodMath.ts                     # Pure entry/daily mood & offset clamping helpers
 │   └── journalDateRefs.ts              # Pure natural-language journal date reference parser
 ├── server/
@@ -714,6 +722,23 @@ Shared super-app details: `28x28` `brand-notch` mark in the header, `1px` crisp 
   - Cloud Sync (authenticated Live only): `GET /api/deuxcer/cloud-sync/status`, `POST /api/deuxcer/cloud-sync/push`, `POST /api/deuxcer/cloud-sync/pull`, `POST /api/deuxcer/cloud-sync/resolve`, `GET /api/deuxcer/cloud-sync/export`, `POST /api/deuxcer/cloud-sync/restore`, `POST /api/deuxcer/cloud-sync/claim-legacy`.
 - **Signed-Out & Signed-In UX:** Signed-out visitors auto-load Demo Mode; clicking Live or "Sign in with Google" opens `SignInModal`; signed-in users see an Account & Cloud Sync popover in `HeaderBar` and `SyncConflictBanner` above the main workspace whenever a conflict is active.
 
+#### I. Phase 5 Part B — Local-First SQLite-WASM OPFS Engine, LWW Sync & Android PWA (`v5.0`)
+
+- **Universal SQLite Core (`shared/` + `server/src/rag/ragVectorStore.ts`):**
+  - `shared/sqlDb.ts` defines `SqlDb` (`exec`, `prepare().get/all/run`, `close?`) and `withTransaction()`, structurally satisfied by Node `DatabaseSync` and adapted for `@sqlite.org/sqlite-wasm` in `src/local/wasmSqlDb.ts`.
+  - `shared/cryptoUtils.ts` provides pure synchronous FIPS 180-4 `sha256HexSync()` and `randomUuid()`, eliminating `node:crypto` from browser-shared modules.
+  - `server/src/rag/ragVectorStore.ts` splits browser-safe cosine similarity, RRF, and `local-hash-v1` deterministic embeddings out of `ragEmbeddings.ts` so `@huggingface/transformers` never enters the browser worker bundle.
+- **Browser SQLite-WASM Web Worker (`src/local/`):**
+  - `sqliteWorker.ts` runs `@sqlite.org/sqlite-wasm` with FTS5 persisted in OPFS via `opfs-sahpool` (`directory: "/deuxcer-opfs"`, `initialCapacity: 8`, retry backoff on fast reload contention, `pagehide` worker termination for immediate SyncAccessHandle release) — requiring zero `SharedArrayBuffer` / COOP-COEP headers.
+  - `compression.ts` compresses/decompresses `.db.gz` snapshots natively using `CompressionStream("gzip")` / `DecompressionStream("gzip")`.
+  - `localEngine.ts` coordinates worker RPCs, calls `navigator.storage.persist()` on first Live boot, persists `deuxcer:offline-state:v1` auth/sync cache in `localStorage` for offline cold launch straight into Live Mode, preserves offline edits if the session expires on reconnect, wipes OPFS on explicit Sign Out or account switch, and bridges online-only heavy actions (`Run NER`, `Re-index Embeddings`, `Sync Daylio Drive Folder`) via flush → server execute → pull `.db.gz`.
+- **Last-Write-Wins (LWW) Snapshot Sync & 1-Copy Rolling Safety Net:**
+  - Endpoints: `GET /api/deuxcer/cloud-sync/head` (returns remote revision, `sha256`, `updatedAt`, `serverTime`, `hasRemotePrev`), `GET /api/deuxcer/cloud-sync/snapshot`, `POST /api/deuxcer/cloud-sync/snapshot` (LWW arbitration + Drive `deuxcer-backup-prev.db.gz` / server `prev.db` archival), `GET /api/deuxcer/cloud-sync/prev-snapshot`, `POST /api/deuxcer/cloud-sync/recover-prev`.
+  - `shared/lwwSync.ts` (`decideLwwSyncAction`) normalizes `localUpdatedAt` using `serverTime - clientTime` clock-skew offset, fast-forwards single-device edits, and resolves diverged edits automatically via LWW without blocking modals — quietly saving `/prev.db` (OPFS) or `deuxcer-backup-prev.db.gz` (Drive), emitting a non-blocking `"Synced — newer copy applied"` toast, and exposing **Recover Previous Snapshot** inside Settings → **Sync & Account**.
+- **Installable Android PWA Shell & Mobile UX (`<= 768px`):**
+  - `public/manifest.webmanifest` (`display: "standalone"`, `#0b120e` theme/background, `192`/`512`/maskable dark-emerald icons) + build-time Vite `deuxcerPwaPrecachePlugin` emitting `precache-manifest.json` + `public/sw.js` precaching the full app shell, IBM Plex fonts, and `sqlite3-*.wasm`.
+  - `MobileBottomNav.tsx` (`<= 768px` via `useIsMobileViewport.ts`) replaces the header tab strip with a fixed 5-tab bar (`Overview | Explorer | Entities | Events | Wiki`) with `env(safe-area-inset-bottom)` padding and elevated `.dc-ask-fab` clearance; `HeaderBar` renders the subtle `Offline · N unsynced edits` / `Syncing…` / `Cloud Synced` status pill and disables online-only controls cleanly while offline.
+
 #### D. Phase 2 — Entities Directory, Detail & Cleanup Relay Modal
 
 ```text
@@ -857,7 +882,8 @@ Modal (dc-modal-xl):
 - [x] Fixed bottom-right floating **`Ask`** button opening the RAG Prompt Generator modal from any tab, with **Saved Query Presets** implemented.
 - [x] Instant `< 15 ms` deterministic editable Retrieval Plan (keywords, entities/aliases/Life Events/Wiki pages, natural-language dates — `moodFilter`/`bulletTypes` cleanly removed) + optional **`Expand with Local Ollama`** button implemented.
 - [x] Progressive day-level + Wiki local ONNX embeddings (`background_jobs` `kind = 'rag_embed'`, `Float32Array` BLOBs, `local-hash-v1` offline fallback, FTS5-only fallback → RRF hybrid upgrade) implemented.
-### Phase 5 — Google OAuth, Tenant Isolation & Drive App Backup (Completed)
+### Phase 5 — Google OAuth, Tenant Isolation, Drive App Backup & Android Offline-First PWA (Completed)
 - [x] Local Folder sync removed across Settings, Import Modal, backend config, and shared sync constants while keeping `'local_folder'` readable for historical `import_runs` rows.
 - [x] Open Google OAuth 2.0 (`openid email profile drive.appdata`), `auth.db`, AES-256-GCM token encryption, per-user SQLite LRU pool (`UserDbManager`), `driveAppDataClient`, `dbSnapshot`, and `syncManager` (auto-pull, 15s debounced auto-backup, conflict detection/resolution, `.db`/`.db.gz` backup/restore, and legacy local DB claim) implemented and verified.
 - [x] Signed-out auto-Demo UX, `SignInModal`, `HeaderBar` Account & Cloud Sync popover, `SyncConflictBanner`, and two-card Settings → Sync & Account UI implemented and verified.
+- [x] Universal `SqlDb` core adapter, browser SQLite-WASM (`opfs-sahpool`) Web Worker, offline cold-launch auth cache, clock-skew-normalized LWW sync with 1-copy rolling safety snapshot (`prev.db` / `deuxcer-backup-prev.db.gz`) & **Recover Previous Snapshot**, online heavy-action bridge, installable PWA shell (`manifest.webmanifest`, SW precache, maskable icons), offline/sync pill, online-only feature gating, and mobile bottom tab bar (`<= 768px`) implemented and verified (`114/114` Vitest + `13/13` Playwright E2E including `390×844` offline cold reload and `768×1024` LWW recovery).

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   SCHEMA_VERSION_PHASE1,
   SCHEMA_VERSION_PHASE1_WORD_COUNT,
@@ -14,7 +14,7 @@ import { countWords } from "../../../shared/moodMath.js";
 export interface Migration {
   version: string;
   sql: string;
-  afterSql?: (db: DatabaseSync) => void;
+  afterSql?: (db: SqlDb) => void;
 }
 
 export const MIGRATION_001_PHASE1_CORE = `
@@ -204,7 +204,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_word_count
  * Computes and backfills `word_count` for all existing main journal entries
  * using their extracted `bullet_points.text` (excluding section headings).
  */
-function backfillMainJournalWordCounts(db: DatabaseSync): void {
+function backfillMainJournalWordCounts(db: SqlDb): void {
   const rows = db
     .prepare(
       `SELECT bp.journal_id, bp.text
@@ -350,7 +350,7 @@ export const MIGRATION_003C_MENTION_OCCURRENCE_COUNT = `
 -- Handled idempotently in afterSql so pre-existing columns never fail.
 `;
 
-function ensureMentionOccurrenceCountColumn(db: DatabaseSync): void {
+function ensureMentionOccurrenceCountColumn(db: SqlDb): void {
   const cols = db
     .prepare("PRAGMA table_info(bullet_entity_mentions)")
     .all() as Array<{ name: string }>;
@@ -477,7 +477,7 @@ export const MIGRATIONS: readonly Migration[] = [
  * Applies all unapplied versioned migrations idempotently inside transactions.
  */
 export function applyMigrations(
-  db: DatabaseSync,
+  db: SqlDb,
   now: () => Date = () => new Date(),
 ): string[] {
   db.exec(`

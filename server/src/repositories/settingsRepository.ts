@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { withTransaction, type SqlDb } from "../../../shared/sqlDb.js";
 import {
   BULLET_TYPES,
   GDRIVE_FOLDER_URL_SETTING_KEY,
@@ -22,13 +22,19 @@ import type {
 } from "../../../shared/types.js";
 import {
   extractGdriveFolderId,
-  getEnvGdriveFolderUrl,
   HttpDomainError,
   makeBadRequestError,
   redactGdriveUrlHint,
   type PublicConfigStats,
-} from "../config.js";
-import { withTransaction } from "../db/connection.js";
+} from "../../../shared/errors.js";
+
+function readEnvGdriveFolderUrl(): string | null {
+  const proc = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process;
+  const raw = proc?.env?.DEUXCER_GDRIVE_FOLDER_URL;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+}
 
 function asMoodScore(score: number): MoodScore {
   if (score <= 1) return 1;
@@ -63,7 +69,7 @@ function roundTo(val: number, decimals = 3): number {
 // Moods
 // ---------------------------------------------------------------------------
 
-export function listMoods(db: DatabaseSync): MoodRecord[] {
+export function listMoods(db: SqlDb): MoodRecord[] {
   const rows = db
     .prepare(
       `SELECT
@@ -110,7 +116,7 @@ export function listMoods(db: DatabaseSync): MoodRecord[] {
 }
 
 export function upsertMoods(
-  db: DatabaseSync,
+  db: SqlDb,
   inputs: readonly MoodUpdateInput[],
   now: () => Date = () => new Date(),
 ): { moods: MoodRecord[]; reparsedRecommended: boolean } {
@@ -213,7 +219,7 @@ export function upsertMoods(
 // ---------------------------------------------------------------------------
 
 export function listActivitiesWithStats(
-  db: DatabaseSync,
+  db: SqlDb,
   search?: string,
 ): ActivityWithStatsRecord[] {
   const trimmedSearch = search?.trim() ?? "";
@@ -316,7 +322,7 @@ export function listActivitiesWithStats(
 }
 
 export function updateActivityOffsets(
-  db: DatabaseSync,
+  db: SqlDb,
   updates: readonly ActivityOffsetUpdate[],
   now: () => Date = () => new Date(),
 ): ActivityWithStatsRecord[] {
@@ -367,7 +373,7 @@ export function updateActivityOffsets(
 }
 
 export function resetAllActivityOffsets(
-  db: DatabaseSync,
+  db: SqlDb,
   now: () => Date = () => new Date(),
 ): ActivityWithStatsRecord[] {
   const ts = now().toISOString();
@@ -379,7 +385,7 @@ export function resetAllActivityOffsets(
 // Parsing Rules (Bullet Headers & Regex Metrics)
 // ---------------------------------------------------------------------------
 
-export function listHeaderRules(db: DatabaseSync): BulletHeaderRuleRecord[] {
+export function listHeaderRules(db: SqlDb): BulletHeaderRuleRecord[] {
   const rows = db
     .prepare(
       `SELECT id, header_text, bullet_type, is_builtin, sort_order, created_at, updated_at
@@ -407,7 +413,7 @@ export function listHeaderRules(db: DatabaseSync): BulletHeaderRuleRecord[] {
   }));
 }
 
-export function listMetricRules(db: DatabaseSync): RegexMetricRuleRecord[] {
+export function listMetricRules(db: SqlDb): RegexMetricRuleRecord[] {
   const rows = db
     .prepare(
       `SELECT id, slug, label, pattern, unit, min_value, max_value, is_builtin, enabled, created_at, updated_at
@@ -450,7 +456,7 @@ export function listMetricRules(db: DatabaseSync): RegexMetricRuleRecord[] {
 }
 
 export function saveParsingRules(
-  db: DatabaseSync,
+  db: SqlDb,
   input: ParsingRulesUpdateRequest,
   now: () => Date = () => new Date(),
 ): ParsingRulesResponse {
@@ -732,7 +738,7 @@ export function saveParsingRules(
 // Scales & Config Summary Stats
 // ---------------------------------------------------------------------------
 
-export function listScales(db: DatabaseSync): ScaleRecord[] {
+export function listScales(db: SqlDb): ScaleRecord[] {
   const rows = db
     .prepare(
       `SELECT
@@ -769,7 +775,7 @@ export function listScales(db: DatabaseSync): ScaleRecord[] {
   }));
 }
 
-export function countConfigStats(db: DatabaseSync): PublicConfigStats {
+export function countConfigStats(db: SqlDb): PublicConfigStats {
   const entryRow = db
     .prepare(
       "SELECT COUNT(*) AS entry_count, COUNT(DISTINCT entry_date) AS day_count FROM journal_entries",
@@ -821,7 +827,7 @@ export function countConfigStats(db: DatabaseSync): PublicConfigStats {
 // Per-User Google Drive Journal CSV Folder URL (stored in app_settings)
 // ---------------------------------------------------------------------------
 
-export function getStoredGdriveFolderUrl(db: DatabaseSync): string | null {
+export function getStoredGdriveFolderUrl(db: SqlDb): string | null {
   const row = db
     .prepare("SELECT value_json FROM app_settings WHERE key = ?")
     .get(GDRIVE_FOLDER_URL_SETTING_KEY) as { value_json: string } | undefined;
@@ -848,7 +854,7 @@ export function getStoredGdriveFolderUrl(db: DatabaseSync): string | null {
   return null;
 }
 
-export function getEffectiveGdriveFolderUrl(db: DatabaseSync): {
+export function getEffectiveGdriveFolderUrl(db: SqlDb): {
   url: string | null;
   source: "db" | "env" | "none";
 } {
@@ -856,7 +862,7 @@ export function getEffectiveGdriveFolderUrl(db: DatabaseSync): {
   if (stored) {
     return { url: stored, source: "db" };
   }
-  const envUrl = getEnvGdriveFolderUrl();
+  const envUrl = readEnvGdriveFolderUrl();
   if (envUrl) {
     return { url: envUrl, source: "env" };
   }
@@ -864,7 +870,7 @@ export function getEffectiveGdriveFolderUrl(db: DatabaseSync): {
 }
 
 export function setStoredGdriveFolderUrl(
-  db: DatabaseSync,
+  db: SqlDb,
   rawUrl: string | null,
   now: () => Date = () => new Date(),
 ): string | null {
@@ -911,7 +917,7 @@ export function setStoredGdriveFolderUrl(
 }
 
 export function buildConfigPublicState(
-  db: DatabaseSync,
+  db: SqlDb,
   options: { isDemo?: boolean } = {},
 ): ConfigPublicState {
   const stats = countConfigStats(db);

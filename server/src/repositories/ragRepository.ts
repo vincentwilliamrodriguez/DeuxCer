@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   DEFAULT_RAG_OLLAMA_CONFIG,
   RAG_OLLAMA_CONFIG_SETTING_KEY,
@@ -26,7 +26,7 @@ import {
   HttpDomainError,
   makeBadRequestError,
   makeNotFoundError,
-} from "../config.js";
+} from "../../../shared/errors.js";
 import {
   buildDeterministicRetrievalPlan,
   type PlannerCatalog,
@@ -37,7 +37,7 @@ import {
   resolveEmbeddingAdapter,
   searchStoredVectors,
   type RagEmbeddingAdapter,
-} from "../rag/ragEmbeddings.js";
+} from "../rag/ragVectorStore.js";
 import {
   buildRagPromptResponse,
   computeRagStatsSnapshot,
@@ -146,7 +146,7 @@ function sanitizePresetOptions(
 // Optional Local Ollama Config (`app_settings`)
 // ---------------------------------------------------------------------------
 
-export function getRagOllamaConfig(db: DatabaseSync): RagOllamaConfig {
+export function getRagOllamaConfig(db: SqlDb): RagOllamaConfig {
   const row = db
     .prepare("SELECT value_json FROM app_settings WHERE key = ?")
     .get(RAG_OLLAMA_CONFIG_SETTING_KEY) as { value_json: string } | undefined;
@@ -174,7 +174,7 @@ export function getRagOllamaConfig(db: DatabaseSync): RagOllamaConfig {
 }
 
 export function setRagOllamaConfig(
-  db: DatabaseSync,
+  db: SqlDb,
   patch: Partial<RagOllamaConfig>,
   now: () => Date = () => new Date(),
 ): RagOllamaConfig {
@@ -254,7 +254,7 @@ function rowToPreset(row: PresetRow): RagQueryPresetRecord {
   };
 }
 
-export function listRagPresets(db: DatabaseSync): RagQueryPresetRecord[] {
+export function listRagPresets(db: SqlDb): RagQueryPresetRecord[] {
   const rows = db
     .prepare(
       `SELECT id, name, question, plan_json, created_at, updated_at
@@ -266,7 +266,7 @@ export function listRagPresets(db: DatabaseSync): RagQueryPresetRecord[] {
 }
 
 export function createRagPreset(
-  db: DatabaseSync,
+  db: SqlDb,
   req: CreateRagPresetRequest,
   now: () => Date = () => new Date(),
 ): RagQueryPresetRecord {
@@ -311,7 +311,7 @@ export function createRagPreset(
 }
 
 export function updateRagPreset(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
   req: UpdateRagPresetRequest,
   now: () => Date = () => new Date(),
@@ -377,7 +377,7 @@ export function updateRagPreset(
 }
 
 export function deleteRagPreset(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
 ): { deletedId: number } {
   const existing = db
@@ -399,7 +399,7 @@ export function deleteRagPreset(
 // Catalog Loader, Planner & Prompt Generation Orchestration
 // ---------------------------------------------------------------------------
 
-export function loadPlannerCatalog(db: DatabaseSync): PlannerCatalog {
+export function loadPlannerCatalog(db: SqlDb): PlannerCatalog {
   const wikiRows = db
     .prepare(
       `SELECT wp.id, wp.target_type, wp.target_id,
@@ -512,7 +512,7 @@ export function loadPlannerCatalog(db: DatabaseSync): PlannerCatalog {
 }
 
 export async function planRagQuery(
-  db: DatabaseSync,
+  db: SqlDb,
   question: string,
   now: () => Date = () => new Date(),
   embeddingAdapter?: RagEmbeddingAdapter,
@@ -538,6 +538,7 @@ export async function planRagQuery(
         const { adapter } = await resolveEmbeddingAdapter({
           adapter: embeddingAdapter,
           preferredModelName: storedModel.modelName,
+          preferredDimensions: storedModel.dimensions,
         });
         if (adapter.modelName === storedModel.modelName) {
           const qVec = await adapter.embed(question.trim());
@@ -601,7 +602,7 @@ export async function planRagQuery(
 }
 
 export async function generateRagPrompt(
-  db: DatabaseSync,
+  db: SqlDb,
   req: RagGenerateRequest,
   embeddingAdapter?: RagEmbeddingAdapter,
 ): Promise<RagPromptGenerateResponse> {

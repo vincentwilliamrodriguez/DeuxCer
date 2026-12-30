@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { withTransaction, type SqlDb } from "../../../shared/sqlDb.js";
 import {
   BULLET_TYPES,
   ENTITY_TYPES,
@@ -37,8 +37,7 @@ import {
   HttpDomainError,
   makeBadRequestError,
   makeNotFoundError,
-} from "../config.js";
-import { withTransaction } from "../db/connection.js";
+} from "../../../shared/errors.js";
 import {
   cleanEntitySurface,
   normalizeEntityKey,
@@ -115,7 +114,7 @@ interface EntryMoodInfo {
  * Loads entry-level mood (raw + clamped adjusted) and meaningfulness for baseline
  * and entity mood/meaningfulness lift analytics.
  */
-function loadEntryMoodLookup(db: DatabaseSync): {
+function loadEntryMoodLookup(db: SqlDb): {
   byJournalId: Map<number, EntryMoodInfo>;
   baselineMoodRaw: number | null;
   baselineMoodAdjusted: number | null;
@@ -200,7 +199,7 @@ function loadEntryMoodLookup(db: DatabaseSync): {
   };
 }
 
-function loadAliasesByEntity(db: DatabaseSync): Map<number, EntityAliasRecord[]> {
+function loadAliasesByEntity(db: SqlDb): Map<number, EntityAliasRecord[]> {
   const rows = db
     .prepare(
       `SELECT id, entity_id, alias_text, normalized_alias, source, created_at
@@ -238,7 +237,7 @@ function loadAliasesByEntity(db: DatabaseSync): Map<number, EntityAliasRecord[]>
  * Batch lookup of entity tags attached to a set of bullet IDs.
  */
 export function getEntityTagsByBulletIds(
-  db: DatabaseSync,
+  db: SqlDb,
   bulletIds: readonly number[],
 ): Map<number, BulletEntityTag[]> {
   const out = new Map<number, BulletEntityTag[]>();
@@ -303,7 +302,7 @@ export function getEntityTagsByBulletIds(
  * first/last seen, avg mood, mood lift, meaningfulness delta).
  */
 export function listEntities(
-  db: DatabaseSync,
+  db: SqlDb,
   query: EntityDirectoryQuery = {},
 ): EntityDirectoryResponse {
   const moodMode: MoodMode = query.moodMode === "raw" ? "raw" : "adjusted";
@@ -524,7 +523,7 @@ export function listEntities(
  * linked life events, and chronological mentioning bullets drill-down.
  */
 export function getEntityDetail(
-  db: DatabaseSync,
+  db: SqlDb,
   entityId: number,
   moodMode: MoodMode = "adjusted",
 ): EntityDetailResponse {
@@ -928,7 +927,7 @@ export function getEntityDetail(
 // ---------------------------------------------------------------------------
 
 export function createEntity(
-  db: DatabaseSync,
+  db: SqlDb,
   req: CreateEntityRequest,
   now: () => Date = () => new Date(),
 ): EntityDetailResponse {
@@ -992,7 +991,7 @@ export function createEntity(
 }
 
 export function updateEntity(
-  db: DatabaseSync,
+  db: SqlDb,
   entityId: number,
   req: UpdateEntityRequest,
   now: () => Date = () => new Date(),
@@ -1061,7 +1060,7 @@ export function updateEntity(
   return getEntityDetail(db, entityId);
 }
 
-export function deleteEntity(db: DatabaseSync, entityId: number): { deletedId: number } {
+export function deleteEntity(db: SqlDb, entityId: number): { deletedId: number } {
   return withTransaction(db, () => {
     const res = db.prepare("DELETE FROM entities WHERE id = ?").run(entityId);
     if (Number(res.changes ?? 0) === 0) {
@@ -1075,7 +1074,7 @@ export function deleteEntity(db: DatabaseSync, entityId: number): { deletedId: n
 }
 
 export function addEntityAlias(
-  db: DatabaseSync,
+  db: SqlDb,
   entityId: number,
   aliasText: string,
   source: EntityAliasSource = "manual",
@@ -1134,7 +1133,7 @@ export function addEntityAlias(
 }
 
 export function removeEntityAlias(
-  db: DatabaseSync,
+  db: SqlDb,
   entityId: number,
   aliasId: number,
 ): { deletedAliasId: number } {
@@ -1154,7 +1153,7 @@ export function removeEntityAlias(
  * transferring all mentions, aliases, and life_event_entities and recording source names as aliases.
  */
 export function mergeEntities(
-  db: DatabaseSync,
+  db: SqlDb,
   sourceIds: readonly number[],
   targetId: number,
   now: () => Date = () => new Date(),
@@ -1256,7 +1255,7 @@ export function mergeEntities(
   return getEntityDetail(db, targetId);
 }
 
-export function listBlocklist(db: DatabaseSync): EntityBlocklistRecord[] {
+export function listBlocklist(db: SqlDb): EntityBlocklistRecord[] {
   const rows = db
     .prepare(
       `SELECT id, term, normalized_term, reason, batch_id, created_at
@@ -1283,7 +1282,7 @@ export function listBlocklist(db: DatabaseSync): EntityBlocklistRecord[] {
 }
 
 export function addBlocklistEntry(
-  db: DatabaseSync,
+  db: SqlDb,
   req: BlocklistAddRequest,
   now: () => Date = () => new Date(),
 ): { entry: EntityBlocklistRecord; deletedEntityId: number | null } {
@@ -1369,7 +1368,7 @@ export function addBlocklistEntry(
 }
 
 export function removeBlocklistEntry(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
 ): { deletedId: number } {
   const res = db.prepare("DELETE FROM entity_blocklist WHERE id = ?").run(id);
@@ -1389,7 +1388,7 @@ export function removeBlocklistEntry(
 // ---------------------------------------------------------------------------
 
 export function attachEntityToBullet(
-  db: DatabaseSync,
+  db: SqlDb,
   bulletId: number,
   req: BulletEntityAttachRequest,
   now: () => Date = () => new Date(),
@@ -1493,7 +1492,7 @@ export function attachEntityToBullet(
 }
 
 export function detachEntityFromBullet(
-  db: DatabaseSync,
+  db: SqlDb,
   bulletId: number,
   entityId: number,
 ): { bulletId: number; mentions: BulletEntityTag[] } {
@@ -1525,7 +1524,7 @@ export function detachEntityFromBullet(
  * `manual` and `ner` source tags.
  */
 export function scanEntityMentions(
-  db: DatabaseSync,
+  db: SqlDb,
   entityId: number,
   now: () => Date = () => new Date(),
 ): EntityScanResult {
@@ -1701,7 +1700,7 @@ export function scanEntityMentions(
  * Optionally adds deleted canonical names to `entity_blocklist` (default true).
  */
 export function bulkDeleteLowMentionEntities(
-  db: DatabaseSync,
+  db: SqlDb,
   input: BulkDeleteEntitiesRequest,
   now: () => Date = () => new Date(),
 ): BulkDeleteEntitiesResponse {

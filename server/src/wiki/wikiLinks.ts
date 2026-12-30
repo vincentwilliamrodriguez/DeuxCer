@@ -3,7 +3,7 @@ import type {
   WikiDiffLine,
   WikiInfoDiffItem,
 } from "../../../shared/types.js";
-import { HttpDomainError, makeBadRequestError } from "../config.js";
+import { HttpDomainError, makeBadRequestError } from "../../../shared/errors.js";
 
 /**
  * Defensively normalizes wiki Markdown outside fenced code blocks:

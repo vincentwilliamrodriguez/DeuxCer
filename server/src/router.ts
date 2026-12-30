@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import express, {
   type NextFunction,
@@ -5,6 +6,7 @@ import express, {
   type Response,
   type Router,
 } from "express";
+import { decideLwwSyncAction } from "../../shared/lwwSync.js";
 import {
   BULLET_TYPES,
   CLEANUP_PRIORITY_TIERS,
@@ -33,6 +35,8 @@ import type {
   CleanupPriorityTier,
   CleanupPrivacyMode,
   CleanupRelayApplyRequest,
+  CloudSyncHeadResponse,
+  CloudSyncSnapshotPushResponse,
   CloudSyncState,
   ConfigSourcesUpdateRequest,
   ConfigSourceTestRequest,
@@ -80,14 +84,19 @@ import {
   makeNotFoundError,
   toActionableError,
 } from "./config.js";
+import { initializeDatabase } from "./db/connection.js";
 import { createDemoDatabase } from "./db/sampleData.js";
 import type { UserDbManager } from "./db/userDbManager.js";
 import { fetchGdriveLatestCsv, testGdriveFolder } from "./ingestion/gdriveFetcher.js";
 import { ingestCsvText, reparseAllEntries } from "./ingestion/ingestService.js";
-import { createCompressedSnapshot } from "./sync/dbSnapshot.js";
+import {
+  createCompressedSnapshot,
+  validateAndExtractBackupBuffer,
+} from "./sync/dbSnapshot.js";
 import type { SyncManager } from "./sync/syncManager.js";
 import {
   getDayDetail,
+  getHealthEntryCount,
   queryExplorer,
 } from "./repositories/entriesRepository.js";
 import {
@@ -186,6 +195,8 @@ import {
 export interface DeuxCerRouterOptions {
   authMode?: "google" | "none";
   db?: DatabaseSync;
+  singleDbPath?: string;
+  onSingleDbReplaced?: (nextDb: DatabaseSync) => void;
   authDb?: AuthDb | null;
   userDbManager?: UserDbManager | null;
   syncManager?: SyncManager | null;
@@ -631,21 +642,144 @@ interface LiveTenantContext {
 export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   const router = express.Router();
   const authMode = options.authMode ?? (options.userDbManager ? "google" : "none");
-  const singleDb = options.db ?? null;
+  let singleDb: DatabaseSync | null = options.db ?? null;
+  const singleDbPath = options.singleDbPath ?? null;
   const authDb = options.authDb ?? null;
   const userDbManager = options.userDbManager ?? null;
   const syncManager = options.syncManager ?? null;
   const nowFn = options.now ?? (() => new Date());
   const demoFactory = options.demoDbFactory ?? (() => createDemoDatabase(nowFn()));
-  const singleJobRunner =
+
+  // Single-DB LWW revision & rolling prev snapshot tracking (used in authMode: "none")
+  let singleDbRevision = singleDb && getHealthEntryCount(singleDb) > 0 ? 1 : 0;
+  let singleDbUpdatedAt: string | null =
+    singleDbRevision > 0 ? nowFn().toISOString() : null;
+  let singleDbSha256: string | null = null;
+  let singlePrevSnapshotGz: Buffer | null = null;
+  let singlePrevSavedAt: string | null = null;
+  let singleDbLock: Promise<void> = Promise.resolve();
+
+  function withSingleDbLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = singleDbLock;
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    singleDbLock = prev.then(() => current);
+    return prev.then(async () => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
+
+  const bumpSingleDbRevision = () => {
+    singleDbRevision += 1;
+    singleDbUpdatedAt = nowFn().toISOString();
+    singleDbSha256 = null;
+  };
+
+  let singleJobRunner: AsyncJobRunner | null =
     options.jobRunner ??
     (singleDb
       ? createJobRunner(singleDb, {
           now: nowFn,
           nerAdapter: options.nerAdapter,
           embeddingAdapter: options.embeddingAdapter,
+          onJobCompleted: () => {
+            bumpSingleDbRevision();
+          },
         })
       : null);
+
+  async function replaceSingleDbFile(
+    validatedTempDbPath: string,
+    savePrevCopy: boolean,
+  ): Promise<DatabaseSync> {
+    if (!singleDb) {
+      throw new HttpDomainError(
+        makeBadRequestError("Database unavailable", "Live database is not initialized."),
+      );
+    }
+    if (singleJobRunner) {
+      for (const kind of ["ner_extract", "rag_embed"] as const) {
+        const active = singleJobRunner.getActiveJobByKind(kind);
+        if (active) {
+          try {
+            singleJobRunner.cancel(active.id);
+          } catch {
+            // Ignore cancellation race
+          }
+        }
+      }
+      await singleJobRunner.waitForIdle();
+    }
+
+    if (savePrevCopy) {
+      try {
+        const prevSnap = createCompressedSnapshot(singleDb, nowFn);
+        singlePrevSnapshotGz = prevSnap.gzBuffer;
+        singlePrevSavedAt = prevSnap.createdAt;
+      } catch {
+        // Best-effort rolling prev snapshot
+      }
+    }
+
+    const isFileDb =
+      Boolean(singleDbPath) &&
+      singleDbPath !== ":memory:" &&
+      !singleDbPath!.startsWith("file::memory:");
+
+    if (isFileDb && singleDbPath) {
+      try {
+        singleDb.close();
+      } catch {
+        // Ignore close errors
+      }
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const sidecar = `${singleDbPath}${suffix}`;
+        if (fs.existsSync(sidecar)) {
+          try {
+            fs.unlinkSync(sidecar);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      fs.copyFileSync(validatedTempDbPath, singleDbPath);
+      singleDb = initializeDatabase(singleDbPath);
+      singleJobRunner = createJobRunner(singleDb, {
+        now: nowFn,
+        nerAdapter: options.nerAdapter,
+        embeddingAdapter: options.embeddingAdapter,
+        onJobCompleted: () => {
+          bumpSingleDbRevision();
+        },
+      });
+      options.onSingleDbReplaced?.(singleDb);
+      return singleDb;
+    }
+
+    // In-memory DB fallback: reopen from temp copy
+    try {
+      singleDb.close();
+    } catch {
+      // Ignore close errors
+    }
+    singleDb = initializeDatabase(validatedTempDbPath);
+    singleJobRunner = createJobRunner(singleDb, {
+      now: nowFn,
+      nerAdapter: options.nerAdapter,
+      embeddingAdapter: options.embeddingAdapter,
+      onJobCompleted: () => {
+        bumpSingleDbRevision();
+      },
+    });
+    options.onSingleDbReplaced?.(singleDb);
+    return singleDb;
+  }
 
   let cachedDemoDb: DatabaseSync | null = null;
   function getDemoDb(): DatabaseSync {
@@ -700,6 +834,8 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   function markLiveDirty(ctx: LiveTenantContext): void {
     if (syncManager && ctx.user) {
       syncManager.markDirty(ctx.user.id, ctx.user.googleSub);
+    } else if (authMode === "none") {
+      bumpSingleDbRevision();
     }
   }
 
@@ -1021,6 +1157,325 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   // -------------------------------------------------------------------------
   // Phase 5 — Cloud Sync (Google Drive appDataFolder Backup & Restore)
   // -------------------------------------------------------------------------
+
+  router.get(
+    "/cloud-sync/head",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const checkRemote =
+            firstQueryString(req.query.checkRemote) !== "0";
+          const head = await syncManager.getHead(ctx.user.id, ctx.user.googleSub, {
+            checkRemote,
+          });
+          res.setHeader("Cache-Control", "no-store");
+          sendOk(res, head);
+          return;
+        }
+
+        const entryCount = getHealthEntryCount(ctx.db);
+        if (entryCount > 0 && singleDbRevision === 0) {
+          singleDbRevision = 1;
+          singleDbUpdatedAt = nowFn().toISOString();
+        }
+        const exists = entryCount > 0 || singleDbRevision > 0;
+        const payload: CloudSyncHeadResponse = {
+          exists,
+          revision: exists ? Math.max(1, singleDbRevision) : 0,
+          sha256: singleDbSha256,
+          entryCount,
+          updatedAt: singleDbUpdatedAt,
+          serverTime: nowFn().toISOString(),
+          hasRemotePrev: singlePrevSnapshotGz !== null,
+          remotePrevModifiedAt: singlePrevSavedAt,
+          driveEnabled: false,
+          syncState: null,
+        };
+        res.setHeader("Cache-Control", "no-store");
+        sendOk(res, payload);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/cloud-sync/snapshot",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const snap = await syncManager.exportSnapshotWithMeta(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          res.setHeader("Content-Type", "application/gzip");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("X-DeuxCer-Revision", String(snap.revision));
+          res.setHeader("X-DeuxCer-Updated-At", snap.updatedAt);
+          res.setHeader("X-DeuxCer-Sha256", snap.sha256);
+          res.setHeader("X-DeuxCer-Entry-Count", String(snap.entryCount));
+          res.setHeader("X-DeuxCer-Server-Time", snap.serverTime);
+          res.setHeader("X-DeuxCer-Has-Prev", snap.hasPrev ? "1" : "0");
+          res.status(200).send(snap.gzBuffer);
+          return;
+        }
+
+        const snap = await withSingleDbLock(async () => {
+          const freshCtx = resolveLiveContext(req);
+          const created = createCompressedSnapshot(freshCtx.db, nowFn);
+          if (singleDbRevision === 0 && created.entryCount > 0) {
+            singleDbRevision = 1;
+            singleDbUpdatedAt = created.createdAt;
+          }
+          singleDbSha256 = created.sha256;
+          return created;
+        });
+
+        res.setHeader("Content-Type", "application/gzip");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-DeuxCer-Revision", String(Math.max(1, singleDbRevision)));
+        res.setHeader("X-DeuxCer-Updated-At", singleDbUpdatedAt ?? snap.createdAt);
+        res.setHeader("X-DeuxCer-Sha256", snap.sha256);
+        res.setHeader("X-DeuxCer-Entry-Count", String(snap.entryCount));
+        res.setHeader("X-DeuxCer-Server-Time", nowFn().toISOString());
+        res.setHeader("X-DeuxCer-Has-Prev", singlePrevSnapshotGz ? "1" : "0");
+        res.status(200).send(snap.gzBuffer);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/snapshot",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        let fileBuffer: Buffer;
+
+        if (contentType.startsWith("multipart/form-data")) {
+          const rawBuf = await readRawRequestBody(req, MAX_BACKUP_UPLOAD_BYTES);
+          const extracted = extractMultipartFileBuffer(
+            rawBuf,
+            String(req.headers["content-type"] ?? ""),
+            "snapshot.db.gz",
+          );
+          fileBuffer = extracted.buffer;
+        } else if (Buffer.isBuffer(req.body)) {
+          fileBuffer = req.body;
+        } else {
+          fileBuffer = await readRawRequestBody(req, MAX_BACKUP_UPLOAD_BYTES);
+        }
+
+        const clientUpdatedAt =
+          typeof req.headers["x-deuxcer-client-updated-at"] === "string"
+            ? req.headers["x-deuxcer-client-updated-at"].trim() || null
+            : null;
+        const baseRevRaw = Number.parseInt(
+          String(req.headers["x-deuxcer-base-revision"] ?? "0"),
+          10,
+        );
+        const baseRemoteRevision = Number.isFinite(baseRevRaw)
+          ? Math.max(0, baseRevRaw)
+          : 0;
+        const force =
+          String(req.headers["x-deuxcer-sync-mode"] ?? "").toLowerCase() ===
+          "force";
+
+        if (syncManager && ctx.user) {
+          const result = await syncManager.pushLwwSnapshot(
+            ctx.user.id,
+            ctx.user.googleSub,
+            fileBuffer,
+            {
+              clientUpdatedAt,
+              baseRemoteRevision,
+              force,
+            },
+          );
+          sendOk(res, result);
+          return;
+        }
+
+        const result = await withSingleDbLock(async () => {
+          const serverTime = nowFn().toISOString();
+          const extracted = validateAndExtractBackupBuffer(fileBuffer);
+          try {
+            if (!force && singleDbRevision > baseRemoteRevision) {
+              const decision = decideLwwSyncAction({
+                hasLocalDb: true,
+                localDirty: true,
+                localEntryCount: extracted.entryCount,
+                localUpdatedAt: clientUpdatedAt ?? serverTime,
+                baseRemoteRevision,
+                localSyncedSha256: null,
+                remoteExists: true,
+                remoteRevision: singleDbRevision,
+                remoteUpdatedAt: singleDbUpdatedAt,
+                remoteSha256: singleDbSha256,
+              });
+              if (decision.winner === "remote") {
+                const payload: CloudSyncSnapshotPushResponse = {
+                  winner: "remote",
+                  isLwwOverride: true,
+                  prevSnapshotSaved: false,
+                  revision: singleDbRevision,
+                  sha256: singleDbSha256,
+                  entryCount: singleDb ? getHealthEntryCount(singleDb) : 0,
+                  updatedAt: singleDbUpdatedAt ?? serverTime,
+                  serverTime,
+                  syncState: null,
+                  message: "Newer server snapshot available.",
+                };
+                return payload;
+              }
+            }
+
+            const isLwwOverride = !force && singleDbRevision > baseRemoteRevision;
+            const hadPrevData = singleDbRevision > 0;
+            const nextDb = await replaceSingleDbFile(
+              extracted.dbPath,
+              hadPrevData,
+            );
+            const snap = createCompressedSnapshot(nextDb, nowFn);
+            singleDbRevision = Math.max(singleDbRevision, baseRemoteRevision) + 1;
+            singleDbUpdatedAt = snap.createdAt;
+            singleDbSha256 = snap.sha256;
+
+            const payload: CloudSyncSnapshotPushResponse = {
+              winner: "local",
+              isLwwOverride,
+              prevSnapshotSaved: hadPrevData,
+              revision: singleDbRevision,
+              sha256: snap.sha256,
+              entryCount: snap.entryCount,
+              updatedAt: snap.createdAt,
+              serverTime,
+              syncState: null,
+              message: isLwwOverride
+                ? "Synced — newer copy applied"
+                : `Synced ${snap.entryCount} entries (rev ${singleDbRevision}).`,
+            };
+            return payload;
+          } finally {
+            extracted.cleanup();
+          }
+        });
+
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/cloud-sync/prev-snapshot",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const prev = await syncManager.downloadPrevSnapshotGz(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          if (!prev) {
+            throw new HttpDomainError(
+              makeNotFoundError(
+                "No previous snapshot available",
+                "There is no rolling previous snapshot stored in Google Drive or on the server yet.",
+              ),
+            );
+          }
+          res.setHeader("Content-Type", "application/gzip");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("X-DeuxCer-Prev-Source", prev.source);
+          res.status(200).send(prev.gzBuffer);
+          return;
+        }
+
+        if (!singlePrevSnapshotGz) {
+          throw new HttpDomainError(
+            makeNotFoundError(
+              "No previous snapshot available",
+              "There is no rolling previous snapshot available yet.",
+            ),
+          );
+        }
+        res.setHeader("Content-Type", "application/gzip");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-DeuxCer-Prev-Source", "server");
+        res.status(200).send(singlePrevSnapshotGz);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/recover-prev",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const result = await syncManager.recoverPrevSnapshot(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          sendOk(res, result);
+          return;
+        }
+
+        if (!singlePrevSnapshotGz) {
+          throw new HttpDomainError(
+            makeNotFoundError(
+              "No previous snapshot available",
+              "There is no rolling previous snapshot available to recover.",
+            ),
+          );
+        }
+        const buf = Buffer.from(singlePrevSnapshotGz);
+        const result = await withSingleDbLock(async () => {
+          const extracted = validateAndExtractBackupBuffer(buf);
+          try {
+            const nextDb = await replaceSingleDbFile(extracted.dbPath, true);
+            const snap = createCompressedSnapshot(nextDb, nowFn);
+            singleDbRevision += 1;
+            singleDbUpdatedAt = snap.createdAt;
+            singleDbSha256 = snap.sha256;
+            return {
+              action: "recover_prev" as const,
+              syncState: {
+                status: "disabled" as const,
+                enabled: false,
+                dirty: false,
+                pendingChanges: false,
+                lastSyncedAt: snap.createdAt,
+                lastPulledAt: snap.createdAt,
+                lastPushedAt: null,
+                localRevision: singleDbRevision,
+                remoteRevision: singleDbRevision,
+                remoteModifiedAt: snap.createdAt,
+                remoteSizeBytes: snap.sizeBytes,
+                conflict: null,
+                lastError: null,
+              },
+              importedEntries: snap.entryCount,
+              message: `Recovered previous snapshot (${snap.entryCount} entries).`,
+            };
+          } finally {
+            extracted.cleanup();
+          }
+        });
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.get(
     "/cloud-sync/status",

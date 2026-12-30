@@ -10,6 +10,7 @@ import type {
   ConfigSourceTestResponse,
   DataMode,
   ImportRunRecord,
+  LocalEngineSyncStatus,
   MoodScore,
   MoodUpdateInput,
   RagEmbeddingsStatusResponse,
@@ -30,13 +31,13 @@ import {
 } from "../../shared/constants.js";
 import {
   ApiClientError,
+  downloadLocalOrServerBackupGz,
   fetchActivities,
   fetchMoods,
   fetchParsingSettings,
   fetchRagEmbeddingsStatus,
   fetchRagOllamaConfig,
   fetchWikiSettings,
-  getCloudBackupDownloadUrl,
   getGoogleSignInUrl,
   resetAllActivityOffsets,
   startRagEmbeddingsIndexApi,
@@ -60,6 +61,8 @@ export interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
   mode: DataMode;
+  isOnline?: boolean;
+  localStatus?: LocalEngineSyncStatus | null;
   refreshTick?: number;
   config: ConfigPublicState | null;
   auth: AuthMeResponse | null;
@@ -72,6 +75,7 @@ export interface SettingsModalProps {
   onCloudPush: () => Promise<void>;
   onCloudPull: () => Promise<void>;
   onRestoreBackupFile: (file: File) => Promise<void>;
+  onRecoverPrevSnapshot?: () => Promise<void>;
   onClaimLegacyDb: () => Promise<void>;
   onOpenSignIn: () => void;
   onSignOut: () => Promise<void>;
@@ -149,6 +153,8 @@ export function SettingsModal({
   open,
   initialTab = "sync",
   mode,
+  isOnline = true,
+  localStatus = null,
   refreshTick = 0,
   config,
   auth,
@@ -161,6 +167,7 @@ export function SettingsModal({
   onCloudPush,
   onCloudPull,
   onRestoreBackupFile,
+  onRecoverPrevSnapshot,
   onClaimLegacyDb,
   onOpenSignIn,
   onSignOut,
@@ -181,6 +188,7 @@ export function SettingsModal({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const [confirmClaimLegacy, setConfirmClaimLegacy] = useState(false);
+  const [confirmRecoverPrev, setConfirmRecoverPrev] = useState(false);
 
   // Tab 1: Sync & Account
   const [gdriveFolderUrl, setGdriveFolderUrl] = useState("");
@@ -239,6 +247,7 @@ export function SettingsModal({
     setConfirmDiscard(false);
     setPendingRestoreFile(null);
     setConfirmClaimLegacy(false);
+    setConfirmRecoverPrev(false);
     setStatusMessage(null);
     setError(null);
   }, [open, mode]);
@@ -841,6 +850,7 @@ export function SettingsModal({
             type="button"
             className="dc-icon-btn"
             aria-label="Close settings modal"
+            disabled={saving}
             onClick={requestClose}
           >
             <Icon name="x" size={16} />
@@ -1035,10 +1045,12 @@ export function SettingsModal({
                     <button
                       type="button"
                       className="dc-btn dc-btn-primary dc-btn-sm"
+                      disabled={!isOnline}
+                      title={!isOnline ? "Offline — Google Sign-In requires internet" : undefined}
                       onClick={onOpenSignIn}
                     >
                       <Icon name="logIn" size={13} />
-                      Sign in with Google
+                      {!isOnline ? "Sign in (Offline)" : "Sign in with Google"}
                     </button>
                   </div>
                 )}
@@ -1106,18 +1118,30 @@ export function SettingsModal({
 
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                       {cloudSync?.status === "reauth_required" && (
-                        <a
-                          href={getGoogleSignInUrl("/?mode=live", true)}
-                          className="dc-btn dc-btn-primary dc-btn-sm"
-                          style={{ textDecoration: "none" }}
-                        >
-                          Reconnect Google
-                        </a>
+                        isOnline ? (
+                          <a
+                            href={getGoogleSignInUrl("/?mode=live", true)}
+                            className="dc-btn dc-btn-primary dc-btn-sm"
+                            style={{ textDecoration: "none" }}
+                          >
+                            Reconnect Google
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            className="dc-btn dc-btn-primary dc-btn-sm"
+                            disabled
+                            title="Offline — Reconnect Google requires internet"
+                          >
+                            Reconnect Google (Offline)
+                          </button>
+                        )
                       )}
                       <button
                         type="button"
                         className="dc-btn dc-btn-quiet dc-btn-sm"
-                        disabled={saving || cloudSyncBusy}
+                        disabled={saving || cloudSyncBusy || !isOnline}
+                        title={!isOnline ? "Sign out when back online to avoid losing unsynced offline edits" : undefined}
                         onClick={() => void onSignOut()}
                       >
                         <Icon name="logOut" size={13} />
@@ -1178,41 +1202,55 @@ export function SettingsModal({
                           type="button"
                           className="dc-btn dc-btn-secondary dc-btn-sm"
                           disabled={
-                            saving || cloudSyncBusy || !cloudSync?.enabled
+                            saving || cloudSyncBusy || !cloudSync?.enabled || !isOnline
                           }
+                          title={!isOnline ? "Offline — Cloud backup resumes automatically on reconnect" : undefined}
                           onClick={() => void onCloudPush()}
                           data-testid="settings-cloud-push-btn"
                         >
                           <Icon name="upload" size={13} />
-                          {cloudSyncBusy ? "Syncing…" : "Backup Now"}
+                          {!isOnline
+                            ? "Backup Now (Offline)"
+                            : cloudSyncBusy
+                              ? "Syncing…"
+                              : "Backup Now"}
                         </button>
                         <button
                           type="button"
                           className="dc-btn dc-btn-secondary dc-btn-sm"
                           disabled={
-                            saving || cloudSyncBusy || !cloudSync?.enabled
+                            saving || cloudSyncBusy || !cloudSync?.enabled || !isOnline
                           }
+                          title={!isOnline ? "Offline — Cloud restore requires internet" : undefined}
                           onClick={() => void onCloudPull()}
                           data-testid="settings-cloud-pull-btn"
                         >
                           <Icon name="cloud" size={13} />
-                          Restore from Cloud
+                          {!isOnline ? "Restore from Cloud (Offline)" : "Restore from Cloud"}
                         </button>
                       </>
                     )}
 
-                    <a
-                      href={getCloudBackupDownloadUrl()}
-                      download
+                    <button
+                      type="button"
                       className="dc-btn dc-btn-secondary dc-btn-sm"
-                      style={{ textDecoration: "none" }}
+                      disabled={saving || cloudSyncBusy}
+                      onClick={async () => {
+                        clearFeedback();
+                        try {
+                          await downloadLocalOrServerBackupGz();
+                          setStatusMessage("Backup (.db.gz) download started.");
+                        } catch (err) {
+                          setError(toActionable(err, "Failed to export backup."));
+                        }
+                      }}
                       data-testid="settings-download-backup-btn"
                     >
                       <Icon name="download" size={13} />
                       Download Backup (.db.gz)
-                    </a>
+                    </button>
 
-                    {auth?.authenticated && (
+                    {(auth?.authenticated || localStatus?.engineType === "opfs-sahpool") && (
                       <>
                         <input
                           ref={backupFileInputRef}
@@ -1237,6 +1275,79 @@ export function SettingsModal({
                         </button>
                       </>
                     )}
+
+                    {onRecoverPrevSnapshot &&
+                      (localStatus?.hasLocalPrevSnapshot ||
+                        (isOnline && localStatus?.hasRemotePrevSnapshot)) && (
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-quiet dc-btn-sm"
+                          disabled={saving || cloudSyncBusy}
+                          onClick={() => setConfirmRecoverPrev(true)}
+                          data-testid="settings-recover-prev-btn"
+                          title="Restore the 1-copy rolling previous snapshot saved before your last sync or restore overwrite"
+                        >
+                          <Icon name="history" size={13} />
+                          Recover Previous Snapshot
+                        </button>
+                      )}
+                  </div>
+                )}
+
+                {confirmRecoverPrev && onRecoverPrevSnapshot && (
+                  <div
+                    className="dc-alert is-warning"
+                    role="alert"
+                    data-testid="settings-recover-prev-confirm"
+                  >
+                    <div className="dc-alert-content">
+                      <div className="dc-alert-title">
+                        Recover rolling previous snapshot?
+                      </div>
+                      <div className="dc-alert-body">
+                        Restores the safety snapshot (
+                        {localStatus?.hasLocalPrevSnapshot
+                          ? "local OPFS prev.db"
+                          : "Google Drive deuxcer-backup-prev.db.gz"}
+                        ). Your current database will be swapped into the
+                        previous slot so you can switch back if needed.
+                      </div>
+                    </div>
+                    <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-secondary dc-btn-sm"
+                        onClick={() => setConfirmRecoverPrev(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-primary dc-btn-sm"
+                        disabled={saving || cloudSyncBusy}
+                        onClick={async () => {
+                          setConfirmRecoverPrev(false);
+                          clearFeedback();
+                          setSaving(true);
+                          try {
+                            await onRecoverPrevSnapshot();
+                            setStatusMessage("Previous snapshot recovered.");
+                          } catch (err) {
+                            setError(
+                              toActionable(
+                                err,
+                                "Failed to recover previous snapshot.",
+                              ),
+                            );
+                          } finally {
+                            setSaving(false);
+                          }
+                        }}
+                        data-testid="settings-confirm-recover-prev-btn"
+                      >
+                        Confirm Recover
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1305,7 +1416,12 @@ export function SettingsModal({
                         <button
                           type="button"
                           className="dc-btn dc-btn-primary dc-btn-sm"
-                          disabled={saving || cloudSyncBusy}
+                          disabled={saving || cloudSyncBusy || !isOnline}
+                          title={
+                            !isOnline
+                              ? "Offline — Importing the server's local database requires internet"
+                              : undefined
+                          }
                           onClick={() => void handleClaimLegacy()}
                           data-testid="settings-confirm-claim-legacy-btn"
                         >
@@ -1316,7 +1432,12 @@ export function SettingsModal({
                       <button
                         type="button"
                         className="dc-btn dc-btn-primary dc-btn-sm"
-                        disabled={saving || cloudSyncBusy}
+                        disabled={saving || cloudSyncBusy || !isOnline}
+                        title={
+                          !isOnline
+                            ? "Offline — Importing the server's local database requires internet"
+                            : undefined
+                        }
                         onClick={() => {
                           if ((config?.entryCount ?? 0) > 0) {
                             setConfirmClaimLegacy(true);
@@ -1326,7 +1447,9 @@ export function SettingsModal({
                         }}
                         data-testid="settings-claim-legacy-btn"
                       >
-                        Import existing local DB
+                        {!isOnline
+                          ? "Import local DB (Offline)"
+                          : "Import existing local DB"}
                       </button>
                     )}
                   </div>
@@ -1381,13 +1504,15 @@ export function SettingsModal({
                     className="dc-btn dc-btn-secondary"
                     disabled={
                       isDemo ||
+                      !isOnline ||
                       testingGdrive ||
                       (!gdriveFolderUrl.trim() &&
                         !config?.gdriveFolderConfigured)
                     }
+                    title={!isOnline ? "Offline — Testing Google Drive folder requires internet" : undefined}
                     onClick={() => void handleTestGdrive()}
                   >
-                    {testingGdrive ? "Testing…" : "Test"}
+                    {!isOnline ? "Offline" : testingGdrive ? "Testing…" : "Test"}
                   </button>
                   {config?.gdriveFolderConfigured && (
                     <button
@@ -2487,11 +2612,14 @@ export function SettingsModal({
                   <button
                     type="button"
                     className="dc-btn dc-btn-secondary"
-                    disabled={isDemo || testingOllama || !ollamaConfig.baseUrl.trim()}
+                    disabled={
+                      isDemo || !isOnline || testingOllama || !ollamaConfig.baseUrl.trim()
+                    }
+                    title={!isOnline ? "Offline — Ollama test requires network" : undefined}
                     onClick={() => void handleTestOllama()}
                     data-testid="settings-ollama-test-btn"
                   >
-                    {testingOllama ? "Testing…" : "Test Connection"}
+                    {!isOnline ? "Offline" : testingOllama ? "Testing…" : "Test Connection"}
                   </button>
                 </div>
 
@@ -2528,20 +2656,22 @@ export function SettingsModal({
                   <button
                     type="button"
                     className="dc-btn dc-btn-secondary"
-                    disabled={isDemo || saving}
+                    disabled={isDemo || saving || !isOnline}
+                    title={!isOnline ? "Offline — Embedding re-indexing runs online on the server" : undefined}
                     onClick={() => void handleTriggerRagIndex("new_only")}
                     data-testid="settings-rag-index-incremental"
                   >
-                    Update Index (Incremental)
+                    {!isOnline ? "Update Index (Offline)" : "Update Index (Incremental)"}
                   </button>
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet"
-                    disabled={isDemo || saving}
+                    disabled={isDemo || saving || !isOnline}
+                    title={!isOnline ? "Offline — Embedding re-indexing runs online on the server" : undefined}
                     onClick={() => void handleTriggerRagIndex("all")}
                     data-testid="settings-rag-index-rebuild"
                   >
-                    Rebuild All Vectors
+                    {!isOnline ? "Rebuild Vectors (Offline)" : "Rebuild All Vectors"}
                   </button>
                 </div>
               </div>
