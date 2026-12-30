@@ -70,7 +70,7 @@ Phase 2 adds **local Named Entity Recognition (NER)** with alias resolution, a *
 - [x] Entities directory is paginated for smooth performance on thousands of entities, with search aligned cleanly (right-aligned clear `×` button) and type/review-status filters.
 - [x] Detail view displays occurrence-aware mentions & active days, first/last seen dates, adjusted avg mood & lift vs. baseline, meaningfulness % & delta, top co-occurring entities & activities, and linked Life Events.
 - [x] Includes a **Daily Mention Timeline** calendar heatmap where clicking any active day opens the Day Reader Drawer.
-- [x] Paginated **Mentioning Journal Bullets** list highlights matched canonical names and aliases inline and displays per-bullet `N×` occurrence badges.
+- [x] Paginated **Mentioning Journal Bullets** list highlights matched canonical names and aliases inline and displays per-bullet `N×` occurrence badges; clicking a mentioning entry or daily heatmap cell opens the Day Reader Drawer with canonical name and alias mentions highlighted (and a dismissible highlight badge).
 - [x] Typecheck and tests pass.
 - [x] Verify in browser: Detail analytics, daily heatmap click-through, highlighting, and pagination render smoothly.
 
@@ -107,7 +107,7 @@ Phase 2 adds **local Named Entity Recognition (NER)** with alias resolution, a *
 - **FR-ENT-02:** Entity CRUD, aliases, similarity-first merge, concise single-word labels for all 9 NER types, low-mention mass delete modal, and blocklist.
 - **FR-ENT-03:** Manual bullet entity attach/detach (with Undo) and per-entity non-NER **Scan Journals** storing smart-case whole-word `occurrence_count`.
 - **FR-ENT-04:** Paginated Entity directory and analytics (occurrence counts, first/last seen, daily mention calendar heatmap, mood/meaningfulness lift, co-occurrences).
-- **FR-ENT-05:** Paginated mentioning journal bullets drill-down with inline canonical/alias highlighting and `N×` count badges.
+- **FR-ENT-05:** Paginated mentioning journal bullets drill-down with inline canonical/alias highlighting, `N×` count badges, and Day Reader highlight carry-over (including aliases) with a dismissible badge.
 - **FR-ENT-06:** Zero-key Entity Cleanup Prompt Relay (local pre-filter, clustering, priority tiers, batch sizes `40 / 150 / 250 / 1000 / All`, privacy slider, confidence-tiered diff preview, transactional apply, and full batch undo).
 - **FR-EVT-01:** Dual event model (daily `event` bullets + curated multi-day Life Events with user-managed aliases).
 - **FR-EVT-02:** One-click promotion from daily bullets or `EVENT` entities into Life Events, with bullet/entity linking and alias CRUD.

@@ -71,7 +71,10 @@ import { EntitiesView } from "./components/EntitiesView.js";
 import { EventsView, type PromoteEventDraft } from "./components/EventsView.js";
 import { WikiView } from "./components/WikiView.js";
 import { AskRagModal } from "./components/AskRagModal.js";
-import { DayReaderDrawer } from "./components/DayReaderDrawer.js";
+import {
+  DayReaderDrawer,
+  type DayReaderHighlightContext,
+} from "./components/DayReaderDrawer.js";
 import { JournalReferenceArcChart } from "./components/JournalReferenceArcChart.js";
 import { ImportModal } from "./components/ImportModal.js";
 import {
@@ -179,9 +182,19 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
   // Day Reader Drawer state
   const [selectedDayDate, setSelectedDayDate] = useState<string | null>(null);
+  const [dayHighlight, setDayHighlight] =
+    useState<DayReaderHighlightContext | null>(null);
   const [dayDetail, setDayDetail] = useState<DayDetailResponse | null>(null);
   const [dayLoading, setDayLoading] = useState<boolean>(false);
   const [dayError, setDayError] = useState<ActionableError | null>(null);
+
+  const openDayReader = useCallback(
+    (date: string, highlight: DayReaderHighlightContext | null = null) => {
+      setSelectedDayDate(date);
+      setDayHighlight(highlight);
+    },
+    [],
+  );
 
   // Import, Settings & Ask RAG modal state
   const [importOpen, setImportOpen] = useState<boolean>(false);
@@ -1553,7 +1566,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 granularity={granularity}
                 moodMode={moodMode}
                 lifeEventMarkers={dashboard?.lifeEventMarkers ?? []}
-                onSelectDate={(d) => setSelectedDayDate(d)}
+                onSelectDate={(d) => openDayReader(d)}
                 onSelectLifeEvent={handleOpenLifeEvent}
               />
               <MoodDistribution
@@ -1569,7 +1582,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 calendar={dashboard?.calendar ?? []}
                 moodMode={moodMode}
                 selectedDate={selectedDayDate}
-                onSelectDate={(d) => setSelectedDayDate(d)}
+                onSelectDate={(d) => openDayReader(d)}
               />
               <WeekdayProfile
                 weekdayProfile={dashboard?.weekdayProfile ?? []}
@@ -1586,7 +1599,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                   activityIds.length > 0 ||
                   dashboard?.meta.carriedFilters,
               )}
-              onSelectDate={(d) => setSelectedDayDate(d)}
+              onSelectDate={(d) => openDayReader(d)}
             />
 
             <div className="dc-row-analytics">
@@ -1652,7 +1665,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             page={explorerPage}
             onPageChange={setExplorerPage}
             filterOptions={dashboard?.filterOptions ?? null}
-            onSelectDate={(d) => setSelectedDayDate(d)}
+            onSelectDate={(d) => openDayReader(d)}
             onClearFilters={() => {
               setExplorerQueryRaw("");
               setExplorerQueryDebounced("");
@@ -1673,7 +1686,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             isOnline={isOnline}
             initialSelectedEntityId={selectedEntityId}
             refreshTick={refreshTick}
-            onSelectDate={(d) => setSelectedDayDate(d)}
+            onSelectDate={(d, hl) => openDayReader(d, hl ?? null)}
             onSelectLifeEvent={handleOpenLifeEvent}
             onOpenOrCreateWikiPage={(t, id, wpId) =>
               void handleOpenOrCreateWikiPage(t, id, wpId)
@@ -1704,7 +1717,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             promoteDraft={promoteEventDraft}
             refreshTick={refreshTick}
             onClearPromoteDraft={() => setPromoteEventDraft(null)}
-            onSelectDate={(d) => setSelectedDayDate(d)}
+            onSelectDate={(d) => openDayReader(d)}
             onSelectEntity={handleOpenEntity}
             onOpenOrCreateWikiPage={(t, id, wpId) =>
               void handleOpenOrCreateWikiPage(t, id, wpId)
@@ -1720,7 +1733,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             onSelectPageId={setSelectedWikiPageId}
             onOpenEntity={handleOpenEntity}
             onOpenLifeEvent={handleOpenLifeEvent}
-            onOpenDate={(d) => setSelectedDayDate(d)}
+            onOpenDate={(d) => openDayReader(d)}
             onNavigateTab={(t) => setActiveTab(t)}
             onMutated={triggerFullRefresh}
           />
@@ -1745,7 +1758,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         isOnline={isOnline}
         isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
         onClose={() => setAskRagOpen(false)}
-        onOpenDate={(d) => setSelectedDayDate(d)}
+        onOpenDate={(d) => openDayReader(d)}
         onOpenRagSettings={() => handleOpenSettings("rag")}
       />
 
@@ -1759,7 +1772,12 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         mode={mode}
         availableDates={availableDates}
         entitySuggestions={entitySuggestions}
-        onClose={() => setSelectedDayDate(null)}
+        highlight={dayHighlight}
+        onClearHighlight={() => setDayHighlight(null)}
+        onClose={() => {
+          setSelectedDayDate(null);
+          setDayHighlight(null);
+        }}
         onNavigateDate={(d) => setSelectedDayDate(d)}
         onSelectEntity={handleOpenEntity}
         onSelectLifeEvent={handleOpenLifeEvent}

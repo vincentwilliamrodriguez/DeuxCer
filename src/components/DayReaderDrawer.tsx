@@ -14,10 +14,16 @@ import {
   ENTITY_TYPES,
   MOOD_TIER_COLORS,
 } from "../../shared/constants.js";
+import { buildEntityHighlightSegments } from "../../shared/smartMatch.js";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap.js";
 import { DropdownSelect } from "./DropdownSelect.js";
 import { Icon } from "./Icon.js";
 import { JournalRefText } from "./JournalRefText.js";
+
+export interface DayReaderHighlightContext {
+  entityName: string;
+  terms: string[];
+}
 
 function formatReadableDate(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -40,6 +46,8 @@ export interface DayReaderDrawerProps {
   mode?: DataMode;
   availableDates?: string[];
   entitySuggestions?: string[];
+  highlight?: DayReaderHighlightContext | null;
+  onClearHighlight?: () => void;
   onClose: () => void;
   onRetry?: () => void;
   onNavigateDate: (date: string) => void;
@@ -91,6 +99,8 @@ export function DayReaderDrawer({
   mode = "live",
   availableDates,
   entitySuggestions = [],
+  highlight = null,
+  onClearHighlight,
   onClose,
   onRetry,
   onNavigateDate,
@@ -298,6 +308,25 @@ export function DayReaderDrawer({
               {data.mainWordCount !== null && (
                 <span className="dc-badge dc-mono" data-testid="drawer-word-count">
                   {data.mainWordCount.toLocaleString()} words
+                </span>
+              )}
+              {highlight && highlight.terms.length > 0 && (
+                <span
+                  className="dc-badge dc-badge-accent"
+                  data-testid="drawer-highlight-badge"
+                >
+                  <span>Highlighting: {highlight.entityName}</span>
+                  {onClearHighlight && (
+                    <button
+                      type="button"
+                      className="dc-icon-btn"
+                      style={{ width: 16, height: 16, padding: 0, marginLeft: 4 }}
+                      aria-label={`Clear ${highlight.entityName} highlight`}
+                      onClick={onClearHighlight}
+                    >
+                      <Icon name="x" size={11} />
+                    </button>
+                  )}
                 </span>
               )}
             </div>
@@ -553,12 +582,20 @@ export function DayReaderDrawer({
                             const tags = bullet.entities ?? [];
                             const linkedEvents = bullet.linkedLifeEvents ?? [];
                             const isTagging = taggingBulletId === bullet.id;
+                            const highlightSegments =
+                              highlight && highlight.terms.length > 0
+                                ? buildEntityHighlightSegments(
+                                    bullet.text,
+                                    highlight.terms,
+                                  )
+                                : undefined;
                             return (
                               <li key={bullet.id} className="dc-bullet-item-rich">
                                 <div className="dc-bullet-text-row">
                                   <span>
                                     <JournalRefText
                                       text={bullet.text}
+                                      segments={highlightSegments}
                                       entryDate={entry.entryDate}
                                       onOpenDate={onNavigateDate}
                                     />
@@ -735,6 +772,14 @@ export function DayReaderDrawer({
                     >
                       <JournalRefText
                         text={entry.plainNoteText}
+                        segments={
+                          highlight && highlight.terms.length > 0
+                            ? buildEntityHighlightSegments(
+                                entry.plainNoteText,
+                                highlight.terms,
+                              )
+                            : undefined
+                        }
                         entryDate={entry.entryDate}
                         onOpenDate={onNavigateDate}
                       />

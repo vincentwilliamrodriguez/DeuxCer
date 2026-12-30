@@ -166,7 +166,7 @@ DeuxCer began as a single-tenant local desktop app. Deploying it publicly on **R
 - **FR-PWA-04 (Offline Cold Launch Auth Cache):** Persist lightweight auth profile + sync revision metadata locally alongside OPFS DB so Airplane Mode launches boot directly into Live Mode, re-validating `/api/auth/me` on reconnect without losing offline edits.
 - **FR-PWA-05 (Last-Write-Wins Sync & 1-Copy Safety Net):** Auto-sync on `online`, `visibilitychange`, and ~15s idle; resolve diverged edits automatically via `localUpdatedAt` vs. `remoteUpdatedAt` (LWW), saving a quiet rolling previous snapshot (`prev.db` locally / `deuxcer-backup-prev.db.gz` in Drive) with a non-blocking toast and **Recover Previous Snapshot** action in Settings → **Sync & Account**.
 - **FR-PWA-06 (Online Heavy-Action Bridge):** Clicking `Run NER`, `Re-index Embeddings`, or `Sync Daylio Drive Folder` online flushes pending OPFS changes to Railway, runs the job/fetch server-side, and pulls the updated `.db.gz` back into OPFS.
-- **FR-PWA-07 (Android PWA Shell & Mobile UX):** Installable `manifest.webmanifest`, Service Worker precaching app shell/fonts/WASM, mobile bottom tab bar (`<= 768px`) with safe-area padding & `Ask` FAB clearance, and header offline/pending-sync pill.
+- **FR-PWA-07 (Android PWA Shell & Mobile UX):** Installable `manifest.webmanifest`, Service Worker precaching app shell/fonts/WASM, compact mobile top bar (`<= 768px`, hiding verbose subtitle in favor of a compact status dot and tightening padding/buttons, collapsing secondary Sign-in/Sync button text at `<= 480px`), mobile bottom tab bar (`<= 768px`) with safe-area padding & `Ask` FAB clearance, and header offline/pending-sync pill.
 
 ---
 
@@ -218,6 +218,7 @@ flowchart LR
 | **Settings** & **Manual `.db`/`.db.gz` Export/Restore** | |
 
 ### Mobile UX Details (`<= 768px`)
+- Compact mobile top bar (`<= 768px`) hides the verbose subtitle (showing a status dot beside the brand title) and tightens padding/controls; `<= 480px` collapses secondary text (`" with Google"`, account sync label) so the header stays single-purpose and uncluttered.
 - Bottom tab bar replaces crowded horizontal header tab strip on phones with `env(safe-area-inset-bottom)` padding.
 - Floating `Ask` button rises cleanly above the bottom tab bar.
 - Subtle header status pill reflects offline/pending state (`Offline · 2 unsynced edits` → `Syncing…` → `Cloud Synced`).

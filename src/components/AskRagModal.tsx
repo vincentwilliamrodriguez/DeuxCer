@@ -130,7 +130,16 @@ export function AskRagModal({
   const genSeqRef = useRef(0);
   const prevTopLayerRef = useRef(isTopLayer);
   const modalRef = useRef<HTMLDivElement | null>(null);
+  const questionTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = questionTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(160, Math.max(54, el.scrollHeight))}px`;
+  }, [open, question]);
 
   useModalFocusTrap(open, modalRef, {
     enabled: isTopLayer,
@@ -929,13 +938,20 @@ export function AskRagModal({
               void runDeterministicPlan(question);
             }}
           >
-            <input
-              type="text"
+            <textarea
+              ref={questionTextareaRef}
+              rows={2}
               className="dc-input dc-rag-question-input"
               aria-label="Question about your journals"
               placeholder="Ask anything about your journals (e.g. How did Elena & the Autumn Sprint affect my mood in December 2026?)"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void runDeterministicPlan(question);
+                }
+              }}
               data-testid="rag-question-input"
             />
             <button

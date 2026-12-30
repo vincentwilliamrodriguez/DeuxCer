@@ -307,6 +307,17 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     await expect(page.getByTestId("entity-detail-pane")).toBeVisible();
     await expect(page.getByTestId("entity-daily-timeline")).toBeVisible();
     await expect(page.getByTestId("entity-mentions-list").locator("mark.dc-highlight").first()).toBeVisible();
+    // QoL: clicking a mentioning entry opens Day Reader with canonical/alias highlights + dismissible badge
+    await page
+      .getByTestId("entity-mentions-list")
+      .locator("button.dc-date-link")
+      .first()
+      .click();
+    const entityDayDrawer = page.locator(".dc-drawer");
+    await expect(entityDayDrawer).toBeVisible();
+    await expect(page.getByTestId("drawer-highlight-badge")).toBeVisible();
+    await expect(entityDayDrawer.locator("mark.dc-highlight").first()).toBeVisible();
+    await entityDayDrawer.getByRole("button", { name: "Close day reader" }).click();
     const deltaLinesAt1024 = await page
       .locator('[data-testid="entity-detail-pane"] .dc-p2-delta')
       .evaluateAll((els) =>
@@ -774,10 +785,15 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     await expect(modal).toBeVisible();
     await expect(page.getByTestId("rag-embed-status")).toContainText("Keyword Search");
 
-    // 2. Deterministic planning extracts entity (Elena), auto-attaches Elena Wiki page, keywords & date
-    await page
-      .getByTestId("rag-question-input")
-      .fill("What happened with Elena and testing in December 2026?");
+    // 2. Multi-line question textarea supports Shift+Enter newlines, and deterministic planning extracts entity/wiki/keywords/date
+    const questionInput = page.getByTestId("rag-question-input");
+    const questionTag = await questionInput.evaluate((el) => el.tagName.toLowerCase());
+    expect(questionTag).toBe("textarea");
+    await questionInput.click();
+    await questionInput.fill("What happened with Elena and testing");
+    await questionInput.press("Shift+Enter");
+    await page.keyboard.type("in December 2026?");
+    await expect(questionInput).toHaveValue("What happened with Elena and testing\nin December 2026?");
     await page.getByTestId("rag-plan-btn").click();
 
     await expect(page.getByTestId("rag-entities-chips")).toContainText("Elena");
@@ -1288,6 +1304,25 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
 
     // Verify mobile bottom navigation bar renders and floating Ask FAB clears it cleanly
     const bottomNav = page.getByTestId("mobile-bottom-nav");
+    // QoL: compact mobile top bar & zero bottom gap inside TrendChart on 390x844
+    const mobileTopbarHeight = await page
+      .getByTestId("header-bar")
+      .evaluate((el) => el.getBoundingClientRect().height);
+    expect(mobileTopbarHeight).toBeLessThanOrEqual(110);
+    await page.getByTestId("mode-demo").click();
+    const trendChartGap = await page
+      .locator('[data-testid="trend-chart-card"] .dc-chart-wrap')
+      .evaluate((wrap) => {
+        const svg = wrap.querySelector("svg");
+        if (!svg) return 0;
+        return Math.max(
+          0,
+          wrap.getBoundingClientRect().height -
+            svg.getBoundingClientRect().height,
+        );
+      });
+    expect(trendChartGap).toBeLessThanOrEqual(16);
+    await page.getByTestId("mode-live").click();
     const askFab = page.getByTestId("floating-ask-btn");
     await expect(bottomNav).toBeVisible();
     await expect(askFab).toBeVisible();

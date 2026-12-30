@@ -70,7 +70,7 @@ Phase 1 delivers the core foundation: resilient, non-destructive Daylio CSV inge
 **Acceptance Criteria:**
 - [x] Sticky `FilterStrip` acts as the single source of truth for Date Range (`7D`, `30D`, `90D`, `1Y`, `All`, `Custom`), Granularity (`Day` / `Wk` / `Mo`, hidden on Explorer), `Adjusted` vs. `Raw` mood toggle, Mood filter, multi-select Activity filter, and unified `Reset`.
 - [x] KPI summary cards display entries/days, current & longest streak, average mood + delta, meaningfulness % + delta, average/max/total main-journal word count, top mood, and top activity.
-- [x] Multi-series SVG Trend Chart plots Mood, Meaningfulness %, `Words`, and selectable Scale overlays with normalized axes, crosshair tooltips, and date drill-down.
+- [x] Multi-series SVG Trend Chart plots Mood, Meaningfulness %, `Words`, and selectable Scale overlays with normalized axes, crosshair tooltips, date drill-down, and gap-free proportional sizing on narrow viewports.
 - [x] Calendar heatmap toggles between `Mood | Meaningful | Words` views.
 - [x] Activity Analytics & Mood Lift table computes mood with vs. without activity, supports configurable minimum-occurrence threshold (`Min n`), and matches adjacent card height cleanly.
 - [x] Scale Analytics displays a Pearson `r` correlation matrix across Mood, Meaningfulness %, `Words`, and all Scales over daily-aligned non-null pairs.
@@ -96,7 +96,7 @@ Phase 1 delivers the core foundation: resilient, non-destructive Daylio CSV inge
 - [x] SQLite FTS5 search returns highlighted snippets in `< 100 ms` with clean placeholder `"Search notes & bullets..."`.
 - [x] Facet row adds bullet-type chips, scale min/max range filter, and a single-date picker with `×` clear and **Open Day** shortcut.
 - [x] Explicit **Analyze in Overview** button carries active Explorer filters (`q`, `bulletTypes`, `scale range`, `singleDate`) to Overview using day-level matching, displayed as dismissible chips.
-- [x] Day Reader Drawer shows all entries on a date chronologically with raw & adjusted mood breakdowns, active activity offsets, `X words` on main journals, scales, meaningfulness %, and grouped bullets.
+- [x] Day Reader Drawer shows all entries on a date chronologically with raw & adjusted mood breakdowns, active activity offsets, `X words` on main journals, scales, meaningfulness %, grouped bullets, and optional dismissible entity/alias highlight context when opened from Entities.
 - [x] Parses natural-language references (`(refer to the Journal of December 18, 2025)`, mixed parentheticals, running prose, yearless dates, two-date phrases) as clickable inline accent links with ISO hover tooltips (`YYYY-MM-DD`) in Day Reader and Explorer.
 - [x] Renders all user journal content via safe declarative React nodes (never raw `dangerouslySetInnerHTML`).
 - [x] Typecheck and tests pass.
@@ -119,7 +119,7 @@ Phase 1 delivers the core foundation: resilient, non-destructive Daylio CSV inge
 - **FR-CFG-05:** Secret/token and sensitive path redaction across public config payloads and logs.
 - **FR-STAT-01:** Sticky shared `FilterStrip` (`7D`, `30D`, `90D`, `1Y`, `All`, `Custom`, `Day/Wk/Mo`, `Adjusted/Raw`, Mood, multi-select Activities, `Reset`).
 - **FR-STAT-02:** KPI summary cards including period deltas, streaks, meaningfulness %, and main-journal word count.
-- **FR-STAT-03:** Multi-series interactive SVG Trend Chart with Mood, Meaningfulness %, `Words`, and Scale overlays.
+- **FR-STAT-03:** Multi-series interactive SVG Trend Chart with Mood, Meaningfulness %, `Words`, and Scale overlays, scaling cleanly with zero bottom gap on narrow viewports (`.dc-chart-wrap { min-height: 0 }`).
 - **FR-STAT-04:** Mood distribution breakdown, calendar heatmap (`Mood | Meaningful | Words`), and weekday profile.
 - **FR-STAT-05:** Activity Analytics & Mood Lift table with configurable `Min n` filter.
 - **FR-STAT-06:** Scale trend sparklines, score distributions, and Pearson `r` correlation matrix.

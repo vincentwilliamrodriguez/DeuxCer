@@ -1564,7 +1564,7 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
 .dc-chart-wrap {
   position: relative;
   width: 100%;
-  min-height: 240px;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -5384,7 +5384,7 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
 
 .dc-root .dc-rag-question-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -5392,8 +5392,14 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
 .dc-root .dc-rag-question-input {
   flex: 1 1 320px;
   min-width: 220px;
-  height: 38px;
+  min-height: 54px;
+  max-height: 160px;
+  height: auto;
+  padding: 8px 12px;
   font-size: 14px;
+  line-height: 1.45;
+  resize: vertical;
+  font-family: inherit;
 }
 
 .dc-root .dc-rag-section {
@@ -5889,7 +5895,15 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
   line-height: 1.1;
 }
 
+.dc-show-mobile-only {
+  display: none;
+}
+
 @media (max-width: 768px) {
+  .dc-show-mobile-only {
+    display: inline-block;
+  }
+
   .dc-root {
     overflow-x: clip;
   }
@@ -5911,9 +5925,26 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
   }
 
   .dc-topbar {
-    padding-top: calc(10px + env(safe-area-inset-top, 0px));
-    padding-bottom: 10px;
+    min-height: 0;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 6px;
+    gap: 5px 10px;
+  }
+
+  .dc-brand-block {
     gap: 8px;
+  }
+
+  .dc-brand-notch {
+    width: 24px;
+    height: 24px;
+  }
+
+  .dc-header-title {
+    font-size: 1rem;
+  }
+
+  .dc-header-subtitle {
+    display: none;
   }
 
   .dc-header-nav {
@@ -5925,17 +5956,27 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
 
   .dc-header-actions {
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
   }
 
-  .dc-header-subtitle {
-    flex-wrap: wrap;
-    row-gap: 2px;
-    font-size: 11px;
+  .dc-topbar .dc-btn {
+    min-height: 28px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .dc-topbar .dc-segmented-btn {
+    padding: 4px 8px;
+    font-size: 12px;
   }
 }
 
 @media (max-width: 480px) {
+  .dc-hide-xs {
+    display: none;
+  }
+
   .dc-topbar,
   .dc-filter-strip,
   .dc-main {
@@ -5943,9 +5984,8 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
     padding-right: 10px;
   }
 
-  .dc-header-actions .dc-btn {
-    padding: 6px 9px;
-    font-size: 12px;
+  .dc-topbar .dc-btn {
+    padding: 0 7px;
   }
 
   .dc-brand-title-row {

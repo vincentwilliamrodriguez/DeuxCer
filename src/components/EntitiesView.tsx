@@ -39,6 +39,7 @@ import {
   startNerJob,
   updateEntityApi,
 } from "../api/client.js";
+import type { DayReaderHighlightContext } from "./DayReaderDrawer.js";
 import {
   DropdownSelect,
   type DropdownOption,
@@ -75,7 +76,7 @@ export interface EntitiesViewProps {
   isOnline?: boolean;
   initialSelectedEntityId?: number | null;
   refreshTick: number;
-  onSelectDate: (date: string) => void;
+  onSelectDate: (date: string, highlight?: DayReaderHighlightContext) => void;
   onSelectLifeEvent: (eventId: number) => void;
   onOpenOrCreateWikiPage: (
     targetType: "entity" | "life_event",
@@ -1726,7 +1727,12 @@ export function EntitiesView({
               {detail.timeline.length > 0 && (
                 <EntityDailyHeatmap
                   timeline={detail.timeline}
-                  onSelectDate={onSelectDate}
+                  onSelectDate={(d) =>
+                    onSelectDate(d, {
+                      entityName: detail.entity.canonicalName,
+                      terms: highlightTerms,
+                    })
+                  }
                 />
               )}
 
@@ -1833,7 +1839,12 @@ export function EntitiesView({
                               <button
                                 type="button"
                                 className="dc-date-link dc-mono"
-                                onClick={() => onSelectDate(m.entryDate)}
+                                onClick={() =>
+                                  onSelectDate(m.entryDate, {
+                                    entityName: detail.entity.canonicalName,
+                                    terms: [...highlightTerms, m.matchedText],
+                                  })
+                                }
                               >
                                 {m.entryDate} · {m.entryTime}
                               </button>

@@ -49,7 +49,7 @@ Phase 4 introduces a **zero-key, Glass-Box RAG Prompt Generator** accessible fro
   - **Keywords** (meaningful terms & quoted phrases, stopwords stripped)
   - **Entities, Life Events & Wiki Pages** (smart-case canonical + alias matching, auto-attaching existing Wiki pages and Life Event date spans; suggesting topically relevant Wiki pages via vector similarity when indexed)
   - **Dates / Date Ranges** (natural-language parsing such as `"December 2025"`, `"2024"`, `"last 30 days"`, `"since Sep 2025"`, ISO dates)
-- [x] Mood and bullet-type filters are intentionally omitted from the Retrieval Plan and presets to keep the modal uncluttered (legacy DB keys ignored harmlessly).
+- [x] Question field uses an auto-resizing multi-line `<textarea>` across all viewports (`Shift+Enter` for newline, `Enter` to run Plan).
 - [x] Every extracted chip can be added or removed manually.
 - [x] When local Ollama is configured in Settings → **RAG & AI**, **Expand with Local Ollama** suggests extra synonyms, keywords, and Wiki pages directly into the editable chips.
 - [x] Typecheck and tests pass.
@@ -93,7 +93,7 @@ Phase 4 introduces a **zero-key, Glass-Box RAG Prompt Generator** accessible fro
 ## 4. Functional Requirements
 
 - **FR-RAG-01:** Fixed bottom-right floating `Ask` button opening the Glass-Box RAG Prompt Generator modal + Saved Query Presets (zero chat threads, zero reply paste-back, zero cloud API keys).
-- **FR-RAG-02:** Instant `< 15 ms` deterministic editable Retrieval Plan (Keywords, Entities/Life Events/Wiki Pages, natural-language Dates/Ranges; no Mood or bullet-type filters) + optional `Expand with Local Ollama`.
+- **FR-RAG-02:** Instant `< 15 ms` deterministic editable Retrieval Plan from a multi-line auto-resizing question `<textarea>` (Keywords, Entities/Life Events/Wiki Pages, natural-language Dates/Ranges; no Mood or bullet-type filters) + optional `Expand with Local Ollama`.
 - **FR-RAG-03:** Optional additive `005_rag_generator` day-level + Wiki `Float32Array` embeddings (`all-MiniLM-L6-v2` with `local-hash-v1` fallback), async `rag_embed` job + incremental Daylio sync indexing, and Reciprocal Rank Fusion Hybrid search.
 - **FR-RAG-04:** 1-hop bidirectional journal cross-reference following (`shared/journalDateRefs.ts`), toggleable Stats Snapshot, Wiki-First Compression, and genuine conversational Answering Guidelines.
 - **FR-RAG-05:** Reused always-expanded packing controls (default `Bullet Cap = All`, Focused vs. Full Bullets, `Full Days`, `Pin Full Date`, live token meter, one-click Copy Prompt).

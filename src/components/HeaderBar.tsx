@@ -270,6 +270,11 @@ export function HeaderBar({
         <div className="dc-brand-copy">
           <div className="dc-brand-title-row">
             <h1 className="dc-header-title">DeuxCer</h1>
+            <span
+              className={`dc-status-dot ${statusDotClass} dc-show-mobile-only`}
+              title={statusLabel}
+              aria-hidden="true"
+            />
             {offlinePill && (
               <span
                 className={`dc-offline-pill is-${offlinePill.kind}`}
@@ -445,7 +450,9 @@ export function HeaderBar({
               data-testid="header-sign-in-btn"
             >
               <Icon name="logIn" size={14} />
-              Sign in with Google
+              <span>
+                Sign in<span className="dc-hide-xs"> with Google</span>
+              </span>
             </button>
           )}
 
@@ -499,7 +506,9 @@ export function HeaderBar({
                   className={`dc-status-dot ${cloudBadge.dotClass}`}
                   aria-hidden="true"
                 />
-                <span style={{ fontSize: 12.5 }}>{cloudBadge.label}</span>
+                <span className="dc-hide-xs" style={{ fontSize: 12.5 }}>
+                  {cloudBadge.label}
+                </span>
                 <Icon name="chevronDown" size={12} />
               </button>
 
