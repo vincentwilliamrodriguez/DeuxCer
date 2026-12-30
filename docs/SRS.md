@@ -3,8 +3,8 @@
 | Field | Value |
 | --- | --- |
 | **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
-| **Version** | `2.0` |
-| **Status** | Verified & Reconciled — Phases 1–5 (Part A & Part B) Implemented |
+| **Version** | `2.1` |
+| **Status** | Phases 1–5 (Part A & Part B) Implemented · Phases 6–8 (DeuxCer Tasks) Specified |
 | **Date** | 2026-12-30 |
 | **Module Path** | `deuxcer/` |
 | **Sibling Modules** | `Notion Testing` (`Ultimate Tasks 3.0`, `5173`/`3456`), `Events Tracker` (`LRT Events Tracker`, `5174`/`3457`) |
@@ -34,6 +34,9 @@
 | **Phase 3** | Personal Wiki | Opt-in Wikipedia-style pages per Entity & Life Event (zero pages by default), top-level `Wiki` hub w/ staleness filter, split-anatomy read view (auto-TOC, declarative React Markdown, sticky live auto-computed infobox + revisable `Info` key-value facts), TipTap WYSIWYG rich-text editor w/ raw Markdown toggle & `[[` autocomplete, 5-template Wiki Prompt Relay (mandatory Lead Paragraph, `"Personality"` in Person template, draggable & keyboard-accessible heading order, persistent global custom instructions, hybrid-excerpted & salience-ranked evidence packing w/ `Full Days`, `Pin Full Date`, default `Bullet Cap = All`, live token meter, Full Draft vs. `+N new mentions` Incremental Update, diff preview), active `[[Wiki-Links]]` + uncreated "red links" + clickable tight `[1][2]` Day Reader citations + live backlinks, and revision history w/ 1-click restore |
 | **Phase 4** | Glass-Box RAG Prompt Generator | Fixed bottom-right floating **`Ask`** button opening a modal (accessible from any tab) focused 100% on prompt generation + **Saved Query Presets** (zero chat threads, zero reply paste-back, zero cloud API keys, 100% offline deterministic FTS5 + Entities + Dates); transparent editable **Retrieval Plan** (instant `< 15 ms` deterministic planner); shared prompt UI components (`PromptContextChips`, `PromptPackingBar`, `PromptEvidencePreview`) unified with Wiki Prompt Relay; 1-hop bidirectional journal cross-reference following; toggleable **Stats Snapshot**; **Wiki-First Compression**; wrapping non-overflowing token meter & slim dark-green textarea scrollbars; collapsible **Retrieved Evidence Preview** with 1-click Exclude & Full Day pins *(Ollama query expansion & semantic vector embeddings removed in migration `006_remove_semantic_and_ollama`; Phase 2 ONNX Run NER preserved)* |
 | **Phase 5** | Cloud Auth, Drive App Backup & Android Offline-First PWA | **Part A:** Open Google Sign-In OAuth 2.0 (PKCE S256, `openid email profile drive.appdata`), per-user SQLite tenant pool (`<dataDir>/users/<subHash>/deuxcer.db`) + central `auth.db` (AES-256-GCM tokens, hashed HTTP-only sessions), Google Drive `appDataFolder` backup (`deuxcer-backup.db.gz` + `deuxcer-manifest.json`), manual backup/restore, legacy local DB claim, and Local Folder removal. **Part B:** Universal synchronous `SqlDb` core adapter, browser SQLite-WASM (`@sqlite.org/sqlite-wasm` + `opfs-sahpool`) Web Worker as primary `0 ms` Live engine, offline cold launch auth cache, automatic Last-Write-Wins (LWW) sync with clock-skew normalization & 1-copy rolling safety snapshot (`prev.db` / `deuxcer-backup-prev.db.gz`) + **Recover Previous Snapshot**, online heavy-action bridge (`Run NER`, `Sync Daylio Drive Folder`), installable Android PWA shell (`manifest.webmanifest`, SW precaching app shell/fonts/WASM), header offline/sync status pill, ultra-compact 1-row mobile top bar (`<= 768px`) with Import/Sync surfaced in Account Menu & Settings → Sync & Account, responsive stacked mobile `.dc-alert` boxes (`<= 640px`), and mobile bottom tab bar (`<= 768px`) |
+| **Phase 6** *(Planned)* | DeuxCer Tasks MVP | Top-level **`Tasks \| Journal`** workspace switcher (defaulting to **`Tasks → Today`** on launch; swaps 5 mobile bottom-bar tabs cleanly at `<= 768px`), native Ultimate Tasks 3.0 core on universal `SqlDb` (`007_tasks_module`, 100% offline `0 ms` in Android PWA OPFS + LWW Drive sync): **`Today`** (`Active \| Done` subtabs, overdue quick-reschedule banner, upcoming Assessment countdown strip), **`Tomorrow`**, **`Upcoming`** (list + Unscheduled section + Project/Priority/Type filters), **`Projects`** (unified `Course`/`Project`/`Area` + Academic Terms w/ 1-click Archive Semester + subtasks inheriting Project + `"No Project"` bucket), circular bottom-right **Quick Capture FAB** (expands & auto-focuses; `do_date` defaults to Today; inline tokens + mobile chips), **Fixed-Schedule Recurrence** w/ immutable `task_completions` log & Undo, and synthetic Student Demo dataset |
+| **Phase 7** *(Planned)* | Tasks Power Workflows & Imports | **Calendar view** toggle inside `Upcoming`, toggleable Task-only **Batch Editing** (`Select` mode + sticky action bar across `Today`, `Tomorrow`, `Upcoming`, and inside any `Project`), zero-key **AI Batch Import & Pacing Prompt Relay** (unified raw items + weights box, natural-language pacing, 60–90d calendar anchor, optional existing daily workload snapshot, flat vs. parent-subtask output, day-by-day preview w/ effort bars, `±N` day shift, atomic apply & Undo Last Batch — 100% offline), and online-only **One-Time Notion API Import** (`Tasks [UT]` & `Projects [UT]` via Settings → Tasks) |
+| **Phase 8** *(Planned)* | Task Analytics | Dedicated **`Analytics`** tab inside `Tasks` (ported from `Notion Testing`, running 100% offline via universal `SqlDb` in OPFS): Accomplished KPIs (today/week/month, completion rate, daily streaks, median cycle time, on-time rate), Day/Week/Month trend charts stacked by Priority, attribute breakdowns (Project, Priority, Task Type, Cadence, Hierarchy, Due Compliance, Day of Week), and searchable/filterable completed tasks history |
 
 ---
 
@@ -211,6 +214,38 @@ $$\text{AdjustedDailyMood}(d) = \frac{1}{|E_d|} \sum_{e \in E_d} \text{AdjustedE
 | `FR-PWA-06` | **Online Heavy-Action Bridge:** Clicking `Run NER`, `Re-index Embeddings`, or `Sync Daylio Drive Folder` online flushes pending OPFS changes to Railway (`POST /api/deuxcer/cloud-sync/snapshot`), runs the server job/fetch, and pulls the updated `.db.gz` snapshot back into OPFS on completion. |
 | `FR-PWA-07` | **Installable Android PWA Shell & Mobile Bottom Navigation:** Provides `manifest.webmanifest` (`display: "standalone"`, `#0b120e` theme/background, maskable dark-emerald icons), Service Worker (`public/sw.js`) precaching the complete app shell, IBM Plex fonts, and `sqlite3.wasm` binary via build-time `precache-manifest.json`, a compact mobile top bar (`<= 768px` hiding verbose subtitle behind a status dot, tightening spacing/buttons, collapsing secondary button text at `<= 480px`), a mobile bottom tab bar (`<= 768px`) with safe-area inset padding and elevated `Ask` FAB clearance, and a header offline/sync status pill (`Offline · N unsynced edits` → `Syncing…` → `Cloud Synced`). |
 
+### 4.10 Phase 6 — DeuxCer Tasks MVP (`v2.1`, Planned)
+
+| ID | Requirement |
+| --- | --- |
+| `FR-TASK-01` | **Top-Level Workspace Switcher & Default Launch Screen:** Adds a compact **`Tasks \| Journal`** workspace switcher in `HeaderBar`. Opening DeuxCer defaults to **`Tasks → Today`** (while preserving URL deep-links such as `?workspace=journal` or `?mode=demo`). On mobile (`<= 768px`), switching workspaces cleanly swaps the 5 bottom-bar tabs (`Today / Tomorrow / Upcoming / Projects / Analytics` vs. `Overview / Explorer / Entities / Events / Wiki`). The **`Journal`** workspace remains completely free of task UI or Quick Capture chrome. |
+| `FR-TASK-02` | **Unified Projects, Academic Terms & Task Hierarchy (`007_tasks_module`):** Models `task_terms` (academic semesters/terms with `name`, `start_date`, `end_date`, `is_archived`), unified `task_projects` (`kind`: `'course' \| 'project' \| 'area'`, optional `term_id`, `status`: `'planned' \| 'doing' \| 'ongoing' \| 'on_hold' \| 'done' \| 'archived'`, `code`, `color_hex`, `notes`), and `tasks` (`title`, `status`: `'todo' \| 'doing' \| 'waiting' \| 'done'`, `priority`: `'urgent' \| 'high' \| 'medium' \| 'low' \| 'none'`, `project_id`, `parent_task_id`, `do_date`, `due_date`, `task_type`: `'general' \| 'assessment' \| 'study' \| 'chore'`, `effort_minutes`, `description` Markdown, explicit `completed_at`). Sub-tasks automatically inherit their parent's `project_id` when none is set. Supports 1-click **Archive Semester** by term. Explicitly excludes `smart_list` and `energy_level`. |
+| `FR-TASK-03` | **List-First Core Task Views (`Today`, `Tomorrow`, `Upcoming`, `Projects`):** (a) **`Today`** displays **`Active` \| `Done`** subtabs, tasks whose `do_date` or `due_date` is today, an overdue banner with 1-click reschedule (`Move overdue Do Dates to Today`), and a compact upcoming **`Assessment` countdown strip** (days remaining + subtask progress); (b) **`Tomorrow`** lists tasks scheduled or due tomorrow for next-day planning; (c) **`Upcoming`** provides a chronological list of future tasks plus an **Unscheduled** section for tasks with no `do_date` and no `due_date`, filterable by Project/Course, Priority, Task Type, and search query; (d) **`Projects`** groups Courses/Projects/Areas by Term or status with live progress rollups (% done, open/overdue count, next deadline), an inline task & subtask list per Project, and a `"No Project"` bucket. |
+| `FR-TASK-04` | **Circular Bottom-Right Quick Capture FAB:** Renders a circular **`+`** floating action button pinned at the bottom-right in the **`Tasks`** workspace only (mirroring `Ask` in `Journal` and clearing the mobile bottom tab bar). Clicking/tapping expands a compact Quick Capture popover/sheet and **auto-focuses** the smart input (`do_date` defaults to **Today** unless another date is specified or explicitly cleared). Parses inline tokens with live preview pills (`@Project`, `!urgent/high/med/low`, `#general/#assessment/#study/#chore`, `~15m/~30m/~1h/~2h`, `do:today/tmr/thu/YYYY-MM-DD`, `due:...`, `every day / every tue thu / every 2w`) alongside a mobile-friendly 1-tap chip row (`Today`, `Tomorrow`, `Clear Date`, `Project`, `Priority`, `Type`, `Effort`). |
+| `FR-TASK-05` | **Fixed-Schedule Recurrence & Completion Log:** Supports fixed-schedule recurrence (`recur_interval`, `recur_unit`: `'day' \| 'week' \| 'month' \| 'year'`, `recur_days_json` for specific weekdays). Checking off any task records an immutable entry in `task_completions` (`task_id`, `completed_at`, `completed_date`, `was_overdue`, `snapshot_project_id`, `snapshot_priority`, `snapshot_task_type`, `snapshot_is_recurring`, `snapshot_is_subtask`) and displays it under `Today → Done`. For recurring tasks, checking off automatically rolls `do_date` (and `due_date` preserving lead-time offset) forward to the next fixed-schedule occurrence with an instant **Undo** toast. |
+| `FR-TASK-06` | **Synthetic Student Demo Mode Dataset:** `sampleData.ts` seeds realistic read-only Demo terms, courses, personal projects, overdue/today/tomorrow/upcoming/unscheduled tasks, subtasks, recurring habits, and historical `task_completions` so all Tasks views can be explored safely in `mode=demo`. |
+| `FR-TASK-07` | **100% Offline-First Universal `SqlDb` Operation (Phase 5B Parity):** Every Phase 6 task/project/term CRUD operation, Quick Capture parser, fixed-schedule recurrence roll-forward, completion logging, and Undo runs synchronously against `shared/sqlDb.ts` (zero `node:*` imports) inside the browser SQLite-WASM (`opfs-sahpool`) Web Worker at `0 ms` latency in Airplane Mode, persisting to OPFS and auto-syncing cross-device via Phase 5B's LWW Google Drive `appDataFolder` sync on reconnect. |
+
+### 4.11 Phase 7 — Tasks Power Workflows & Imports (`v2.1`, Planned)
+
+| ID | Requirement |
+| --- | --- |
+| `FR-TASK2-01` | **Calendar View Toggle in `Upcoming`:** Adds a clean **List \| Calendar** switcher inside `Tasks → Upcoming` displaying a responsive Month (and mobile Week/Agenda) calendar grid plotting tasks by `do_date` / `due_date` with distinct assessment/overdue indicators, clicking a day to inspect/filter tasks, and quick date rescheduling. |
+| `FR-TASK2-02` | **Toggleable Task-Only Batch Editing (`Select` Mode):** Adds a simple **`Select`** toggle button across **`Today`**, **`Tomorrow`**, **`Upcoming`**, and inside any **`Project`**'s task list (skipping bulk editing of Projects themselves). Entering Select mode displays per-task checkboxes, **Select All** (plus desktop `Shift+Click` range select), and a compact sticky bottom action bar supporting: **Complete**, **Reschedule Do/Due Date** (Today / Tomorrow / custom date / Clear), **Change Project**, **Change Priority**, and **Delete** (with inline confirmation). |
+| `FR-TASK2-03` | **AI Batch Import & Pacing Prompt Relay (`task_import_batches`):** Zero-key copy-paste relay modeled after Entity Cleanup Relay. Accepts: (a) a single unified textarea for messy raw items + optional weights (YouTube playlist durations, textbook chapters/pages, syllabus items); (b) a natural-language pacing box (e.g., *"~1h Tue/Thu, 2h Wed/Fri; skip Sundays"*); (c) optional Target Project/Course, Start Date, Hard Deadline, Default Task Type, output mode (**Flat tasks in Project** or **Subtasks under one Parent Task**), and an optional toggle to **include existing daily scheduled workload** (scheduled minutes & assessments per day). Generates a copy-ready prompt injecting a 60–90 day `Date → Weekday` calendar reference table and strict JSON output schema (excluding `smart_list` and `energy_level`). Pasting AI JSON (tolerating code fences) renders an interactive **Day-by-Day Schedule Preview** with daily effort bars, per-item checkboxes, global `±N` day date-shift controls, atomic transactional import, and 1-click **Undo Last Batch**. |
+| `FR-TASK2-04` | **One-Time Notion API Import (Settings → Tasks):** Adds a one-time migration panel inside Settings → **Tasks** reusing `Notion Testing`'s discovery and parser logic for `"Ultimate Tasks 3.0"` (`Tasks [UT]` & `Projects [UT]`). Users paste a Notion integration token (optionally root/DB IDs), preview discovered project/task/completion counts, and import idempotently into SQLite (preserving project relations, subtask hierarchy, fixed recurrence, explicit completion dates, and mapping statuses/priorities cleanly) without permanently storing the Notion token. |
+| `FR-TASK2-05` | **Offline-First Execution & Online-Only Notion Bridge (Phase 5B Parity):** Calendar view, Batch Editing, and the entire AI Batch Import & Pacing Prompt Relay (prompt generation, JSON validation, schedule preview, atomic apply, and Undo Last Batch) run 100% offline at `0 ms` latency via universal `SqlDb` in browser SQLite-WASM OPFS and auto-sync via LWW on reconnect. **One-Time Notion API Import** is cleanly gated as an online-only action (disabled with clear offline indicator when disconnected) and uses Phase 5B's online heavy-action bridge (flush OPFS → server Notion fetch & idempotent upsert → pull updated `.db.gz` into OPFS). |
+
+### 4.12 Phase 8 — Task Analytics (`v2.1`, Planned)
+
+| ID | Requirement |
+| --- | --- |
+| `FR-TSTAT-01` | **Dedicated `Analytics` Tab & Filter Strip:** Adds the 5th tab (**`Analytics`**) inside the `Tasks` workspace with shared analytics filters: date range presets (`7D`, `30D`, `90D`, `1Y`, `All`, `Custom`), granularity (`Day`, `Week`, `Month`), Project/Course, Priority, Task Type (`General`, `Assessment`, `Study`, `Chore`), Cadence/Hierarchy (`All`, `Top-Level`, `Subtask`, `Recurring`), and search query. |
+| `FR-TSTAT-02` | **Accomplished Tasks KPI Strip:** Computes global & filtered metrics over `tasks` and `task_completions`: Total Accomplished, Completion Rate %, Completed Today / This Week / This Month, Current & Best Daily Completion Streaks, Average per Active Day, Median Cycle Time (days from creation to completion), and On-Time vs. Overdue Rate % (for tasks with `due_date`). |
+| `FR-TSTAT-03` | **Completion Trend Chart & Attribute Breakdowns:** Renders a responsive SVG **Completion Trend Chart** (Day/Week/Month contiguous buckets stacked by Priority with hover/keyboard crosshair tooltip) alongside interactive **Attribute Breakdowns** (click to cross-filter): by Project/Course, Priority, Task Type, Cadence (One-Off vs. Recurring), Hierarchy (Top-Level vs. Sub-Task), Due-Date Compliance (On-Time / Overdue / No Due Date), and Day of Week (Mon–Sun). *(Excludes `Smart List` and `Assignee` breakdowns.)* |
+| `FR-TSTAT-04` | **Searchable Completed Tasks Ledger:** Paginated, sortable table of accomplished tasks/completion entries showing Title, Project/Course, Priority, Task Type, Completed Date, Due Compliance badge, Cycle Time, and Recurrence badge, with click-to-inspect details. |
+| `FR-TSTAT-05` | **100% Offline-First Analytics Computation (Phase 5B Parity):** The entire Phase 8 task analytics aggregator runs synchronously against `shared/sqlDb.ts` inside the browser SQLite-WASM (`opfs-sahpool`) Web Worker with zero server round-trips (`0 ms` offline latency in Airplane Mode), matching Demo and Live parity across desktop and Android PWA. |
+
 ---
 
 ## 5. Non-Functional Requirements & Super-App Integration
@@ -235,12 +270,10 @@ flowchart LR
     Jobs["Per-User Async Local ONNX Jobs"]
   end
 
-  subgraph UI["React 19 + Vite UI (dc- prefix)"]
-    P1["Phase 1: Dashboard, Explorer, Settings"]
-    P2["Phase 2: Entities & Life Events"]
-    P3["Phase 3: Personal Wiki"]
-    P4["Phase 4: Floating Ask Modal (RAG Generator)"]
-    P5["Phase 5: Sign-In, Account Menu & Conflict Banner"]
+  subgraph UI["React 19 + Vite UI (dc- prefix · Offline-First SQLite-WASM OPFS)"]
+    P1["Journal Workspace (Phases 1–4): Overview, Explorer, Entities, Events, Wiki, Ask FAB"]
+    P5["Phase 5: Sign-In, Account Menu, LWW Sync & Mobile Bottom Nav"]
+    P6["Tasks Workspace (Phases 6–8): Today, Tomorrow, Upcoming/Calendar, Projects, Analytics, Quick Capture FAB"]
   end
 
   CSV --> Ingest
@@ -253,10 +286,8 @@ flowchart LR
   DB --> API
   DB <--> Jobs
   API --> P1
-  API --> P2
-  API --> P3
-  API --> P4
   API --> P5
+  API --> P6
 ```
 
 ### 5.2 Stack, Ports & Integration Standards
@@ -285,6 +316,14 @@ flowchart LR
   - Standalone non-entity concept wiki pages (Phase 3 pages strictly attach to an Entity or Life Event).
   - Per-page custom prompt instruction overrides (Phase 3 uses a single global persistent Custom Instructions setting).
   - Obsidian `.zip` or bulk Markdown vault export.
+- **Explicitly Excluded from Phases 6–8 (DeuxCer Tasks):**
+  - `smart_list` and `energy_level` fields, filters, tokens, and analytics breakdowns.
+  - Kanban board layout, Grade Weight %, Groupwork Waiting-On / Assignee fields, and reusable Subtask Templates.
+  - Bulk editing of Projects themselves (Batch Editing is strictly Task-only across Today, Tomorrow, Upcoming, and inside a Project's task list).
+  - Ongoing two-way Notion sync (migration is strictly a one-time Notion API import).
+  - Android home-screen widgets / PWA shortcuts / Share Target (scrapped for now).
+  - Cross-links between Journals/Entities/Wiki/RAG and Tasks (deferred until requested later).
+  - **Time Tracking** (deferred to a future Phase 9; note: an always-on-top Windows floating timer is confirmed feasible in desktop Chrome/Edge via the Document Picture-in-Picture API).
 
 ---
 
@@ -299,3 +338,6 @@ All five phases (`FR-ING-01..06`, `FR-CFG-01..05`, `FR-STAT-01..09`, `FR-EXP-01.
 - [x] **Shared Accessibility & Contrast:** `useModalFocusTrap` across all dialogs/drawers, WCAG AA contrast (`--dc-text-muted: #8ca69a`, muted `.dc-btn-primary:disabled`), and dynamic `--dc-topbar-height` sticky header clearance.
 - [x] **Phase 5 Part A — Google OAuth, Per-User Isolation & Drive `appDataFolder` Sync:** Open Google Sign-In (`openid email profile drive.appdata`), per-user SQLite LRU pool + `auth.db` (AES-256-GCM tokens, hashed HTTP-only sessions), `appDataFolder` gzip backup + manifest with auto-pull, 15s debounced auto-backup, conflict resolution, manual `.db`/`.db.gz` upload/download, one-click legacy local DB migration, signed-out auto-Demo UX, and Local Folder removal.
 - [x] **Phase 5 Part B — Android Offline-First PWA & Local-First SQLite-WASM:** Universal `SqlDb` + SHA-256/UUID core, `@sqlite.org/sqlite-wasm` (`opfs-sahpool`) Web Worker with `navigator.storage.persist()`, offline cold-launch auth cache, clock-skew-normalized LWW auto-sync with 1-copy rolling safety snapshot (`prev.db` / `deuxcer-backup-prev.db.gz`) & **Recover Previous Snapshot**, online heavy-action bridge, installable `manifest.webmanifest` + Service Worker precaching app shell/fonts/WASM, offline/sync header status pill, online-only feature gating, and mobile bottom tab bar (`<= 768px`).
+- [ ] **Phase 6 — DeuxCer Tasks MVP (`FR-TASK-01..07`, Planned):** Specified in [prd-phase-6-tasks-mvp.md](./prd/prd-phase-6-tasks-mvp.md).
+- [ ] **Phase 7 — Tasks Power Workflows & Imports (`FR-TASK2-01..05`, Planned):** Specified in [prd-phase-7-tasks-power-workflows-and-imports.md](./prd/prd-phase-7-tasks-power-workflows-and-imports.md).
+- [ ] **Phase 8 — Task Analytics (`FR-TSTAT-01..05`, Planned):** Specified in [prd-phase-8-task-analytics.md](./prd/prd-phase-8-task-analytics.md).
