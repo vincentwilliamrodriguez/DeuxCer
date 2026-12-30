@@ -7,12 +7,16 @@ import {
   WIKI_DEFAULT_FULL_DAY_LIMIT,
   WIKI_TYPOGRAPHY_SETTING_KEY,
 } from "../../../shared/constants.js";
+import { parseJournalDateReferences } from "../../../shared/journalDateRefs.js";
 import { computeAdjustedEntryMood } from "../../../shared/moodMath.js";
 import type {
   BulletType,
   EntityType,
   LifeEventCategory,
   MoodMode,
+  RagDateRange,
+  RagEvidenceItem,
+  RagMatchReason,
   UpdateWikiPageRequest,
   WikiBacklinkRecord,
   WikiByTargetResponse,
@@ -1862,6 +1866,308 @@ export function generateWikiPromptRelay(
     page.targetType,
     page.entityType,
   );
+
+  // Merge optional extra context (keywords, extra entities/events/wikis/date ranges, 1-hop cross-refs)
+  const extraKeywords = Array.isArray(req.extraKeywords)
+    ? [...new Set(req.extraKeywords.map((k) => (typeof k === "string" ? k.trim() : "")).filter(Boolean))]
+    : [];
+  const extraEntityIds = Array.isArray(req.extraEntityIds)
+    ? [...new Set(req.extraEntityIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+    : [];
+  const extraLifeEventIds = Array.isArray(req.extraLifeEventIds)
+    ? [...new Set(req.extraLifeEventIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+    : [];
+  const extraWikiPageIds = Array.isArray(req.extraWikiPageIds)
+    ? [...new Set(req.extraWikiPageIds.map(Number).filter((n) => Number.isInteger(n) && n > 0 && n !== page.id))]
+    : [];
+  const extraDateRanges: RagDateRange[] = Array.isArray(req.extraDateRanges)
+    ? req.extraDateRanges.filter(
+        (r): r is RagDateRange =>
+          Boolean(
+            r &&
+              typeof r.from === "string" &&
+              typeof r.to === "string" &&
+              /^\d{4}-\d{2}-\d{2}$/.test(r.from) &&
+              /^\d{4}-\d{2}-\d{2}$/.test(r.to),
+          ),
+      )
+    : [];
+  const includeCrossRefs = Boolean(req.includeCrossRefs);
+  const excludedSet = new Set(
+    Array.isArray(req.excludedBulletIds)
+      ? req.excludedBulletIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : [],
+  );
+
+  const matchReasonMap = new Map<number, Set<RagMatchReason>>();
+  const crossRefNoteMap = new Map<number, string>();
+  const primaryReason: RagMatchReason =
+    page.targetType === "entity" ? "entity" : "life_event";
+  const candidateById = new Map<number, EvidenceBulletCandidate>();
+
+  const tagReason = (bulletId: number, reason: RagMatchReason, note?: string) => {
+    let set = matchReasonMap.get(bulletId);
+    if (!set) {
+      set = new Set<RagMatchReason>();
+      matchReasonMap.set(bulletId, set);
+    }
+    set.add(reason);
+    if (note && !crossRefNoteMap.has(bulletId)) {
+      crossRefNoteMap.set(bulletId, note);
+    }
+  };
+
+  for (const c of candidates) {
+    candidateById.set(c.bulletId, c);
+    tagReason(c.bulletId, primaryReason);
+  }
+
+  const extraMatchTerms = [...matchTerms, ...extraKeywords];
+
+  const appendExtraRows = (
+    rows: Array<{
+      bullet_id: number;
+      journal_id: number;
+      entry_date: string;
+      entry_time: string;
+      bullet_index: number;
+      bullet_type: string;
+      text: string;
+      mood_name: string;
+      is_le_linked?: number;
+      occurrence_count?: number;
+    }>,
+    reason: RagMatchReason,
+    note?: string,
+  ) => {
+    const missingJIds = [
+      ...new Set(
+        rows
+          .filter((r) => !candidateById.has(Number(r.bullet_id)))
+          .map((r) => Number(r.journal_id)),
+      ),
+    ];
+    const moodMap = loadEntryMoodAndMeaningMap(db, missingJIds, moodMode);
+    for (const r of rows) {
+      const bid = Number(r.bullet_id);
+      tagReason(bid, reason, note);
+      if (candidateById.has(bid)) continue;
+      const mm = moodMap.get(Number(r.journal_id));
+      candidateById.set(bid, {
+        bulletId: bid,
+        journalId: Number(r.journal_id),
+        entryDate: r.entry_date,
+        entryTime: r.entry_time,
+        bulletIndex: Number(r.bullet_index),
+        bulletType: asBulletType(r.bullet_type),
+        text: r.text,
+        moodName: r.mood_name,
+        moodValue: mm?.moodValue ?? 3,
+        meaningfulness: mm?.meaningfulness ?? null,
+        occurrenceCount:
+          r.occurrence_count !== undefined ? Number(r.occurrence_count) || 1 : null,
+        isLifeEventLinked: Number(r.is_le_linked ?? 0) === 1,
+      });
+    }
+  };
+
+  if (extraKeywords.length > 0) {
+    const ftsParts = extraKeywords
+      .map((kw) => kw.replace(/["*^(){}[\]:]/g, " ").replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .map((kw) => `"${kw.replace(/"/g, '""')}"`);
+    if (ftsParts.length > 0) {
+      try {
+        const kwRows = db
+          .prepare(
+            `SELECT bp.id AS bullet_id, bp.journal_id, je.entry_date, je.entry_time,
+                    bp.bullet_index, bp.bullet_type, bp.text, m.name AS mood_name,
+                    EXISTS(SELECT 1 FROM life_event_bullets leb WHERE leb.bullet_id = bp.id) AS is_le_linked
+             FROM bullet_points_fts fts
+             JOIN bullet_points bp ON bp.id = fts.rowid
+             JOIN journal_entries je ON je.id = bp.journal_id
+             JOIN moods m ON m.id = je.mood_id
+             WHERE bullet_points_fts MATCH ?
+             ORDER BY rank
+             LIMIT 120`,
+          )
+          .all(ftsParts.join(" OR ")) as Array<{
+          bullet_id: number;
+          journal_id: number;
+          entry_date: string;
+          entry_time: string;
+          bullet_index: number;
+          bullet_type: string;
+          text: string;
+          mood_name: string;
+          is_le_linked: number;
+        }>;
+        appendExtraRows(kwRows, "keyword");
+      } catch {
+        // Ignore malformed FTS expression safely
+      }
+    }
+  }
+
+  if (extraEntityIds.length > 0) {
+    const ph = extraEntityIds.map(() => "?").join(",");
+    const entRows = db
+      .prepare(
+        `SELECT bp.id AS bullet_id, bp.journal_id, je.entry_date, je.entry_time,
+                bp.bullet_index, bp.bullet_type, bp.text, m.name AS mood_name,
+                SUM(COALESCE(bem.occurrence_count, 1)) AS occurrence_count,
+                EXISTS(SELECT 1 FROM life_event_bullets leb WHERE leb.bullet_id = bp.id) AS is_le_linked
+         FROM bullet_entity_mentions bem
+         JOIN bullet_points bp ON bp.id = bem.bullet_id
+         JOIN journal_entries je ON je.id = bp.journal_id
+         JOIN moods m ON m.id = je.mood_id
+         WHERE bem.entity_id IN (${ph})
+         GROUP BY bp.id
+         ORDER BY je.entry_date ASC, je.entry_time ASC
+         LIMIT 150`,
+      )
+      .all(...extraEntityIds) as Array<{
+      bullet_id: number;
+      journal_id: number;
+      entry_date: string;
+      entry_time: string;
+      bullet_index: number;
+      bullet_type: string;
+      text: string;
+      mood_name: string;
+      occurrence_count: number;
+      is_le_linked: number;
+    }>;
+    appendExtraRows(entRows, "entity");
+    const entNameRows = db
+      .prepare(`SELECT canonical_name FROM entities WHERE id IN (${ph})`)
+      .all(...extraEntityIds) as Array<{ canonical_name: string }>;
+    for (const row of entNameRows) {
+      extraMatchTerms.push(row.canonical_name);
+    }
+  }
+
+  if (extraLifeEventIds.length > 0) {
+    const ph = extraLifeEventIds.map(() => "?").join(",");
+    const leRows = db
+      .prepare(
+        `SELECT bp.id AS bullet_id, bp.journal_id, je.entry_date, je.entry_time,
+                bp.bullet_index, bp.bullet_type, bp.text, m.name AS mood_name,
+                1 AS is_le_linked
+         FROM life_event_bullets leb
+         JOIN bullet_points bp ON bp.id = leb.bullet_id
+         JOIN journal_entries je ON je.id = bp.journal_id
+         JOIN moods m ON m.id = je.mood_id
+         WHERE leb.life_event_id IN (${ph})
+         GROUP BY bp.id
+         ORDER BY je.entry_date ASC, je.entry_time ASC
+         LIMIT 120`,
+      )
+      .all(...extraLifeEventIds) as Array<{
+      bullet_id: number;
+      journal_id: number;
+      entry_date: string;
+      entry_time: string;
+      bullet_index: number;
+      bullet_type: string;
+      text: string;
+      mood_name: string;
+      is_le_linked: number;
+    }>;
+    appendExtraRows(leRows, "life_event");
+  }
+
+  if (extraDateRanges.length > 0) {
+    const orParts = extraDateRanges.map(() => "(je.entry_date >= ? AND je.entry_date <= ?)");
+    const rangeParams: string[] = [];
+    for (const r of extraDateRanges) {
+      rangeParams.push(r.from <= r.to ? r.from : r.to, r.from <= r.to ? r.to : r.from);
+    }
+    const dRows = db
+      .prepare(
+        `SELECT bp.id AS bullet_id, bp.journal_id, je.entry_date, je.entry_time,
+                bp.bullet_index, bp.bullet_type, bp.text, m.name AS mood_name,
+                EXISTS(SELECT 1 FROM life_event_bullets leb WHERE leb.bullet_id = bp.id) AS is_le_linked
+         FROM bullet_points bp
+         JOIN journal_entries je ON je.id = bp.journal_id
+         JOIN moods m ON m.id = je.mood_id
+         WHERE ${orParts.join(" OR ")}
+         ORDER BY je.entry_date ASC, je.entry_time ASC, bp.bullet_index ASC
+         LIMIT 160`,
+      )
+      .all(...rangeParams) as Array<{
+      bullet_id: number;
+      journal_id: number;
+      entry_date: string;
+      entry_time: string;
+      bullet_index: number;
+      bullet_type: string;
+      text: string;
+      mood_name: string;
+      is_le_linked: number;
+    }>;
+    appendExtraRows(dRows, "date");
+  }
+
+  let crossRefBulletsCount = 0;
+  if (includeCrossRefs && candidateById.size > 0) {
+    const primaryDates = new Set([...candidateById.values()].map((c) => c.entryDate));
+    const outgoingTargets = new Map<string, string>();
+    for (const c of candidateById.values()) {
+      if (c.bulletType === "accomplishment") continue;
+      for (const span of parseJournalDateReferences(c.text, c.entryDate)) {
+        if (span.isoDate === c.entryDate || primaryDates.has(span.isoDate)) continue;
+        if (!outgoingTargets.has(span.isoDate)) {
+          outgoingTargets.set(span.isoDate, c.entryDate);
+        }
+      }
+    }
+    if (outgoingTargets.size > 0) {
+      const targetDates = [...outgoingTargets.keys()].slice(0, 20);
+      const ph = targetDates.map(() => "?").join(",");
+      const xRows = db
+        .prepare(
+          `SELECT bp.id AS bullet_id, bp.journal_id, je.entry_date, je.entry_time,
+                  bp.bullet_index, bp.bullet_type, bp.text, m.name AS mood_name,
+                  EXISTS(SELECT 1 FROM life_event_bullets leb WHERE leb.bullet_id = bp.id) AS is_le_linked
+           FROM bullet_points bp
+           JOIN journal_entries je ON je.id = bp.journal_id
+           JOIN moods m ON m.id = je.mood_id
+           WHERE je.entry_date IN (${ph})
+             AND bp.bullet_type IN ('main', 'event', 'worry', 'gratitude', 'accomplishment', 'extra')
+           ORDER BY je.entry_date ASC, bp.bullet_index ASC
+           LIMIT 24`,
+        )
+        .all(...targetDates) as Array<{
+        bullet_id: number;
+        journal_id: number;
+        entry_date: string;
+        entry_time: string;
+        bullet_index: number;
+        bullet_type: string;
+        text: string;
+        mood_name: string;
+        is_le_linked: number;
+      }>;
+      for (const r of xRows) {
+        if (candidateById.has(Number(r.bullet_id))) continue;
+        const src = outgoingTargets.get(r.entry_date) ?? "";
+        appendExtraRows([r], "cross_ref", src ? `Ref from ${src}` : "Cross-Ref");
+        crossRefBulletsCount += 1;
+      }
+    }
+  }
+
+  let excludedCount = 0;
+  candidates = [];
+  for (const c of candidateById.values()) {
+    if (excludedSet.has(c.bulletId)) {
+      excludedCount += 1;
+      continue;
+    }
+    candidates.push(c);
+  }
+
   const letAiDecide = req.letAiDecide !== false;
   const templateSections = Array.isArray(req.templateSections)
     ? req.templateSections.filter((s): s is string => typeof s === "string")
@@ -1889,24 +2195,41 @@ export function generateWikiPromptRelay(
         })
       : new Set(selected.map((b) => b.entryDate));
 
+  const pinnedSet = new Set(pinnedDates);
+  const evidenceItems: RagEvidenceItem[] = [];
   const evidenceLines = selected.map((bullet) => {
-    const bulletExcerptMode: WikiExcerptMode =
-      excerptMode === "full" || fullTextDates.has(bullet.entryDate)
-        ? "full"
-        : "focused";
+    const isFullDay = excerptMode === "full" || fullTextDates.has(bullet.entryDate);
+    const bulletExcerptMode: WikiExcerptMode = isFullDay ? "full" : "focused";
     const excerpt = buildHybridExcerpt(
       bullet.text,
       bullet.bulletType,
-      matchTerms,
+      extraMatchTerms,
       bulletExcerptMode,
     );
-    return formatEvidenceLine(bullet, excerpt);
+    const note = crossRefNoteMap.get(bullet.bulletId) ?? null;
+    evidenceItems.push({
+      bulletId: bullet.bulletId,
+      journalId: bullet.journalId,
+      entryDate: bullet.entryDate,
+      entryTime: bullet.entryTime,
+      bulletType: bullet.bulletType,
+      moodName: bullet.moodName,
+      moodValue: bullet.moodValue,
+      excerpt,
+      isFullDayExpanded: isFullDay,
+      isPinnedDate: pinnedSet.has(bullet.entryDate),
+      matchReasons: [...(matchReasonMap.get(bullet.bulletId) ?? [primaryReason])],
+      crossRefNote: note,
+      score: bullet.occurrenceCount ?? 1,
+    });
+    const baseLine = formatEvidenceLine(bullet, excerpt);
+    return note ? `${baseLine} [${note}]` : baseLine;
   });
 
   const fullDaysCount = fullTextDates.size;
 
   const customInstructions = getWikiCustomInstructions(db);
-  const { promptText, estimatedTokens } = buildWikiPromptText({
+  let { promptText, estimatedTokens } = buildWikiPromptText({
     targetType: page.targetType,
     title: page.title,
     entityType: page.entityType,
@@ -1929,6 +2252,45 @@ export function generateWikiPromptRelay(
     excerptMode,
   });
 
+  // Append extra referenced Wiki pages when selected via unified Context Chips
+  if (extraWikiPageIds.length > 0) {
+    const ph = extraWikiPageIds.map(() => "?").join(",");
+    const wRows = db
+      .prepare(
+        `SELECT wp.id, wp.body_md, wp.custom_facts_json,
+                COALESCE(e.canonical_name, le.title, '') AS title
+         FROM wiki_pages wp
+         LEFT JOIN entities e ON wp.target_type = 'entity' AND e.id = wp.target_id
+         LEFT JOIN life_events le ON wp.target_type = 'life_event' AND le.id = wp.target_id
+         WHERE wp.id IN (${ph})`,
+      )
+      .all(...extraWikiPageIds) as Array<{
+      id: number;
+      body_md: string;
+      custom_facts_json: string;
+      title: string;
+    }>;
+    if (wRows.length > 0) {
+      const refLines: string[] = [
+        "",
+        "## Additional Reference Wiki Context",
+        "Use these related wiki pages for consistency of names, facts, and background:",
+      ];
+      for (const wr of wRows) {
+        refLines.push("", `### ${wr.title || `Wiki #${wr.id}`}`);
+        const facts = parseCustomFacts(wr.custom_facts_json);
+        for (const f of facts) {
+          refLines.push(`- **${f.label}:** ${f.value}`);
+        }
+        if (wr.body_md.trim()) {
+          refLines.push(wr.body_md.trim().slice(0, 1800));
+        }
+      }
+      promptText = `${promptText.trimEnd()}\n${refLines.join("\n")}\n`;
+      estimatedTokens = Math.ceil(promptText.length / 4);
+    }
+  }
+
   return {
     promptText,
     includedBulletsCount: selected.length,
@@ -1946,6 +2308,9 @@ export function generateWikiPromptRelay(
     },
     mode: effectiveMode,
     customInstructionsApplied: customInstructions.trim().length > 0,
+    evidenceItems,
+    excludedCount,
+    crossRefBulletsCount,
   };
 }
 

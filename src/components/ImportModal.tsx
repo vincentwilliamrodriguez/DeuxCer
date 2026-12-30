@@ -191,13 +191,15 @@ export function ImportModal({
                   previewing the isolated sample dataset.
                 </div>
               </div>
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary dc-btn-sm"
-                onClick={onSwitchToLive}
-              >
-                Switch to Live
-              </button>
+              <div className="dc-alert-actions">
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-btn-sm"
+                  onClick={onSwitchToLive}
+                >
+                  Switch to Live
+                </button>
+              </div>
             </div>
           )}
 

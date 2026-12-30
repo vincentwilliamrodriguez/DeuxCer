@@ -84,13 +84,10 @@ export type WorkerRpcMethod =
   // Phase 4 — Glass-Box RAG (Offline keyword + synced vectors)
   | "ragPlan"
   | "ragGenerate"
-  | "ragEmbeddingsStatus"
   | "ragPresets"
   | "createRagPreset"
   | "updateRagPreset"
-  | "deleteRagPreset"
-  | "ragOllamaConfig"
-  | "updateRagOllamaConfig";
+  | "deleteRagPreset";
 
 export interface WorkerRequestMessage {
   id: number;

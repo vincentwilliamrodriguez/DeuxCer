@@ -933,7 +933,7 @@ export function EventsView({
                           bullet/entity links.
                         </div>
                       </div>
-                      <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                      <div className="dc-alert-actions">
                         <button
                           type="button"
                           className="dc-btn dc-btn-secondary dc-btn-xs"

@@ -219,7 +219,7 @@ export function CalendarHeatmap({
                     key={`${ml.col}-${ml.label}`}
                     style={{
                       position: "absolute",
-                      left: `${30 + ml.col * 16}px`,
+                      left: `calc(30px + ${ml.col} * (var(--dc-hm-cell, 13px) + var(--dc-hm-gap, 3px)))`,
                     }}
                   >
                     {ml.label}

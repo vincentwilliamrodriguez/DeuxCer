@@ -136,6 +136,7 @@ describe("Phase 3 Integration — Personal Wiki migrations, REST API, staleness,
         SCHEMA_VERSION_PHASE3_WIKI,
         SCHEMA_VERSION_PHASE3B_EVENT_ALIASES,
         "005_rag_generator",
+        "006_remove_semantic_and_ollama",
       ]);
       expect(applyMigrations(legacyDb)).toEqual([]);
 

@@ -30,7 +30,6 @@ import type {
   MoodsUpdateRequest,
   ParsingRulesUpdateRequest,
   RagGenerateRequest,
-  RagOllamaConfig,
   UpdateEntityRequest,
   UpdateLifeEventRequest,
   UpdateRagPresetRequest,
@@ -55,7 +54,6 @@ import {
   ingestCsvText,
   reparseAllEntries,
 } from "../../server/src/ingestion/ingestService.js";
-import { getRagEmbeddingsStatus } from "../../server/src/rag/ragVectorStore.js";
 import {
   addBlocklistEntry,
   addEntityAlias,
@@ -97,11 +95,9 @@ import {
   createRagPreset,
   deleteRagPreset,
   generateRagPrompt,
-  getRagOllamaConfig,
   listRagPresets,
   planRagQuery,
   sanitizeRagPlan,
-  setRagOllamaConfig,
   updateRagPreset,
 } from "../../server/src/repositories/ragRepository.js";
 import {
@@ -939,9 +935,6 @@ async function handleRpc(
       });
     }
 
-    case "ragEmbeddingsStatus":
-      return getRagEmbeddingsStatus(requireDb(), null);
-
     case "ragPresets":
       return { presets: listRagPresets(requireDb()) };
 
@@ -957,15 +950,6 @@ async function handleRpc(
 
     case "deleteRagPreset":
       return deleteRagPreset(requireDb(), Number(p.id));
-
-    case "ragOllamaConfig":
-      return getRagOllamaConfig(requireDb());
-
-    case "updateRagOllamaConfig":
-      return setRagOllamaConfig(
-        requireDb(),
-        (p.body ?? {}) as Partial<RagOllamaConfig>,
-      );
 
     default:
       throw new HttpDomainError(

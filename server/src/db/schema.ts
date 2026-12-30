@@ -8,6 +8,7 @@ import {
   SCHEMA_VERSION_PHASE3_WIKI,
   SCHEMA_VERSION_PHASE3B_EVENT_ALIASES,
   SCHEMA_VERSION_PHASE4_RAG,
+  SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
 } from "../../../shared/constants.js";
 import { countWords } from "../../../shared/moodMath.js";
 
@@ -436,6 +437,12 @@ CREATE INDEX IF NOT EXISTS idx_rag_embeddings_type_model ON rag_embeddings(targe
 CREATE INDEX IF NOT EXISTS idx_rag_presets_updated ON rag_query_presets(updated_at DESC);
 `;
 
+export const MIGRATION_006_REMOVE_SEMANTIC_OLLAMA = `
+DROP TABLE IF EXISTS rag_embeddings;
+DELETE FROM app_settings WHERE key = 'rag_ollama_config';
+DELETE FROM background_jobs WHERE kind = 'rag_embed';
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE1,
@@ -470,6 +477,10 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE4_RAG,
     sql: MIGRATION_005_RAG_GENERATOR,
+  },
+  {
+    version: SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
+    sql: MIGRATION_006_REMOVE_SEMANTIC_OLLAMA,
   },
 ];
 

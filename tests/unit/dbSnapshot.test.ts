@@ -54,7 +54,7 @@ describe("sync/dbSnapshot unit tests", () => {
       expect(snap.entryCount).toBe(1);
       expect(snap.sizeBytes).toBeGreaterThan(0);
       expect(snap.sha256).toHaveLength(64);
-      expect(snap.schemaVersion).toBe("005_rag_generator");
+      expect(snap.schemaVersion).toBe("006_remove_semantic_and_ollama");
 
       // Live DB still retains its background_jobs row
       const liveJobs = db

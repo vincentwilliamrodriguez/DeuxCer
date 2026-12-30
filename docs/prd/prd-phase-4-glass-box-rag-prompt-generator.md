@@ -12,9 +12,9 @@
 
 ## 1. Introduction / Overview
 
-Even with an Analytics Dashboard, FTS5 Explorer, Entities, and Personal Wiki, users often want to ask open-ended reflective questions across years of journals using powerful external AI tools (ChatGPT, Claude, Gemini, or local Ollama) — without paying for API keys, locking themselves into a black-box chatbot, or uploading their entire multi-year diary export every time.
+Even with an Analytics Dashboard, FTS5 Explorer, Entities, and Personal Wiki, users often want to ask open-ended reflective questions across years of journals using powerful external AI tools (ChatGPT, Claude, or Gemini) — without paying for API keys, locking themselves into a black-box chatbot, or uploading their entire multi-year diary export every time.
 
-Phase 4 introduces a **zero-key, Glass-Box RAG Prompt Generator** accessible from any tab via a fixed bottom-right floating **`Ask`** button. Users type a question, inspect and edit the exact **Retrieval Plan** (keywords, entities/events/wiki pages, dates/ranges), optionally fuse semantic similarity over lightweight local embeddings with FTS5 + 1-hop journal cross-references + stats snapshot + Wiki-First compression, preview and curate every retrieved snippet, and copy one clean, grounded prompt ready for any AI.
+Phase 4 introduces a **100% offline, zero-key, Glass-Box RAG Prompt Generator** accessible from any tab via a fixed bottom-right floating **`Ask`** button. Users type a question, inspect and edit the exact **Retrieval Plan** (keywords, entities/events/wiki pages, dates/ranges via shared `PromptContextChips`), combine bullet-level FTS5 + 1-hop journal cross-references + stats snapshot + Wiki-First compression, preview and curate every retrieved snippet via shared `PromptEvidencePreview`, and copy one clean, grounded prompt ready for any AI. *(Optional Ollama expansion and semantic vector search were removed in migration `006_remove_semantic_and_ollama` to keep the app lean, fast, and 100% offline; Phase 2 ONNX Run NER remains intact.)*
 
 ---
 
@@ -93,11 +93,11 @@ Phase 4 introduces a **zero-key, Glass-Box RAG Prompt Generator** accessible fro
 ## 4. Functional Requirements
 
 - **FR-RAG-01:** Fixed bottom-right floating `Ask` button opening the Glass-Box RAG Prompt Generator modal + Saved Query Presets (zero chat threads, zero reply paste-back, zero cloud API keys).
-- **FR-RAG-02:** Instant `< 15 ms` deterministic editable Retrieval Plan from a multi-line auto-resizing question `<textarea>` (Keywords, Entities/Life Events/Wiki Pages, natural-language Dates/Ranges; no Mood or bullet-type filters) + optional `Expand with Local Ollama`.
-- **FR-RAG-03:** Optional additive `005_rag_generator` day-level + Wiki `Float32Array` embeddings (`all-MiniLM-L6-v2` with `local-hash-v1` fallback), async `rag_embed` job + incremental Daylio sync indexing, and Reciprocal Rank Fusion Hybrid search.
+- **FR-RAG-02:** Instant `< 15 ms` deterministic editable Retrieval Plan from a multi-line auto-resizing question `<textarea>` (with slim dark-green scrollbar) via shared `PromptContextChips` (Keywords, Entities/Life Events/Wiki Pages, natural-language Dates/Ranges; no Mood or bullet-type filters).
+- **FR-RAG-03:** 100% offline deterministic retrieval (SQLite FTS5 + Entities/Aliases + Life Events + Dates). *Migration `006_remove_semantic_and_ollama` removed `rag_embeddings`, `rag_embed` jobs, Ollama expansion, and the Settings `RAG & AI` tab.*
 - **FR-RAG-04:** 1-hop bidirectional journal cross-reference following (`shared/journalDateRefs.ts`), toggleable Stats Snapshot, Wiki-First Compression, and genuine conversational Answering Guidelines.
-- **FR-RAG-05:** Reused always-expanded packing controls (default `Bullet Cap = All`, Focused vs. Full Bullets, `Full Days`, `Pin Full Date`, live token meter, one-click Copy Prompt).
-- **FR-RAG-06:** Collapsible Retrieved Evidence Preview with match-reason badges, Day Reader jump links, and 1-click Exclude / Full Day pin controls.
+- **FR-RAG-05:** Shared `PromptPackingBar` always-expanded packing controls (default `Bullet Cap = All`, Focused vs. Full Bullets, `Full Days`, `Pin Full Date`, wrapping non-overflowing live token meter, one-click Copy Prompt).
+- **FR-RAG-06:** Shared collapsible `PromptEvidencePreview` with match-reason badges (`Keyword`, `Entity`, `Life Event`, `Cross-Ref`), Day Reader jump links, and 1-click Exclude / Full Day pin controls.
 
 ---
 

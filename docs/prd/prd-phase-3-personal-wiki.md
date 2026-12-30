@@ -73,7 +73,7 @@ Phase 3 adds an opt-in, Wikipedia-style **Personal Wiki** attached directly to D
 - [x] Template section headings support toggling, ad-hoc custom heading addition, **drag-and-drop reordering**, and **keyboard `←`/`→` reordering**.
 - [x] Persistent global **Custom Instructions** (`wiki_custom_prompt_instructions`) editable in both modal and Settings → **Wiki**.
 - [x] Prompt explicitly forbids journal tracking meta-stats in prose/Info, forbids links or dates inside `Info`, forbids tables/HTML/footnotes/images/backticked tokens, encourages blockquotes/callouts/lists, and enforces tight post-punctuation `[YYYY-MM-DD][YYYY-MM-DD]` citations.
-- [x] Packing controls expose **Bullet Cap** (`25 / 50 / 100 / All`, default **`All`**), optional Date Range, **Focused Excerpts vs. Full Bullets**, **Full Days** (`0 / 5 / 10 / 20`, default `10`) + **Pin Full Date**, and a live token meter.
+- [x] Packing controls share `PromptContextChips` (collapsible extra keywords, entities, life events, reference Wiki pages, date ranges, and 1-hop cross-references), `PromptPackingBar` (**Bullet Cap** `25 / 50 / 100 / All`, default **`All`**, optional Date Range, **Focused Excerpts vs. Full Bullets**, **Full Days** `0 / 5 / 10 / 20`, default `10`, **Pin Full Date**, and a wrapping non-overflowing live token meter), and `PromptEvidencePreview` (exclude bullets, pin full days, click dates to open Day Reader).
 - [x] Uses Chronological Strata + Salience Ranking when capped and Hybrid Excerpting (`<= 350 chars` verbatim; long `Main Thought` trimmed to `±1–2` sentence windows around mentions).
 - [x] Typecheck and tests pass.
 - [x] Verify in browser: Modal packing controls, template reorder, and token meter update accurately.

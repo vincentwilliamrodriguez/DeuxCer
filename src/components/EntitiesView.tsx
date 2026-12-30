@@ -1475,7 +1475,7 @@ export function EntitiesView({
                           : "All aliases, mentions, and links will be moved to the target entity and the source entity will be removed."}
                     </div>
                   </div>
-                  <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                  <div className="dc-alert-actions">
                     <button
                       type="button"
                       className="dc-btn dc-btn-secondary dc-btn-xs"

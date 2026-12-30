@@ -400,13 +400,15 @@ export function DayReaderDrawer({
                 )}
               </div>
               {onRetry && (
-                <button
-                  type="button"
-                  className="dc-btn dc-btn-secondary dc-btn-sm"
-                  onClick={onRetry}
-                >
-                  Retry
-                </button>
+                <div className="dc-alert-actions">
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-secondary dc-btn-sm"
+                    onClick={onRetry}
+                  >
+                    Retry
+                  </button>
+                </div>
               )}
             </div>
           )}

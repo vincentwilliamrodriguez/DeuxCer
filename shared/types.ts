@@ -676,7 +676,7 @@ export type CleanupActionType = (typeof CLEANUP_ACTION_TYPES)[number];
 export type CleanupConfidence = (typeof CLEANUP_CONFIDENCE_LEVELS)[number];
 export type LifeEventCategory = (typeof LIFE_EVENT_CATEGORIES)[number];
 
-export type BackgroundJobKind = "ner_extract" | "rag_embed";
+export type BackgroundJobKind = "ner_extract";
 export type BackgroundJobStatus =
   | "queued"
   | "running"
@@ -1404,6 +1404,13 @@ export interface WikiPromptRelayGenerateRequest {
   pinnedDates?: string[];
   dateFrom?: string;
   dateTo?: string;
+  extraKeywords?: string[];
+  extraEntityIds?: number[];
+  extraLifeEventIds?: number[];
+  extraWikiPageIds?: number[];
+  extraDateRanges?: RagDateRange[];
+  includeCrossRefs?: boolean;
+  excludedBulletIds?: number[];
 }
 
 export interface WikiPromptRelayHeaderStats {
@@ -1434,6 +1441,9 @@ export interface WikiPromptRelayGenerateResponse {
   };
   mode: "full" | "incremental";
   customInstructionsApplied: boolean;
+  evidenceItems?: RagEvidenceItem[];
+  excludedCount?: number;
+  crossRefBulletsCount?: number;
 }
 
 export interface WikiDiffLine {
@@ -1470,9 +1480,7 @@ export interface WikiPromptRelayPreviewResponse {
 // ---------------------------------------------------------------------------
 
 export type RagMatchReason = (typeof RAG_MATCH_REASONS)[number];
-export type RagRetrievalMode = "fts" | "hybrid";
-export type RagEmbedScope = "new_only" | "all";
-export type RagEmbedEngine = "auto" | "onnx" | "deterministic";
+export type RagRetrievalMode = "fts";
 
 export interface RagDateRange {
   from: string;
@@ -1519,8 +1527,6 @@ export interface RagPlanResponse {
   resolvedEntities: RagPlanEntityChip[];
   resolvedLifeEvents: RagPlanLifeEventChip[];
   resolvedWikiPages: RagPlanWikiPageChip[];
-  suggestedWikiPages: RagPlanWikiPageChip[];
-  embeddingsAvailable: boolean;
   planningMs: number;
   catalog: {
     entities: RagPlanEntityChip[];
@@ -1528,34 +1534,6 @@ export interface RagPlanResponse {
     wikiPages: RagPlanWikiPageChip[];
     moodNames: string[];
   };
-}
-
-export interface RagOllamaConfig {
-  baseUrl: string;
-  model: string;
-  enabled: boolean;
-}
-
-export interface RagOllamaTestRequest {
-  baseUrl: string;
-  model?: string;
-}
-
-export interface RagOllamaTestResponse {
-  ok: boolean;
-  message: string;
-  availableModels?: string[];
-}
-
-export interface RagOllamaExpandRequest {
-  question: string;
-  currentPlan: RagRetrievalPlan;
-}
-
-export interface RagOllamaExpandResponse {
-  suggestedKeywords: string[];
-  suggestedWikiPageIds: number[];
-  modelUsed: string;
 }
 
 export interface RagPresetOptions {
@@ -1629,22 +1607,6 @@ export interface RagPromptGenerateResponse {
   evidenceItems: RagEvidenceItem[];
   excludedCount: number;
   retrievalMode: RagRetrievalMode;
-}
-
-export interface RagEmbeddingsStatusResponse {
-  modelName: string;
-  dimensions: number;
-  dayVectorsCount: number;
-  wikiVectorsCount: number;
-  totalDays: number;
-  totalWikiPages: number;
-  lastIndexedAt: string | null;
-  activeJob: BackgroundJobRecord | null;
-}
-
-export interface RagEmbedJobRequest {
-  scope?: RagEmbedScope;
-  engine?: RagEmbedEngine;
 }
 
 export interface RagQueryPresetRecord {

@@ -2,26 +2,32 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   DataMode,
   MoodMode,
+  RagPlanResponse,
   WikiExcerptMode,
   WikiPageDetailResponse,
   WikiPromptRelayGenerateResponse,
   WikiPromptRelayPreviewResponse,
 } from "../../shared/types.js";
 import {
-  WIKI_BULLET_CAPS,
   WIKI_DEFAULT_FULL_DAY_LIMIT,
-  WIKI_FULL_DAY_LIMITS,
   WIKI_TEMPLATE_GROUPS,
 } from "../../shared/constants.js";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap.js";
 import {
   fetchWikiSettings,
   generateWikiPromptRelayApi,
+  planRagQueryApi,
   previewWikiPromptRelayApi,
   updateWikiPageApi,
   updateWikiSettingsApi,
 } from "../api/client.js";
 import { Icon } from "./Icon.js";
+import {
+  PromptContextChips,
+  type PromptContextValue,
+} from "./prompt/PromptContextChips.js";
+import { PromptPackingBar } from "./prompt/PromptPackingBar.js";
+import { PromptEvidencePreview } from "./prompt/PromptEvidencePreview.js";
 
 interface SectionChipItem {
   id: string;
@@ -47,6 +53,7 @@ export interface WikiPromptRelayModalProps {
   initialRelayMode: "full" | "incremental";
   mode: DataMode;
   moodMode: MoodMode;
+  onOpenDate?: (isoDate: string) => void;
   onClose: () => void;
   onApplied: (updated: WikiPageDetailResponse) => void;
 }
@@ -63,12 +70,21 @@ function getInitialTemplateGroup(detail: WikiPageDetailResponse) {
   return WIKI_TEMPLATE_GROUPS[0]!;
 }
 
+const EMPTY_EXTRA_CONTEXT: PromptContextValue = {
+  keywords: [],
+  entityIds: [],
+  lifeEventIds: [],
+  wikiPageIds: [],
+  dateRanges: [],
+};
+
 export function WikiPromptRelayModal({
   open,
   pageDetail,
   initialRelayMode,
   mode,
   moodMode,
+  onOpenDate,
   onClose,
   onApplied,
 }: WikiPromptRelayModalProps) {
@@ -89,16 +105,25 @@ export function WikiPromptRelayModal({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
-  // Evidence controls
+  // Shared packing + extra context controls
   const [bulletCap, setBulletCap] = useState<number | "all">("all");
   const [excerptMode, setExcerptMode] = useState<WikiExcerptMode>("focused");
   const [fullDayLimit, setFullDayLimit] = useState<number>(
     WIKI_DEFAULT_FULL_DAY_LIMIT,
   );
   const [pinnedDates, setPinnedDates] = useState<string[]>([]);
-  const [pinDateInput, setPinDateInput] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [extraContext, setExtraContext] =
+    useState<PromptContextValue>(EMPTY_EXTRA_CONTEXT);
+  const [includeCrossRefs, setIncludeCrossRefs] = useState(false);
+  const [excludedBulletIds, setExcludedBulletIds] = useState<number[]>([]);
+  const [catalog, setCatalog] = useState<RagPlanResponse["catalog"]>({
+    entities: [],
+    lifeEvents: [],
+    wikiPages: [],
+    moodNames: [],
+  });
 
   // Persistent global Custom Instructions
   const [showInstructions, setShowInstructions] = useState(false);
@@ -144,7 +169,6 @@ export function WikiPromptRelayModal({
     onEscape: requestClose,
   });
 
-  // Reset modal state on open
   useEffect(() => {
     if (!open) {
       setResetGeneration(0);
@@ -165,9 +189,11 @@ export function WikiPromptRelayModal({
     setExcerptMode("focused");
     setFullDayLimit(WIKI_DEFAULT_FULL_DAY_LIMIT);
     setPinnedDates([]);
-    setPinDateInput("");
     setDateFrom("");
     setDateTo("");
+    setExtraContext(EMPTY_EXTRA_CONTEXT);
+    setIncludeCrossRefs(false);
+    setExcludedBulletIds([]);
     setRawPaste("");
     setPreview(null);
     setErrorMsg(null);
@@ -182,6 +208,14 @@ export function WikiPromptRelayModal({
         if (res.customInstructions.trim()) {
           setShowInstructions(true);
         }
+      })
+      .catch(() => {
+        // non-fatal
+      });
+
+    planRagQueryApi("", mode)
+      .then((res) => {
+        setCatalog(res.catalog);
       })
       .catch(() => {
         // non-fatal
@@ -220,6 +254,25 @@ export function WikiPromptRelayModal({
               : undefined,
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
+          extraKeywords:
+            extraContext.keywords.length > 0 ? extraContext.keywords : undefined,
+          extraEntityIds:
+            extraContext.entityIds.length > 0 ? extraContext.entityIds : undefined,
+          extraLifeEventIds:
+            extraContext.lifeEventIds.length > 0
+              ? extraContext.lifeEventIds
+              : undefined,
+          extraWikiPageIds:
+            extraContext.wikiPageIds.length > 0
+              ? extraContext.wikiPageIds
+              : undefined,
+          extraDateRanges:
+            extraContext.dateRanges.length > 0
+              ? extraContext.dateRanges
+              : undefined,
+          includeCrossRefs: includeCrossRefs || undefined,
+          excludedBulletIds:
+            excludedBulletIds.length > 0 ? excludedBulletIds : undefined,
         },
         { moodMode, mode },
       );
@@ -245,11 +298,13 @@ export function WikiPromptRelayModal({
     pinnedDates,
     dateFrom,
     dateTo,
+    extraContext,
+    includeCrossRefs,
+    excludedBulletIds,
     moodMode,
     mode,
   ]);
 
-  // Regenerate live whenever controls or saved global instructions change (only after open reset)
   useEffect(() => {
     if (!open || resetGeneration === 0) return;
     void regeneratePrompt();
@@ -363,17 +418,20 @@ export function WikiPromptRelayModal({
     setDragOverIndex(null);
   }
 
-  function handleAddPinnedDate() {
-    const clean = pinDateInput.trim();
+  function handleTogglePinDate(isoDate: string) {
+    const clean = isoDate.trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return;
     setPinnedDates((prev) =>
-      prev.includes(clean) ? prev : [...prev, clean].sort(),
+      prev.includes(clean)
+        ? prev.filter((d) => d !== clean)
+        : [...prev, clean].sort(),
     );
-    setPinDateInput("");
   }
 
-  function handleRemovePinnedDate(date: string) {
-    setPinnedDates((prev) => prev.filter((d) => d !== date));
+  function handleExcludeBullet(bulletId: number) {
+    setExcludedBulletIds((prev) =>
+      prev.includes(bulletId) ? prev : [...prev, bulletId],
+    );
   }
 
   async function handleCopyPrompt() {
@@ -466,12 +524,18 @@ export function WikiPromptRelayModal({
   const instructionsDirty =
     customInstructions.trim() !== savedInstructions.trim();
 
+  const tokenSummaryText = generating
+    ? "Packing evidence…"
+    : generated
+      ? `Showing ${generated.includedBulletsCount} of ${generated.totalAvailableBullets} mentions${excerptMode === "focused" && generated.fullDaysCount > 0 ? ` · ${generated.fullDaysCount} full day${generated.fullDaysCount === 1 ? "" : "s"}` : ""} · ~${generated.estimatedTokens.toLocaleString()} est. tokens`
+      : "—";
+
   return (
     <div
       className="dc-modal-backdrop"
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
@@ -498,7 +562,7 @@ export function WikiPromptRelayModal({
           </button>
         </div>
 
-        <div className="dc-modal-body">
+        <div className="dc-modal-body dc-rag-body">
           {confirmCloseDirty && (
             <div className="dc-alert is-warning" role="alert">
               <div className="dc-alert-content">
@@ -506,23 +570,25 @@ export function WikiPromptRelayModal({
                   Discard your unapplied pasted AI draft?
                 </div>
               </div>
-              <button
-                type="button"
-                className="dc-btn dc-btn-danger dc-btn-xs"
-                onClick={() => {
-                  setConfirmCloseDirty(false);
-                  onClose();
-                }}
-              >
-                Discard &amp; Close
-              </button>
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary dc-btn-xs"
-                onClick={() => setConfirmCloseDirty(false)}
-              >
-                Keep Editing
-              </button>
+              <div className="dc-alert-actions">
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-danger dc-btn-xs"
+                  onClick={() => {
+                    setConfirmCloseDirty(false);
+                    onClose();
+                  }}
+                >
+                  Discard &amp; Close
+                </button>
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-btn-xs"
+                  onClick={() => setConfirmCloseDirty(false)}
+                >
+                  Keep Editing
+                </button>
+              </div>
             </div>
           )}
           {errorMsg && (
@@ -533,7 +599,7 @@ export function WikiPromptRelayModal({
             </div>
           )}
 
-          {/* Mode + Sections Config */}
+          {/* Wiki-specific Mode + Sections + Instructions */}
           <div className="dc-settings-section">
             <div className="dc-wiki-relay-top-controls">
               <div className="dc-wiki-relay-control-group">
@@ -615,10 +681,7 @@ export function WikiPromptRelayModal({
                       data-testid={`wiki-section-chip-${idx}`}
                       title="Drag to reorder section"
                     >
-                      <span
-                        className="dc-wiki-drag-handle"
-                        aria-hidden="true"
-                      >
+                      <span className="dc-wiki-drag-handle" aria-hidden="true">
                         <Icon name="gripVertical" size={11} />
                       </span>
                       <button
@@ -717,169 +780,6 @@ export function WikiPromptRelayModal({
               </div>
             )}
 
-            {/* Minimal Evidence Packing Controls + Live Token Meter */}
-            <div className="dc-wiki-evidence-bar">
-              <div className="dc-wiki-relay-control-group">
-                <span className="dc-field-label">Bullet Cap</span>
-                <div className="dc-segmented-group" role="group" aria-label="Bullet cap">
-                  {WIKI_BULLET_CAPS.map((cap) => (
-                    <button
-                      key={cap}
-                      type="button"
-                      className={`dc-segmented-btn is-accent${bulletCap === cap ? " is-active" : ""}`}
-                      onClick={() => setBulletCap(cap)}
-                      data-testid={`wiki-cap-${cap}`}
-                    >
-                      {cap}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className={`dc-segmented-btn is-accent${bulletCap === "all" ? " is-active" : ""}`}
-                    onClick={() => setBulletCap("all")}
-                    data-testid="wiki-cap-all"
-                  >
-                    All
-                  </button>
-                </div>
-              </div>
-
-              <div className="dc-wiki-relay-control-group">
-                <span className="dc-field-label">Excerpt Mode</span>
-                <div className="dc-segmented-group" role="group" aria-label="Excerpt mode">
-                  <button
-                    type="button"
-                    className={`dc-segmented-btn is-accent${excerptMode === "focused" ? " is-active" : ""}`}
-                    onClick={() => setExcerptMode("focused")}
-                    data-testid="wiki-excerpt-focused"
-                  >
-                    Focused Excerpts
-                  </button>
-                  <button
-                    type="button"
-                    className={`dc-segmented-btn is-accent${excerptMode === "full" ? " is-active" : ""}`}
-                    onClick={() => setExcerptMode("full")}
-                    data-testid="wiki-excerpt-full"
-                  >
-                    Full Bullets
-                  </button>
-                </div>
-              </div>
-
-              {excerptMode === "focused" && (
-                <>
-                  <div className="dc-wiki-relay-control-group">
-                    <span className="dc-field-label">Full Days</span>
-                    <div className="dc-segmented-group" role="group" aria-label="Auto full-text days">
-                      {WIKI_FULL_DAY_LIMITS.map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          className={`dc-segmented-btn is-accent${fullDayLimit === n ? " is-active" : ""}`}
-                          onClick={() => setFullDayLimit(n)}
-                          data-testid={`wiki-fulldays-${n}`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="dc-wiki-relay-control-group">
-                    <span className="dc-field-label">Pin Full Date</span>
-                    <div className="dc-inline-mini-form">
-                      <input
-                        type="date"
-                        className="dc-input dc-input-xs"
-                        aria-label="Pin full-text date"
-                        value={pinDateInput}
-                        onChange={(e) => setPinDateInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            handleAddPinnedDate();
-                          }
-                        }}
-                        data-testid="wiki-pin-date-input"
-                      />
-                      <button
-                        type="button"
-                        className="dc-btn dc-btn-secondary dc-btn-xs"
-                        disabled={!/^\d{4}-\d{2}-\d{2}$/.test(pinDateInput)}
-                        onClick={handleAddPinnedDate}
-                        data-testid="wiki-pin-date-btn"
-                      >
-                        Pin
-                      </button>
-                    </div>
-                    {pinnedDates.length > 0 && (
-                      <div className="dc-chip-row" style={{ marginTop: 4 }}>
-                        {pinnedDates.map((d) => (
-                          <span key={d} className="dc-badge dc-mono">
-                            {d}
-                            <button
-                              type="button"
-                              className="dc-entity-pill-x"
-                              aria-label={`Unpin date ${d}`}
-                              onClick={() => handleRemovePinnedDate(d)}
-                            >
-                              <Icon name="x" size={11} />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
-              <div className="dc-wiki-relay-control-group">
-                <span className="dc-field-label">Date Range (optional)</span>
-                <div className="dc-inline-mini-form">
-                  <input
-                    type="date"
-                    className="dc-input dc-input-xs"
-                    aria-label="Evidence date from"
-                    max={dateTo || undefined}
-                    value={dateFrom}
-                    onChange={(e) => setDateFrom(e.target.value)}
-                  />
-                  <span className="dc-muted-sm">→</span>
-                  <input
-                    type="date"
-                    className="dc-input dc-input-xs"
-                    aria-label="Evidence date to"
-                    min={dateFrom || undefined}
-                    value={dateTo}
-                    onChange={(e) => setDateTo(e.target.value)}
-                  />
-                  {(dateFrom || dateTo) && (
-                    <button
-                      type="button"
-                      className="dc-btn dc-btn-ghost dc-btn-xs"
-                      onClick={() => {
-                        setDateFrom("");
-                        setDateTo("");
-                      }}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div
-                className="dc-wiki-token-meter dc-mono"
-                data-testid="wiki-token-meter"
-              >
-                {generating
-                  ? "Packing evidence…"
-                  : generated
-                    ? `Showing ${generated.includedBulletsCount} of ${generated.totalAvailableBullets} mentions${excerptMode === "focused" && generated.fullDaysCount > 0 ? ` · ${generated.fullDaysCount} full day${generated.fullDaysCount === 1 ? "" : "s"}` : ""} · ~${generated.estimatedTokens.toLocaleString()} est. tokens`
-                    : "—"}
-              </div>
-            </div>
-
             {/* Persistent Global Custom Instructions */}
             <div className="dc-wiki-instructions-bar">
               <button
@@ -932,11 +832,98 @@ export function WikiPromptRelayModal({
             </div>
           </div>
 
+          {/* Shared Extra Context Chips (Collapsible) */}
+          <PromptContextChips
+            title="Extra Context (Keywords, Entities, Wiki Pages, Dates)"
+            value={extraContext}
+            catalog={catalog}
+            includeCrossRefs={includeCrossRefs}
+            onToggleCrossRefs={setIncludeCrossRefs}
+            onChange={setExtraContext}
+            lockedSubjectLabel={pageDetail.page.title}
+            excludeWikiPageId={pageDetail.page.id}
+            excludeEntityId={
+              pageDetail.page.targetType === "entity"
+                ? pageDetail.page.targetId
+                : undefined
+            }
+            excludeLifeEventId={
+              pageDetail.page.targetType === "life_event"
+                ? pageDetail.page.targetId
+                : undefined
+            }
+            collapsible
+            testIdPrefix="wiki"
+          />
+
+          {/* Shared Evidence Packing Bar + Wrapping Token Meter */}
+          <PromptPackingBar
+            bulletCap={bulletCap}
+            onBulletCapChange={setBulletCap}
+            excerptMode={excerptMode}
+            onExcerptModeChange={setExcerptMode}
+            fullDayLimit={fullDayLimit}
+            onFullDayLimitChange={setFullDayLimit}
+            pinnedDates={pinnedDates}
+            onTogglePinDate={handleTogglePinDate}
+            tokenSummaryText={tokenSummaryText}
+            testIdPrefix="wiki"
+            extraRow={
+              <div className="dc-rag-chip-row">
+                <span className="dc-rag-row-label">Date Range</span>
+                <div className="dc-rag-inline-add">
+                  <input
+                    type="date"
+                    className="dc-input dc-rag-date-input"
+                    aria-label="Evidence date from"
+                    max={dateTo || undefined}
+                    value={dateFrom}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                  />
+                  <span className="dc-muted-sm">→</span>
+                  <input
+                    type="date"
+                    className="dc-input dc-rag-date-input"
+                    aria-label="Evidence date to"
+                    min={dateFrom || undefined}
+                    value={dateTo}
+                    onChange={(e) => setDateTo(e.target.value)}
+                  />
+                  {(dateFrom || dateTo) && (
+                    <button
+                      type="button"
+                      className="dc-btn dc-btn-ghost dc-btn-xs"
+                      onClick={() => {
+                        setDateFrom("");
+                        setDateTo("");
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            }
+          />
+
+          {/* Shared Evidence Preview */}
+          <PromptEvidencePreview
+            items={generated?.evidenceItems ?? []}
+            excludedCount={excludedBulletIds.length}
+            crossRefBulletsCount={generated?.crossRefBulletsCount ?? 0}
+            pinnedDates={pinnedDates}
+            onOpenDate={onOpenDate}
+            onTogglePinDate={handleTogglePinDate}
+            onExcludeBullet={handleExcludeBullet}
+            onRestoreExcluded={() => setExcludedBulletIds([])}
+            testIdPrefix="wiki"
+          />
+
           {/* Step 1: Copy Generated Prompt */}
           <div className="dc-settings-section">
             <div className="dc-settings-section-head">
               <h3 className="dc-settings-section-title">
-                1. Copy Prompt for Your Web LLM / Ollama
+                1. Copy Prompt for Your Web LLM
               </h3>
               <button
                 type="button"
@@ -1010,7 +997,6 @@ export function WikiPromptRelayModal({
                 className="dc-wiki-diff-preview"
                 data-testid="wiki-diff-preview"
               >
-                {/* Info Diff Preview */}
                 <div
                   className="dc-wiki-info-diff-box"
                   data-testid="wiki-info-diff-preview"

@@ -69,13 +69,13 @@ Phase 2 adds **local Named Entity Recognition (NER)** with alias resolution, a *
 **Acceptance Criteria:**
 - [x] Entities directory is paginated for smooth performance on thousands of entities, with search aligned cleanly (right-aligned clear `×` button) and type/review-status filters.
 - [x] Detail view displays occurrence-aware mentions & active days, first/last seen dates, adjusted avg mood & lift vs. baseline, meaningfulness % & delta, top co-occurring entities & activities, and linked Life Events.
-- [x] Includes a **Daily Mention Timeline** calendar heatmap where clicking any active day opens the Day Reader Drawer.
+- [x] Includes a **Daily Mention Timeline** calendar heatmap with crisp cell/swatch outlines and unified `--dc-hm-cell`/`--dc-hm-gap` sizing (no vertical overlap on touch/mobile viewports); clicking any active day opens the Day Reader Drawer.
 - [x] Paginated **Mentioning Journal Bullets** list highlights matched canonical names and aliases inline and displays per-bullet `N×` occurrence badges; clicking a mentioning entry or daily heatmap cell opens the Day Reader Drawer with canonical name and alias mentions highlighted (and a dismissible highlight badge).
 - [x] Typecheck and tests pass.
 - [x] Verify in browser: Detail analytics, daily heatmap click-through, highlighting, and pagination render smoothly.
 
 ### US-P2-05: Zero-Key Entity Cleanup Prompt Relay
-**Description:** As a user, I want to clean up noisy or duplicate entities using ChatGPT, Claude, Gemini, or local Ollama via copy-paste without exposing full journals or storing API keys.
+**Description:** As a user, I want to clean up noisy or duplicate entities using ChatGPT, Claude, or Gemini via copy-paste without exposing full journals or storing API keys.
 
 **Acceptance Criteria:**
 - [x] Pre-filters obvious noise locally (exact case/whitespace variants, weekdays, months, pure numbers) and clusters look-alike candidates next to existing reviewed canonicals.

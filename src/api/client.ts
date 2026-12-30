@@ -57,14 +57,7 @@ import type {
   NerJobRequest,
   ParsingRulesResponse,
   ParsingRulesUpdateRequest,
-  RagEmbedJobRequest,
-  RagEmbeddingsStatusResponse,
   RagGenerateRequest,
-  RagOllamaConfig,
-  RagOllamaExpandRequest,
-  RagOllamaExpandResponse,
-  RagOllamaTestRequest,
-  RagOllamaTestResponse,
   RagPlanResponse,
   RagPromptGenerateResponse,
   RagQueryPresetRecord,
@@ -92,7 +85,7 @@ import type { WorkerRpcMethod } from "../local/workerProtocol.js";
 
 const API_BASE = "/api/deuxcer";
 
-// Tracks server-side heavy jobs (`ner_extract`, `rag_embed`) that need an OPFS pull upon completion.
+// Tracks server-side heavy jobs (`ner_extract`) that need an OPFS pull upon completion.
 // Runs a lightweight background poller per job so closing Settings/Ask/Entities modals mid-job
 // still pulls the updated server snapshot back into OPFS automatically.
 const pendingHeavyJobIds = new Set<string>();
@@ -1844,30 +1837,6 @@ export function planRagQueryApi(
   );
 }
 
-export async function expandRagPlanWithOllamaApi(
-  body: RagOllamaExpandRequest,
-  mode: DataMode = "live",
-): Promise<RagOllamaExpandResponse> {
-  if (!localEngine.getStatus().isOnline) {
-    throw toApiClientError({
-      code: "SOURCE_UNREACHABLE",
-      title: "Offline — Ollama expansion unavailable",
-      message: "Remote Ollama query expansion requires a network connection.",
-      steps: ["Reconnect to your network and try again."],
-      httpStatusHint: 503,
-    } satisfies ActionableError);
-  }
-  const params = new URLSearchParams();
-  appendIfDefined(params, "mode", mode);
-  return requestEnvelope<RagOllamaExpandResponse>(
-    `${API_BASE}/rag/plan/ollama-expand?${params.toString()}`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    },
-  );
-}
-
 export function generateRagPromptApi(
   body: RagGenerateRequest,
   mode: DataMode = "live",
@@ -1886,50 +1855,6 @@ export function generateRagPromptApi(
       signal,
     },
   );
-}
-
-export function fetchRagEmbeddingsStatus(
-  mode: DataMode = "live",
-): Promise<RagEmbeddingsStatusResponse> {
-  if (
-    useLocalLive(mode) &&
-    (pendingHeavyJobIds.size === 0 || !localEngine.getStatus().isOnline)
-  ) {
-    return runLocalRpc<RagEmbeddingsStatusResponse>("ragEmbeddingsStatus");
-  }
-  const params = new URLSearchParams();
-  appendIfDefined(params, "mode", mode);
-  return requestEnvelope<RagEmbeddingsStatusResponse>(
-    `${API_BASE}/rag/embeddings/status?${params.toString()}`,
-  );
-}
-
-export async function startRagEmbeddingsIndexApi(
-  body: RagEmbedJobRequest = {},
-): Promise<BackgroundJobRecord> {
-  // Online Heavy-Action Bridge: flush OPFS -> server ONNX/hash indexing -> pull updated vectors into OPFS
-  if (localEngine.isLocalPrimaryActive()) {
-    try {
-      await localEngine.flushBeforeHeavyAction("Semantic embedding re-indexing");
-    } catch (err) {
-      throw toApiClientError(err);
-    }
-  }
-  const job = await requestEnvelope<BackgroundJobRecord>(
-    `${API_BASE}/rag/embeddings/index`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    },
-  );
-  if (localEngine.isLocalPrimaryActive()) {
-    if (job.status === "completed") {
-      await localEngine.pullAfterHeavyAction().catch(() => {});
-    } else {
-      trackPendingHeavyJob(job);
-    }
-  }
-  return job;
 }
 
 export function fetchRagPresets(
@@ -1994,52 +1919,5 @@ export function deleteRagPresetApi(
   return requestEnvelope<{ deletedId: number }>(
     `${API_BASE}/rag/presets/${id}`,
     { method: "DELETE" },
-  );
-}
-
-export function fetchRagOllamaConfig(
-  mode: DataMode = "live",
-): Promise<RagOllamaConfig> {
-  if (useLocalLive(mode)) {
-    return runLocalRpc<RagOllamaConfig>("ragOllamaConfig");
-  }
-  const qs = mode === "demo" ? "?mode=demo" : "";
-  return requestEnvelope<RagOllamaConfig>(`${API_BASE}/rag/ollama-config${qs}`);
-}
-
-export function updateRagOllamaConfigApi(
-  body: Partial<RagOllamaConfig>,
-): Promise<RagOllamaConfig> {
-  if (useLocalLive("live")) {
-    return runLocalRpc<RagOllamaConfig>(
-      "updateRagOllamaConfig",
-      { body },
-      { isMutation: true },
-    );
-  }
-  return requestEnvelope<RagOllamaConfig>(`${API_BASE}/rag/ollama-config`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
-}
-
-export async function testRagOllamaConfigApi(
-  body: RagOllamaTestRequest,
-): Promise<RagOllamaTestResponse> {
-  if (!localEngine.getStatus().isOnline) {
-    throw toApiClientError({
-      code: "SOURCE_UNREACHABLE",
-      title: "Offline — Ollama test unavailable",
-      message: "Testing a remote Ollama server requires a network connection.",
-      steps: ["Reconnect to your network and try again."],
-      httpStatusHint: 503,
-    } satisfies ActionableError);
-  }
-  return requestEnvelope<RagOllamaTestResponse>(
-    `${API_BASE}/rag/ollama-config/test`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    },
   );
 }

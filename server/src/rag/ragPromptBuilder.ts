@@ -446,7 +446,7 @@ export function buildRagPromptResponse(
 
   // Active Retrieval Plan summary
   const planNotes: string[] = [
-    `Mode: ${retrieval.retrievalMode === "hybrid" ? "Hybrid (FTS5 + Semantic RRF)" : "FTS5 Keyword + Entities"}`,
+    "Mode: FTS5 Keyword + Entities",
   ];
   if (plan.keywords.length > 0) {
     planNotes.push(`Keywords: ${plan.keywords.join(", ")}`);

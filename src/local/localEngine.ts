@@ -8,7 +8,7 @@
  * - Automatic Last-Write-Wins (LWW) sync on `online`, `visibilitychange`, and
  *   ~15s idle after local writes (coalesced immediate push in local single-DB mode)
  * - Quiet 1-copy rolling safety snapshot (`prev.db` in OPFS + `deuxcer-backup-prev.db.gz` in Drive)
- * - Online heavy-action bridge (`Run NER`, `Re-index Embeddings`, `Sync Daylio Drive Folder`)
+ * - Online heavy-action bridge (`Run NER`, `Sync Daylio Drive Folder`)
  */
 
 import { CLOUD_SYNC_DEBOUNCE_MS } from "../../shared/constants.js";
@@ -1050,8 +1050,8 @@ class LocalFirstEngine {
 
   /**
    * Online Heavy-Action Bridge Step 1:
-   * Before invoking server-side ONNX NER, Semantic Embedding Re-Indexing, or
-   * Daylio Drive CSV fetch, verify connectivity and flush any pending OPFS writes.
+   * Before invoking server-side ONNX NER or Daylio Drive CSV fetch,
+   * verify connectivity and flush any pending OPFS writes.
    */
   public async flushBeforeHeavyAction(actionLabel: string): Promise<void> {
     if (!this.isOnline) {
@@ -1072,7 +1072,7 @@ class LocalFirstEngine {
   /**
    * Online Heavy-Action Bridge Step 3:
    * Pull the server's updated SQLite snapshot back into OPFS after a server-side
-   * job (`ner_extract`, `rag_embed`) or Drive CSV fetch / cloud restore completes.
+   * job (`ner_extract`) or Drive CSV fetch / cloud restore completes.
    */
   public async pullAfterHeavyAction(): Promise<void> {
     if (!this.isLocalPrimaryActive() || !this.isOnline) return;

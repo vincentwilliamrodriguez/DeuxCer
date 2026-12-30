@@ -5,7 +5,6 @@ import type { BackgroundJobRecord } from "../../../shared/types.js";
 import { hashGoogleSub } from "../auth/crypto.js";
 import type { NerModelAdapter } from "../entities/nerExtractor.js";
 import { createJobRunner, type AsyncJobRunner } from "../jobs/index.js";
-import type { RagEmbeddingAdapter } from "../rag/ragEmbeddings.js";
 import { initializeDatabase } from "./connection.js";
 
 export interface UserTenantHandle {
@@ -21,7 +20,6 @@ export interface UserDbManagerOptions {
   maxOpen?: number;
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
   onJobCompleted?: (userId: string, job: BackgroundJobRecord) => void;
 }
 
@@ -30,7 +28,6 @@ export class UserDbManager {
   private readonly maxOpen: number;
   private readonly now: () => Date;
   private readonly nerAdapter?: NerModelAdapter;
-  private readonly embeddingAdapter?: RagEmbeddingAdapter;
   private readonly onJobCompleted?: (
     userId: string,
     job: BackgroundJobRecord,
@@ -45,7 +42,6 @@ export class UserDbManager {
     this.maxOpen = Math.max(4, options.maxOpen ?? 24);
     this.now = options.now ?? (() => new Date());
     this.nerAdapter = options.nerAdapter;
-    this.embeddingAdapter = options.embeddingAdapter;
     this.onJobCompleted = options.onJobCompleted;
     fs.mkdirSync(this.usersRootDir, { recursive: true });
   }
@@ -85,7 +81,6 @@ export class UserDbManager {
     const jobRunner = createJobRunner(db, {
       now: this.now,
       nerAdapter: this.nerAdapter,
-      embeddingAdapter: this.embeddingAdapter,
       onJobCompleted: (job) => {
         this.onJobCompleted?.(userId, job);
       },
@@ -143,7 +138,7 @@ export class UserDbManager {
     let prevSnapshotTempPath: string | null = null;
     if (existing) {
       // Cancel any running jobs before closing DB handle
-      for (const kind of ["ner_extract", "rag_embed"] as const) {
+      for (const kind of ["ner_extract"] as const) {
         const active = existing.jobRunner.getActiveJobByKind(kind);
         if (active) {
           try {
@@ -264,8 +259,7 @@ export class UserDbManager {
     if (!handle) return;
     if (
       this.locks.has(userId) ||
-      handle.jobRunner.getActiveJobByKind("ner_extract") ||
-      handle.jobRunner.getActiveJobByKind("rag_embed")
+      handle.jobRunner.getActiveJobByKind("ner_extract")
     ) {
       return;
     }
@@ -307,8 +301,7 @@ export class UserDbManager {
       if (this.pool.size < this.maxOpen) break;
       if (
         this.locks.has(userId) ||
-        handle.jobRunner.getActiveJobByKind("ner_extract") ||
-        handle.jobRunner.getActiveJobByKind("rag_embed")
+        handle.jobRunner.getActiveJobByKind("ner_extract")
       ) {
         continue;
       }

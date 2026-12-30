@@ -1,44 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  BackgroundJobRecord,
   DataMode,
   MoodMode,
-  RagEmbeddingsStatusResponse,
-  RagOllamaConfig,
-  RagPlanEntityChip,
-  RagPlanLifeEventChip,
   RagPlanResponse,
-  RagPlanWikiPageChip,
   RagPromptGenerateResponse,
   RagQueryPresetRecord,
   RagRetrievalPlan,
   WikiExcerptMode,
 } from "../../shared/types.js";
-import {
-  BULLET_TYPE_LABELS,
-  ENTITY_TYPE_LABELS,
-  RAG_DEFAULT_FULL_DAY_LIMIT,
-  RAG_MATCH_REASON_LABELS,
-  WIKI_BULLET_CAPS,
-  WIKI_FULL_DAY_LIMITS,
-} from "../../shared/constants.js";
+import { RAG_DEFAULT_FULL_DAY_LIMIT } from "../../shared/constants.js";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap.js";
 import { DropdownSelect } from "./DropdownSelect.js";
 import {
-  cancelJob,
   createRagPresetApi,
   deleteRagPresetApi,
-  expandRagPlanWithOllamaApi,
-  fetchJobStatus,
-  fetchRagEmbeddingsStatus,
-  fetchRagOllamaConfig,
   fetchRagPresets,
   generateRagPromptApi,
   planRagQueryApi,
-  startRagEmbeddingsIndexApi,
   updateRagPresetApi,
 } from "../api/client.js";
 import { Icon } from "./Icon.js";
+import {
+  PromptContextChips,
+  type PromptContextValue,
+} from "./prompt/PromptContextChips.js";
+import { PromptPackingBar } from "./prompt/PromptPackingBar.js";
+import { PromptEvidencePreview } from "./prompt/PromptEvidencePreview.js";
 
 export interface AskRagModalProps {
   open: boolean;
@@ -49,7 +36,6 @@ export interface AskRagModalProps {
   isTopLayer: boolean;
   onClose: () => void;
   onOpenDate: (isoDate: string) => void;
-  onOpenRagSettings: () => void;
 }
 
 const EMPTY_PLAN: RagRetrievalPlan = {
@@ -64,11 +50,9 @@ export function AskRagModal({
   open,
   mode,
   moodMode,
-  isOnline = true,
   isTopLayer,
   onClose,
   onOpenDate,
-  onOpenRagSettings,
 }: AskRagModalProps) {
   const isDemo = mode === "demo";
 
@@ -78,7 +62,6 @@ export function AskRagModal({
   const [hasPlanned, setHasPlanned] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [planningMs, setPlanningMs] = useState<number | null>(null);
-  const [suggestedWikiPages, setSuggestedWikiPages] = useState<RagPlanWikiPageChip[]>([]);
   const [catalog, setCatalog] = useState<RagPlanResponse["catalog"]>({
     entities: [],
     lifeEvents: [],
@@ -86,13 +69,7 @@ export function AskRagModal({
     moodNames: [],
   });
 
-  // Inline chip-add inputs
-  const [keywordInput, setKeywordInput] = useState("");
-  const [rangeFromInput, setRangeFromInput] = useState("");
-  const [rangeToInput, setRangeToInput] = useState("");
-  const [pinDateInput, setPinDateInput] = useState("");
-
-  // Context toggles & reused Wiki Prompt Relay packing controls
+  // Context toggles & shared packing controls
   const [includeCrossRefs, setIncludeCrossRefs] = useState(true);
   const [includeStatsSnapshot, setIncludeStatsSnapshot] = useState(true);
   const [wikiFirstCompression, setWikiFirstCompression] = useState(true);
@@ -102,8 +79,7 @@ export function AskRagModal({
   const [pinnedDates, setPinnedDates] = useState<string[]>([]);
   const [excludedBulletIds, setExcludedBulletIds] = useState<number[]>([]);
 
-  // Evidence preview & generated prompt state
-  const [evidenceExpanded, setEvidenceExpanded] = useState(false);
+  // Generated prompt state
   const [generated, setGenerated] = useState<RagPromptGenerateResponse | null>(null);
   const [generating, setGenerating] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "fallback">("idle");
@@ -115,12 +91,6 @@ export function AskRagModal({
   const [confirmDeletePreset, setConfirmDeletePreset] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState("");
   const [savingPreset, setSavingPreset] = useState(false);
-
-  // Embeddings & Optional Local Ollama state
-  const [embedStatus, setEmbedStatus] = useState<RagEmbeddingsStatusResponse | null>(null);
-  const [activeEmbedJob, setActiveEmbedJob] = useState<BackgroundJobRecord | null>(null);
-  const [ollamaConfig, setOllamaConfig] = useState<RagOllamaConfig | null>(null);
-  const [expandingOllama, setExpandingOllama] = useState(false);
 
   // Inline feedback
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -152,38 +122,14 @@ export function AskRagModal({
     },
   });
 
-  // Lookup maps from catalog for chip labels
-  const entityMap = useMemo(() => {
-    const m = new Map<number, RagPlanEntityChip>();
-    for (const e of catalog.entities) m.set(e.id, e);
-    return m;
-  }, [catalog.entities]);
-
-  const lifeEventMap = useMemo(() => {
-    const m = new Map<number, RagPlanLifeEventChip>();
-    for (const ev of catalog.lifeEvents) m.set(ev.id, ev);
-    return m;
-  }, [catalog.lifeEvents]);
-
-  const wikiMap = useMemo(() => {
-    const m = new Map<number, RagPlanWikiPageChip>();
-    for (const wp of catalog.wikiPages) m.set(wp.id, wp);
-    return m;
-  }, [catalog.wikiPages]);
-
   const loadMetadata = useCallback(async () => {
     try {
-      const [planBoot, presetsRes, statusRes, ollamaRes] = await Promise.all([
+      const [planBoot, presetsRes] = await Promise.all([
         planRagQueryApi("", mode),
         fetchRagPresets(mode),
-        fetchRagEmbeddingsStatus(mode),
-        fetchRagOllamaConfig(mode),
       ]);
       setCatalog(planBoot.catalog);
       setPresets(presetsRes.presets);
-      setEmbedStatus(statusRes);
-      setActiveEmbedJob(statusRes.activeJob);
-      setOllamaConfig(ollamaRes);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to initialize Ask modal.",
@@ -191,7 +137,6 @@ export function AskRagModal({
     }
   }, [mode]);
 
-  // Refresh metadata whenever modal opens or mode changes
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
@@ -200,7 +145,6 @@ export function AskRagModal({
     void loadMetadata();
   }, [open, loadMetadata]);
 
-  // Reload Ollama config, embeddings status, and catalog when returning from Settings / Day Reader
   useEffect(() => {
     const wasTop = prevTopLayerRef.current;
     prevTopLayerRef.current = isTopLayer;
@@ -209,7 +153,6 @@ export function AskRagModal({
     }
   }, [open, isTopLayer, loadMetadata]);
 
-  // Reset active plan/generated prompt when switching Demo <-> Live
   useEffect(() => {
     setActivePresetId("");
     setPlan(EMPTY_PLAN);
@@ -218,41 +161,7 @@ export function AskRagModal({
     setGenerated(null);
     setPinnedDates([]);
     setExcludedBulletIds([]);
-    setSuggestedWikiPages([]);
   }, [mode]);
-
-  // Poll active RAG embedding job while running
-  useEffect(() => {
-    if (
-      !open ||
-      !activeEmbedJob ||
-      (activeEmbedJob.status !== "queued" && activeEmbedJob.status !== "running")
-    ) {
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      fetchJobStatus(activeEmbedJob.id, mode)
-        .then((job) => {
-          setActiveEmbedJob(job);
-          if (job.status !== "queued" && job.status !== "running") {
-            void fetchRagEmbeddingsStatus(mode).then((st) => {
-              setEmbedStatus(st);
-            });
-            if (job.status === "completed") {
-              setNoticeMsg(job.message || "Embeddings updated.");
-            } else if (job.status === "failed") {
-              setErrorMsg(job.errorMessage || "Embedding index failed.");
-            }
-          }
-        })
-        .catch(() => {
-          // Non-fatal polling retry
-        });
-    }, 600);
-
-    return () => window.clearInterval(timer);
-  }, [open, activeEmbedJob, mode]);
 
   const runDeterministicPlan = useCallback(
     async (nextQuestion: string) => {
@@ -265,7 +174,6 @@ export function AskRagModal({
         if (planSeqRef.current !== seq) return;
         setPlan(res.plan);
         setCatalog(res.catalog);
-        setSuggestedWikiPages(res.suggestedWikiPages);
         setPlanningMs(res.planningMs);
         setHasPlanned(true);
         setExcludedBulletIds([]);
@@ -282,7 +190,6 @@ export function AskRagModal({
     [mode],
   );
 
-  // Live prompt generation whenever plan or packing controls change
   const hasAnyPlanConstraint =
     plan.keywords.length > 0 ||
     plan.entityIds.length > 0 ||
@@ -331,7 +238,7 @@ export function AskRagModal({
           }
           if (genSeqRef.current !== seq) return;
           setErrorMsg(
-            err instanceof Error ? err.message : "Failed to generate RAG prompt.",
+            err instanceof Error ? err.message : "Failed to generate prompt.",
           );
         })
         .finally(() => {
@@ -359,109 +266,19 @@ export function AskRagModal({
     excludedBulletIds,
     moodMode,
     mode,
-    embedStatus?.dayVectorsCount,
   ]);
 
   if (!open) return null;
 
-  // Chip mutation helpers
-  const addKeyword = () => {
-    const trimmed = keywordInput.trim();
-    if (!trimmed) return;
-    if (!plan.keywords.some((k) => k.toLowerCase() === trimmed.toLowerCase())) {
-      setPlan((prev) => ({ ...prev, keywords: [...prev.keywords, trimmed] }));
-      setHasPlanned(true);
-    }
-    setKeywordInput("");
-  };
-
-  const removeKeyword = (kw: string) => {
-    setPlan((prev) => ({
-      ...prev,
-      keywords: prev.keywords.filter((k) => k !== kw),
-    }));
-  };
-
-  const addEntityId = (id: number) => {
-    if (!id || plan.entityIds.includes(id)) return;
-    const ent = entityMap.get(id);
-    setPlan((prev) => ({
-      ...prev,
-      entityIds: [...prev.entityIds, id],
-      wikiPageIds:
-        ent?.wikiPageId && !prev.wikiPageIds.includes(ent.wikiPageId)
-          ? [...prev.wikiPageIds, ent.wikiPageId]
-          : prev.wikiPageIds,
-    }));
+  const handleContextChange = (next: PromptContextValue) => {
+    setPlan({
+      keywords: next.keywords,
+      entityIds: next.entityIds,
+      lifeEventIds: next.lifeEventIds,
+      wikiPageIds: next.wikiPageIds,
+      dateRanges: next.dateRanges,
+    });
     setHasPlanned(true);
-  };
-
-  const removeEntityId = (id: number) => {
-    setPlan((prev) => ({
-      ...prev,
-      entityIds: prev.entityIds.filter((e) => e !== id),
-    }));
-  };
-
-  const addLifeEventId = (id: number) => {
-    if (!id || plan.lifeEventIds.includes(id)) return;
-    const ev = lifeEventMap.get(id);
-    setPlan((prev) => ({
-      ...prev,
-      lifeEventIds: [...prev.lifeEventIds, id],
-      wikiPageIds:
-        ev?.wikiPageId && !prev.wikiPageIds.includes(ev.wikiPageId)
-          ? [...prev.wikiPageIds, ev.wikiPageId]
-          : prev.wikiPageIds,
-    }));
-    setHasPlanned(true);
-  };
-
-  const removeLifeEventId = (id: number) => {
-    setPlan((prev) => ({
-      ...prev,
-      lifeEventIds: prev.lifeEventIds.filter((e) => e !== id),
-    }));
-  };
-
-  const addWikiPageId = (id: number) => {
-    if (!id || plan.wikiPageIds.includes(id)) return;
-    setPlan((prev) => ({ ...prev, wikiPageIds: [...prev.wikiPageIds, id] }));
-    setSuggestedWikiPages((prev) => prev.filter((wp) => wp.id !== id));
-    setHasPlanned(true);
-  };
-
-  const removeWikiPageId = (id: number) => {
-    setPlan((prev) => ({
-      ...prev,
-      wikiPageIds: prev.wikiPageIds.filter((w) => w !== id),
-    }));
-  };
-
-  const addDateRange = () => {
-    const from = rangeFromInput.trim();
-    const to = rangeToInput.trim() || from;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
-      return;
-    }
-    const normFrom = from <= to ? from : to;
-    const normTo = from <= to ? to : from;
-    if (!plan.dateRanges.some((r) => r.from === normFrom && r.to === normTo)) {
-      setPlan((prev) => ({
-        ...prev,
-        dateRanges: [...prev.dateRanges, { from: normFrom, to: normTo }],
-      }));
-      setHasPlanned(true);
-    }
-    setRangeFromInput("");
-    setRangeToInput("");
-  };
-
-  const removeDateRange = (index: number) => {
-    setPlan((prev) => ({
-      ...prev,
-      dateRanges: prev.dateRanges.filter((_, idx) => idx !== index),
-    }));
   };
 
   const togglePinDate = (isoDate: string) => {
@@ -475,88 +292,10 @@ export function AskRagModal({
     setHasPlanned(true);
   };
 
-  const handlePinInputAdd = () => {
-    const clean = pinDateInput.trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return;
-    if (!pinnedDates.includes(clean)) {
-      setPinnedDates((prev) => [...prev, clean].sort());
-      setHasPlanned(true);
-    }
-    setPinDateInput("");
-  };
-
   const handleExcludeBullet = (bulletId: number) => {
     setExcludedBulletIds((prev) =>
       prev.includes(bulletId) ? prev : [...prev, bulletId],
     );
-  };
-
-  const handleOllamaExpand = async () => {
-    if (!question.trim()) return;
-    setExpandingOllama(true);
-    setErrorMsg(null);
-    setNoticeMsg(null);
-    try {
-      const res = await expandRagPlanWithOllamaApi(
-        { question: question.trim(), currentPlan: plan },
-        mode,
-      );
-      setPlan((prev) => {
-        const nextKw = [...prev.keywords];
-        for (const k of res.suggestedKeywords) {
-          if (!nextKw.some((x) => x.toLowerCase() === k.toLowerCase())) {
-            nextKw.push(k);
-          }
-        }
-        const nextWiki = [...prev.wikiPageIds];
-        for (const wid of res.suggestedWikiPageIds) {
-          if (!nextWiki.includes(wid)) nextWiki.push(wid);
-        }
-        return { ...prev, keywords: nextKw, wikiPageIds: nextWiki };
-      });
-      setHasPlanned(true);
-      const totalAdded =
-        res.suggestedKeywords.length + res.suggestedWikiPageIds.length;
-      setNoticeMsg(
-        totalAdded > 0
-          ? `Ollama (${res.modelUsed}) added ${res.suggestedKeywords.length} keyword(s) and ${res.suggestedWikiPageIds.length} Wiki page(s) to your editable plan.`
-          : `Ollama (${res.modelUsed}) found no additional chips to suggest.`,
-      );
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Local Ollama expansion failed.",
-      );
-    } finally {
-      setExpandingOllama(false);
-    }
-  };
-
-  const handleStartEmbedIndex = async () => {
-    if (isDemo) return;
-    setErrorMsg(null);
-    setNoticeMsg(null);
-    try {
-      const job = await startRagEmbeddingsIndexApi({ scope: "new_only" });
-      setActiveEmbedJob(job);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Failed to start embedding index job.",
-      );
-    }
-  };
-
-  const handleCancelEmbedJob = async () => {
-    if (!activeEmbedJob) return;
-    try {
-      const cancelled = await cancelJob(activeEmbedJob.id);
-      setActiveEmbedJob(cancelled);
-    } catch {
-      // ignore
-    }
   };
 
   const handleSelectPreset = (presetIdStr: string) => {
@@ -573,7 +312,6 @@ export function AskRagModal({
     setHasPlanned(true);
     setExcludedBulletIds([]);
     setPinnedDates([]);
-    setSuggestedWikiPages([]);
     if (found.options.includeCrossRefs !== undefined) {
       setIncludeCrossRefs(found.options.includeCrossRefs);
     }
@@ -700,19 +438,11 @@ export function AskRagModal({
     }
   };
 
-  const isIndexing =
-    activeEmbedJob !== null &&
-    (activeEmbedJob.status === "queued" || activeEmbedJob.status === "running");
-
-  const availableEntitiesToAdd = catalog.entities.filter(
-    (e) => !plan.entityIds.includes(e.id),
-  );
-  const availableEventsToAdd = catalog.lifeEvents.filter(
-    (ev) => !plan.lifeEventIds.includes(ev.id),
-  );
-  const availableWikiToAdd = catalog.wikiPages.filter(
-    (wp) => !plan.wikiPageIds.includes(wp.id),
-  );
+  const tokenSummaryText = generating
+    ? "Packing evidence…"
+    : generated
+      ? `Showing ${generated.includedBulletsCount} of ${generated.totalAvailableBullets} bullets · ${generated.fullDaysCount} full day${generated.fullDaysCount === 1 ? "" : "s"} · ${generated.includedWikiPagesCount} wiki · ~${generated.estimatedTokens.toLocaleString()} est. tokens`
+      : "Enter a question and click Plan to pack journal evidence.";
 
   return (
     <div
@@ -730,7 +460,6 @@ export function AskRagModal({
         aria-labelledby="dc-rag-modal-title"
         data-testid="ask-rag-modal"
       >
-        {/* Header */}
         <div className="dc-modal-header">
           <div>
             <h2 id="dc-rag-modal-title" className="dc-modal-title">
@@ -748,9 +477,8 @@ export function AskRagModal({
           </button>
         </div>
 
-        {/* Body */}
         <div className="dc-modal-body dc-rag-body">
-          {/* Top Utility Bar: Saved Query Presets + Embeddings Status */}
+          {/* Saved Query Presets Utility Bar */}
           <div className="dc-rag-topbar">
             <div className="dc-rag-presets-group">
               <DropdownSelect
@@ -773,7 +501,7 @@ export function AskRagModal({
                 title={
                   isDemo
                     ? "Switch to Live mode to save query presets"
-                    : "Save current question & retrieval plan as a reusable preset"
+                    : "Save current question & context as a reusable preset"
                 }
                 onClick={() => {
                   setPresetNameInput((prev) =>
@@ -793,7 +521,7 @@ export function AskRagModal({
                     className="dc-btn dc-btn-secondary dc-btn-sm"
                     disabled={savingPreset || !question.trim()}
                     onClick={() => void handleUpdateActivePreset()}
-                    title="Update selected preset with current question & retrieval plan"
+                    title="Update selected preset with current question & context"
                     data-testid="rag-update-preset-btn"
                   >
                     Update
@@ -812,45 +540,11 @@ export function AskRagModal({
               )}
             </div>
 
-            <div className="dc-rag-embed-group" data-testid="rag-embed-status">
-              <span className="dc-badge dc-mono" title="Search mode used for evidence retrieval">
-                {embedStatus && embedStatus.dayVectorsCount > 0
-                  ? `Hybrid · ${embedStatus.dayVectorsCount}/${embedStatus.totalDays}d · ${embedStatus.wikiVectorsCount}/${embedStatus.totalWikiPages}w`
-                  : "Keyword Search"}
+            {planningMs !== null && (
+              <span className="dc-muted-sm dc-mono">
+                Planned in {planningMs.toFixed(1)} ms
               </span>
-              {isIndexing ? (
-                <button
-                  type="button"
-                  className="dc-btn dc-btn-secondary dc-btn-sm"
-                  onClick={() => void handleCancelEmbedJob()}
-                  data-testid="rag-embed-cancel-btn"
-                >
-                  Stop ({Math.round(activeEmbedJob.progress)}%)
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="dc-btn dc-btn-secondary dc-btn-sm"
-                  disabled={isDemo || !isOnline}
-                  title={
-                    !isOnline
-                      ? "Offline — Semantic re-indexing runs online on the server; existing synced vectors still work offline"
-                      : isDemo
-                        ? "Switch to Live mode to build local embeddings"
-                        : "Build or incrementally update local day-level & Wiki embeddings"
-                  }
-                  onClick={() => void handleStartEmbedIndex()}
-                  data-testid="rag-embed-index-btn"
-                >
-                  <Icon name={!isOnline ? "wifiOff" : "layers"} size={13} />
-                  {!isOnline
-                    ? "Index (Offline)"
-                    : embedStatus && embedStatus.dayVectorsCount > 0
-                      ? "Update Index"
-                      : "Build Index"}
-                </button>
-              )}
-            </div>
+            )}
           </div>
 
           {confirmDeletePreset && !isDemo && typeof activePresetId === "number" && (
@@ -860,7 +554,7 @@ export function AskRagModal({
                   Permanently delete the selected query preset?
                 </div>
               </div>
-              <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+              <div className="dc-alert-actions">
                 <button
                   type="button"
                   className="dc-btn dc-btn-secondary dc-btn-sm"
@@ -918,19 +612,7 @@ export function AskRagModal({
             </div>
           )}
 
-          {isIndexing && activeEmbedJob && (
-            <div className="dc-rag-job-bar" role="status">
-              <span className="dc-mono">{activeEmbedJob.message}</span>
-              <div className="dc-rag-job-track">
-                <div
-                  className="dc-rag-job-fill"
-                  style={{ width: `${Math.min(100, Math.max(4, activeEmbedJob.progress))}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Question Input + Plan + Optional Local Ollama Expansion */}
+          {/* Question Input */}
           <form
             className="dc-rag-question-row"
             onSubmit={(e) => {
@@ -963,37 +645,6 @@ export function AskRagModal({
               <Icon name="search" size={14} />
               {planning ? "Planning…" : "Plan"}
             </button>
-            {ollamaConfig?.enabled ? (
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary"
-                disabled={expandingOllama || !question.trim() || !isOnline}
-                title={
-                  !isOnline
-                    ? "Offline — Remote Ollama query expansion requires internet"
-                    : undefined
-                }
-                onClick={() => void handleOllamaExpand()}
-                data-testid="rag-ollama-expand-btn"
-              >
-                <Icon name={!isOnline ? "wifiOff" : "sparkles"} size={14} />
-                {!isOnline
-                  ? "Ollama (Offline)"
-                  : expandingOllama
-                    ? "Expanding…"
-                    : "Expand with Local Ollama"}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="dc-btn dc-btn-quiet dc-btn-sm"
-                onClick={onOpenRagSettings}
-                title="Optionally configure Local Ollama in Settings for synonym expansion"
-                data-testid="rag-configure-ollama-btn"
-              >
-                Local Ollama (off)
-              </button>
-            )}
           </form>
 
           {errorMsg && (
@@ -1012,576 +663,87 @@ export function AskRagModal({
             </div>
           )}
 
-          {/* Editable Glass-Box Retrieval Plan */}
-          <section
-            className="dc-rag-section"
-            aria-label="Editable Retrieval Plan"
-            data-testid="rag-retrieval-plan"
-          >
-            <div className="dc-rag-section-head">
-              <h3 className="dc-rag-section-title">Editable Retrieval Plan</h3>
-              <div className="dc-rag-section-meta">
-                {planningMs !== null && (
-                  <span className="dc-muted-sm dc-mono">
-                    Planned in {planningMs.toFixed(1)} ms
-                  </span>
-                )}
+          {/* Shared Context Chips */}
+          <PromptContextChips
+            title="Context & Filters"
+            value={plan}
+            catalog={catalog}
+            includeCrossRefs={includeCrossRefs}
+            onToggleCrossRefs={setIncludeCrossRefs}
+            onChange={handleContextChange}
+            testIdPrefix="rag"
+            extraToggles={
+              <>
+                <label
+                  className="dc-checkbox-label"
+                  title="Include aggregate mood, meaningfulness, word count, and scale averages for the active scope"
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeStatsSnapshot}
+                    onChange={(e) => setIncludeStatsSnapshot(e.target.checked)}
+                    data-testid="rag-toggle-stats"
+                  />
+                  <span>Include Stats Snapshot</span>
+                </label>
+
+                <label
+                  className="dc-checkbox-label"
+                  title="Include matched Personal Wiki pages first before raw journal excerpts"
+                >
+                  <input
+                    type="checkbox"
+                    checked={wikiFirstCompression}
+                    onChange={(e) => setWikiFirstCompression(e.target.checked)}
+                    data-testid="rag-toggle-wikifirst"
+                  />
+                  <span>Prioritize Wiki summaries</span>
+                </label>
+
                 {hasAnyPlanConstraint && (
                   <button
                     type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-sm"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    style={{ marginLeft: "auto" }}
                     onClick={() => {
                       setPlan(EMPTY_PLAN);
                       setExcludedBulletIds([]);
                       setPinnedDates([]);
-                      setSuggestedWikiPages([]);
                     }}
                   >
-                    Clear Plan
+                    Clear Context
                   </button>
                 )}
-              </div>
-            </div>
+              </>
+            }
+          />
 
-            {/* Keywords Row */}
-            <div className="dc-rag-plan-row">
-              <span className="dc-rag-plan-label">Keywords</span>
-              <div className="dc-rag-chip-wrap" data-testid="rag-keywords-chips">
-                {plan.keywords.map((kw) => (
-                  <span key={kw} className="dc-chip is-active dc-rag-chip">
-                    <span>{kw}</span>
-                    <button
-                      type="button"
-                      className="dc-rag-chip-x"
-                      aria-label={`Remove keyword ${kw}`}
-                      onClick={() => removeKeyword(kw)}
-                    >
-                      <Icon name="x" size={11} />
-                    </button>
-                  </span>
-                ))}
-                <span className="dc-rag-inline-add">
-                  <input
-                    type="text"
-                    className="dc-input dc-rag-mini-input"
-                    placeholder="+ add keyword"
-                    value={keywordInput}
-                    onChange={(e) => setKeywordInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        addKeyword();
-                      }
-                    }}
-                    data-testid="rag-add-keyword-input"
-                  />
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary dc-btn-sm"
-                    disabled={!keywordInput.trim()}
-                    onClick={addKeyword}
-                    data-testid="rag-add-keyword-btn"
-                  >
-                    Add
-                  </button>
-                </span>
-              </div>
-            </div>
+          {/* Shared Packing Bar */}
+          <PromptPackingBar
+            bulletCap={bulletCap}
+            onBulletCapChange={setBulletCap}
+            excerptMode={excerptMode}
+            onExcerptModeChange={setExcerptMode}
+            fullDayLimit={fullDayLimit}
+            onFullDayLimitChange={setFullDayLimit}
+            pinnedDates={pinnedDates}
+            onTogglePinDate={togglePinDate}
+            tokenSummaryText={tokenSummaryText}
+            testIdPrefix="rag"
+          />
 
-            {/* Entities & Life Events Row */}
-            <div className="dc-rag-plan-row">
-              <span className="dc-rag-plan-label">Entities / Events</span>
-              <div className="dc-rag-chip-wrap" data-testid="rag-entities-chips">
-                {plan.entityIds.map((id) => {
-                  const ent = entityMap.get(id);
-                  return (
-                    <span key={`ent-${id}`} className="dc-chip is-active dc-rag-chip">
-                      <span>
-                        {ent?.canonicalName ?? `Entity #${id}`}
-                        {ent ? ` (${ENTITY_TYPE_LABELS[ent.entityType]})` : ""}
-                      </span>
-                      <button
-                        type="button"
-                        className="dc-rag-chip-x"
-                        aria-label={`Remove entity ${ent?.canonicalName ?? id}`}
-                        onClick={() => removeEntityId(id)}
-                      >
-                        <Icon name="x" size={11} />
-                      </button>
-                    </span>
-                  );
-                })}
-                {plan.lifeEventIds.map((id) => {
-                  const ev = lifeEventMap.get(id);
-                  return (
-                    <span key={`ev-${id}`} className="dc-chip is-active dc-rag-chip is-event">
-                      <span>{ev?.title ?? `Event #${id}`}</span>
-                      <button
-                        type="button"
-                        className="dc-rag-chip-x"
-                        aria-label={`Remove life event ${ev?.title ?? id}`}
-                        onClick={() => removeLifeEventId(id)}
-                      >
-                        <Icon name="x" size={11} />
-                      </button>
-                    </span>
-                  );
-                })}
-                {availableEntitiesToAdd.length > 0 && (
-                  <DropdownSelect
-                    ariaLabel="Add entity to retrieval plan"
-                    value=""
-                    onChange={(val) => {
-                      const num = Number.parseInt(val, 10);
-                      if (num > 0) addEntityId(num);
-                    }}
-                    options={availableEntitiesToAdd.map((e) => ({
-                      value: String(e.id),
-                      label: e.canonicalName,
-                      meta: ENTITY_TYPE_LABELS[e.entityType],
-                    }))}
-                    placeholder="+ Entity"
-                    compact
-                    className="dc-rag-mini-dropdown"
-                    testId="rag-add-entity-select"
-                  />
-                )}
-                {availableEventsToAdd.length > 0 && (
-                  <DropdownSelect
-                    ariaLabel="Add life event to retrieval plan"
-                    value=""
-                    onChange={(val) => {
-                      const num = Number.parseInt(val, 10);
-                      if (num > 0) addLifeEventId(num);
-                    }}
-                    options={availableEventsToAdd.map((ev) => ({
-                      value: String(ev.id),
-                      label: ev.title,
-                      meta: ev.startDate,
-                    }))}
-                    placeholder="+ Life Event"
-                    compact
-                    className="dc-rag-mini-dropdown"
-                    testId="rag-add-event-select"
-                  />
-                )}
-              </div>
-            </div>
-
-            {/* Wiki Pages Row */}
-            <div className="dc-rag-plan-row">
-              <span className="dc-rag-plan-label">Wiki Pages</span>
-              <div className="dc-rag-chip-wrap" data-testid="rag-wiki-chips">
-                {plan.wikiPageIds.map((id) => {
-                  const wp = wikiMap.get(id);
-                  return (
-                    <span key={`wp-${id}`} className="dc-chip is-active dc-rag-chip is-wiki">
-                      <Icon name="bookOpen" size={11} />
-                      <span>{wp?.title ?? `Wiki #${id}`}</span>
-                      <button
-                        type="button"
-                        className="dc-rag-chip-x"
-                        aria-label={`Remove wiki page ${wp?.title ?? id}`}
-                        onClick={() => removeWikiPageId(id)}
-                      >
-                        <Icon name="x" size={11} />
-                      </button>
-                    </span>
-                  );
-                })}
-                {suggestedWikiPages.map((wp) => (
-                  <button
-                    key={`sug-${wp.id}`}
-                    type="button"
-                    className="dc-chip dc-rag-suggested-chip"
-                    onClick={() => addWikiPageId(wp.id)}
-                    title="Semantic Wiki suggestion — click to attach"
-                    data-testid={`rag-suggested-wiki-${wp.id}`}
-                  >
-                    <Icon name="plus" size={11} />
-                    <span>
-                      {wp.title}
-                      {wp.similarity ? ` (${Math.round(wp.similarity * 100)}%)` : ""}
-                    </span>
-                  </button>
-                ))}
-                {availableWikiToAdd.length > 0 && (
-                  <DropdownSelect
-                    ariaLabel="Add wiki page to retrieval plan"
-                    value=""
-                    onChange={(val) => {
-                      const num = Number.parseInt(val, 10);
-                      if (num > 0) addWikiPageId(num);
-                    }}
-                    options={availableWikiToAdd.map((wp) => ({
-                      value: String(wp.id),
-                      label: wp.title,
-                    }))}
-                    placeholder="+ Wiki Page"
-                    compact
-                    className="dc-rag-mini-dropdown"
-                    testId="rag-add-wiki-select"
-                  />
-                )}
-              </div>
-            </div>
-
-            {/* Date Ranges Row */}
-            <div className="dc-rag-plan-row">
-              <span className="dc-rag-plan-label">Date Ranges</span>
-              <div className="dc-rag-chip-wrap" data-testid="rag-dates-chips">
-                {plan.dateRanges.map((r, idx) => (
-                  <span
-                    key={`${r.from}-${r.to}-${idx}`}
-                    className="dc-chip is-active dc-rag-chip dc-mono"
-                  >
-                    <span>
-                      {r.from === r.to ? r.from : `${r.from} → ${r.to}`}
-                      {r.label && r.label !== r.from ? ` (${r.label})` : ""}
-                    </span>
-                    <button
-                      type="button"
-                      className="dc-rag-chip-x"
-                      aria-label={`Remove date range ${r.from} to ${r.to}`}
-                      onClick={() => removeDateRange(idx)}
-                    >
-                      <Icon name="x" size={11} />
-                    </button>
-                  </span>
-                ))}
-                <span className="dc-rag-inline-add">
-                  <input
-                    type="date"
-                    className="dc-input dc-rag-date-input dc-mono"
-                    aria-label="Date range start"
-                    value={rangeFromInput}
-                    onChange={(e) => setRangeFromInput(e.target.value)}
-                    data-testid="rag-range-from-input"
-                  />
-                  <span className="dc-muted-sm">→</span>
-                  <input
-                    type="date"
-                    className="dc-input dc-rag-date-input dc-mono"
-                    aria-label="Date range end"
-                    value={rangeToInput}
-                    onChange={(e) => setRangeToInput(e.target.value)}
-                    data-testid="rag-range-to-input"
-                  />
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary dc-btn-sm"
-                    disabled={!rangeFromInput}
-                    onClick={addDateRange}
-                    data-testid="rag-add-range-btn"
-                  >
-                    Add
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            {/* Context Toggles */}
-            <div className="dc-rag-toggles-row">
-              <label
-                className="dc-checkbox-label"
-                title="Automatically pull journals linked via 'refer to the Journal of...' and incoming backlinks touching retrieved days"
-              >
-                <input
-                  type="checkbox"
-                  checked={includeCrossRefs}
-                  onChange={(e) => setIncludeCrossRefs(e.target.checked)}
-                  data-testid="rag-toggle-crossrefs"
-                />
-                <span>Include referenced journals</span>
-              </label>
-
-              <label
-                className="dc-checkbox-label"
-                title="Include aggregate mood, meaningfulness, word count, and scale averages for the active scope"
-              >
-                <input
-                  type="checkbox"
-                  checked={includeStatsSnapshot}
-                  onChange={(e) => setIncludeStatsSnapshot(e.target.checked)}
-                  data-testid="rag-toggle-stats"
-                />
-                <span>Include Stats Snapshot</span>
-              </label>
-
-              <label
-                className="dc-checkbox-label"
-                title="Include matched Personal Wiki pages first as compressed long-term memory before raw journal excerpts"
-              >
-                <input
-                  type="checkbox"
-                  checked={wikiFirstCompression}
-                  onChange={(e) => setWikiFirstCompression(e.target.checked)}
-                  data-testid="rag-toggle-wikifirst"
-                />
-                <span>Prioritize Wiki summaries</span>
-              </label>
-            </div>
-          </section>
-
-          {/* Reused Wiki Prompt Relay Packing Controls & Live Token Meter */}
-          <section className="dc-rag-section" aria-label="Context Packing Controls">
-            <div className="dc-rag-packing-row">
-              <div className="dc-rag-packing-group">
-                <span className="dc-field-label">Bullet Cap</span>
-                <div className="dc-segmented-group" role="group" aria-label="Bullet cap">
-                  {WIKI_BULLET_CAPS.map((cap) => (
-                    <button
-                      key={cap}
-                      type="button"
-                      className={`dc-segmented-btn is-accent${bulletCap === cap ? " is-active" : ""}`}
-                      aria-pressed={bulletCap === cap}
-                      onClick={() => setBulletCap(cap)}
-                      data-testid={`rag-cap-${cap}`}
-                    >
-                      {cap}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className={`dc-segmented-btn is-accent${bulletCap === "all" ? " is-active" : ""}`}
-                    aria-pressed={bulletCap === "all"}
-                    onClick={() => setBulletCap("all")}
-                    data-testid="rag-cap-all"
-                  >
-                    All
-                  </button>
-                </div>
-              </div>
-
-              <div className="dc-rag-packing-group">
-                <span className="dc-field-label">Excerpts</span>
-                <div className="dc-segmented-group" role="group" aria-label="Excerpt mode">
-                  <button
-                    type="button"
-                    className={`dc-segmented-btn is-accent${excerptMode === "focused" ? " is-active" : ""}`}
-                    aria-pressed={excerptMode === "focused"}
-                    onClick={() => setExcerptMode("focused")}
-                    data-testid="rag-excerpt-focused"
-                  >
-                    Focused
-                  </button>
-                  <button
-                    type="button"
-                    className={`dc-segmented-btn is-accent${excerptMode === "full" ? " is-active" : ""}`}
-                    aria-pressed={excerptMode === "full"}
-                    onClick={() => setExcerptMode("full")}
-                    data-testid="rag-excerpt-full"
-                  >
-                    Full Bullets
-                  </button>
-                </div>
-              </div>
-
-              {excerptMode === "focused" && (
-                <div className="dc-rag-packing-group">
-                  <span className="dc-field-label">Full Days</span>
-                  <div className="dc-segmented-group" role="group" aria-label="Full days expansion limit">
-                    {WIKI_FULL_DAY_LIMITS.map((lim) => (
-                      <button
-                        key={lim}
-                        type="button"
-                        className={`dc-segmented-btn is-accent${fullDayLimit === lim ? " is-active" : ""}`}
-                        aria-pressed={fullDayLimit === lim}
-                        onClick={() => setFullDayLimit(lim)}
-                        data-testid={`rag-fulldays-${lim}`}
-                      >
-                        {lim}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="dc-rag-packing-group">
-                <span className="dc-field-label">Pin Full Date</span>
-                <span className="dc-rag-inline-add">
-                  <input
-                    type="date"
-                    className="dc-input dc-rag-date-input dc-mono"
-                    aria-label="Pin full date"
-                    value={pinDateInput}
-                    onChange={(e) => setPinDateInput(e.target.value)}
-                    data-testid="rag-pin-date-input"
-                  />
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary dc-btn-sm"
-                    disabled={!pinDateInput}
-                    onClick={handlePinInputAdd}
-                    data-testid="rag-pin-date-btn"
-                  >
-                    Pin
-                  </button>
-                </span>
-              </div>
-            </div>
-
-            {pinnedDates.length > 0 && (
-              <div className="dc-rag-chip-wrap" style={{ marginTop: 8 }}>
-                <span className="dc-muted-sm">Pinned Full Days:</span>
-                {pinnedDates.map((d) => (
-                  <span key={d} className="dc-chip is-active dc-rag-chip dc-mono">
-                    <Icon name="pin" size={11} />
-                    <span>{d}</span>
-                    <button
-                      type="button"
-                      className="dc-rag-chip-x"
-                      aria-label={`Unpin date ${d}`}
-                      onClick={() => togglePinDate(d)}
-                    >
-                      <Icon name="x" size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* Live Token Meter */}
-            <div className="dc-rag-token-bar" data-testid="rag-token-meter">
-              <span className="dc-mono">
-                {generating
-                  ? "Packing evidence…"
-                  : generated
-                    ? `Showing ${generated.includedBulletsCount} of ${generated.totalAvailableBullets} bullets · ${generated.fullDaysCount} full day${generated.fullDaysCount === 1 ? "" : "s"} · ${generated.includedWikiPagesCount} wiki · ~${generated.estimatedTokens.toLocaleString()} est. tokens`
-                    : "Enter a question and click Plan to pack journal evidence."}
-              </span>
-              {generated && (
-                <span className="dc-badge dc-mono">
-                  {generated.retrievalMode === "hybrid" ? "Hybrid RRF" : "FTS5"}
-                </span>
-              )}
-            </div>
-          </section>
-
-          {/* Collapsible Retrieved Evidence Preview */}
-          <section
-            className="dc-rag-section"
-            aria-label="Retrieved Evidence Preview"
-            data-testid="rag-evidence-preview"
-          >
-            <div className="dc-rag-evidence-header">
-              <button
-                type="button"
-                className="dc-rag-evidence-toggle"
-                aria-expanded={evidenceExpanded}
-                onClick={() => setEvidenceExpanded((v) => !v)}
-                data-testid="rag-evidence-toggle"
-              >
-                <Icon
-                  name={evidenceExpanded ? "chevronDown" : "chevronRight"}
-                  size={14}
-                />
-                <span>
-                  Retrieved Evidence Preview (
-                  {generated ? generated.evidenceItems.length : 0} bullets
-                  {generated && generated.crossRefBulletsCount > 0
-                    ? ` · ${generated.crossRefBulletsCount} cross-ref`
-                    : ""}
-                  )
-                </span>
-              </button>
-
-              {excludedBulletIds.length > 0 && (
-                <button
-                  type="button"
-                  className="dc-btn dc-btn-quiet dc-btn-sm"
-                  onClick={() => setExcludedBulletIds([])}
-                  data-testid="rag-restore-excluded-btn"
-                >
-                  Restore {excludedBulletIds.length} excluded
-                </button>
-              )}
-            </div>
-
-            {evidenceExpanded && (
-              <div className="dc-rag-evidence-list" data-testid="rag-evidence-list">
-                {!generated || generated.evidenceItems.length === 0 ? (
-                  <p className="dc-muted-sm" style={{ margin: "6px 0" }}>
-                    No evidence bullets packed yet. Plan a question or broaden
-                    your Retrieval Plan filters.
-                  </p>
-                ) : (
-                  generated.evidenceItems.map((item) => (
-                    <div
-                      key={item.bulletId}
-                      className="dc-rag-evidence-item"
-                      data-testid={`rag-evidence-item-${item.bulletId}`}
-                    >
-                      <div className="dc-rag-evidence-item-top">
-                        <div className="dc-rag-evidence-meta">
-                          <button
-                            type="button"
-                            className="dc-rag-date-link dc-mono"
-                            onClick={() => onOpenDate(item.entryDate)}
-                            title={`Open ${item.entryDate} in Day Reader`}
-                            data-testid={`rag-evidence-date-${item.entryDate}`}
-                          >
-                            {item.entryDate}
-                          </button>
-                          <span className="dc-badge">
-                            {BULLET_TYPE_LABELS[item.bulletType]}
-                          </span>
-                          <span className="dc-muted-sm dc-mono">
-                            {item.moodName} ({item.moodValue.toFixed(1)})
-                          </span>
-                          {item.matchReasons.map((reason) => (
-                            <span
-                              key={reason}
-                              className={`dc-rag-reason-badge is-${reason}`}
-                            >
-                              {RAG_MATCH_REASON_LABELS[reason]}
-                            </span>
-                          ))}
-                          {item.crossRefNote && (
-                            <span className="dc-badge dc-mono">
-                              {item.crossRefNote}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="dc-rag-evidence-actions">
-                          <button
-                            type="button"
-                            className={`dc-btn dc-btn-sm ${
-                              item.isPinnedDate
-                                ? "dc-btn-primary"
-                                : "dc-btn-secondary"
-                            }`}
-                            onClick={() => togglePinDate(item.entryDate)}
-                            title={
-                              item.isPinnedDate
-                                ? `Unpin ${item.entryDate} Full Day`
-                                : `Pin ${item.entryDate} as Full Day`
-                            }
-                            data-testid={`rag-evidence-pin-${item.bulletId}`}
-                          >
-                            <Icon name="pin" size={11} />
-                            {item.isPinnedDate ? "Pinned" : "Full Day"}
-                          </button>
-                          <button
-                            type="button"
-                            className="dc-icon-btn"
-                            aria-label={`Exclude bullet ${item.bulletId}`}
-                            title="Exclude this bullet from prompt"
-                            onClick={() => handleExcludeBullet(item.bulletId)}
-                            data-testid={`rag-evidence-exclude-${item.bulletId}`}
-                          >
-                            <Icon name="x" size={13} />
-                          </button>
-                        </div>
-                      </div>
-                      <p className="dc-rag-evidence-text">{item.excerpt}</p>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </section>
+          {/* Shared Evidence Preview */}
+          <PromptEvidencePreview
+            items={generated?.evidenceItems ?? []}
+            excludedCount={excludedBulletIds.length}
+            crossRefBulletsCount={generated?.crossRefBulletsCount ?? 0}
+            pinnedDates={pinnedDates}
+            onOpenDate={onOpenDate}
+            onTogglePinDate={togglePinDate}
+            onExcludeBullet={handleExcludeBullet}
+            onRestoreExcluded={() => setExcludedBulletIds([])}
+            testIdPrefix="rag"
+          />
 
           {/* Copy-Ready Prompt Output */}
           <section className="dc-rag-section" aria-label="Copy-Ready Prompt">
@@ -1608,20 +770,19 @@ export function AskRagModal({
             <textarea
               ref={promptTextareaRef}
               readOnly
-              aria-label="Generated RAG prompt"
+              aria-label="Generated prompt"
               className="dc-textarea dc-mono dc-rag-prompt-textarea"
               rows={11}
               value={generated?.promptText ?? ""}
-              placeholder="Your grounded RAG prompt will appear here once you enter a question and click Plan..."
+              placeholder="Your prompt will appear here once you enter a question and click Plan..."
               data-testid="rag-prompt-output"
             />
           </section>
         </div>
 
-        {/* Footer */}
         <div className="dc-modal-footer">
           <span className="dc-field-hint dc-mono" style={{ marginRight: "auto" }}>
-            100% local · zero cloud API keys · paste into any external AI tool
+            100% local · works offline · paste into any AI tool
           </span>
           <button
             type="button"

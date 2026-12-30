@@ -3,9 +3,6 @@ import type {
   EntityType,
   LifeEventCategory,
   RagDateRange,
-  RagOllamaConfig,
-  RagOllamaExpandResponse,
-  RagOllamaTestResponse,
   RagPlanEntityChip,
   RagPlanLifeEventChip,
   RagPlanWikiPageChip,
@@ -28,17 +25,11 @@ export interface PlannerCatalog {
   moodNames: string[];
 }
 
-export interface SemanticWikiSuggestion {
-  wikiPageId: number;
-  similarity: number;
-}
-
 export interface DeterministicPlanResult {
   plan: RagRetrievalPlan;
   resolvedEntities: RagPlanEntityChip[];
   resolvedLifeEvents: RagPlanLifeEventChip[];
   resolvedWikiPages: RagPlanWikiPageChip[];
-  suggestedWikiPages: RagPlanWikiPageChip[];
 }
 
 const MONTH_MAP: Record<string, number> = {
@@ -592,7 +583,6 @@ export function buildDeterministicRetrievalPlan(
   question: string,
   catalog: PlannerCatalog,
   now: Date = new Date(),
-  semanticWikiSuggestions: readonly SemanticWikiSuggestion[] = [],
 ): DeterministicPlanResult {
   const trimmed = question.trim();
   const lowerTrimmed = trimmed.toLowerCase();
@@ -675,20 +665,7 @@ export function buildDeterministicRetrievalPlan(
     }
   }
 
-  // 5. Semantic Wiki page suggestions (topically relevant unnamed pages)
-  const suggestedWikiPages: RagPlanWikiPageChip[] = [];
-  for (const sug of semanticWikiSuggestions) {
-    if (selectedWikiIds.has(sug.wikiPageId)) continue;
-    const wp = wikiById.get(sug.wikiPageId);
-    if (!wp) continue;
-    suggestedWikiPages.push({
-      ...wp,
-      similarity: Math.round(sug.similarity * 1000) / 1000,
-    });
-    if (suggestedWikiPages.length >= 5) break;
-  }
-
-  // 6. Keywords (exclude exact matched entity tokens so FTS5 focuses on topical words)
+  // 5. Keywords (exclude exact matched entity tokens so FTS5 focuses on topical words)
   const keywords = extractKeywordsFromQuestion(trimmed, consumedEntityTerms);
 
   const entityIds = matchedEntities.map((e) => e.id);
@@ -708,183 +685,7 @@ export function buildDeterministicRetrievalPlan(
     resolvedWikiPages: wikiPageIds
       .map((id) => wikiById.get(id))
       .filter((wp): wp is RagPlanWikiPageChip => Boolean(wp)),
-    suggestedWikiPages,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Optional Local Ollama Helpers (Zero Cloud API Keys)
-// ---------------------------------------------------------------------------
-
-export async function testOllamaConnection(
-  baseUrl: string,
-  model?: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<RagOllamaTestResponse> {
-  const trimmedUrl = baseUrl.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/.+/i.test(trimmedUrl)) {
-    return {
-      ok: false,
-      message: "Base URL must start with http:// or https:// (e.g. http://127.0.0.1:11434).",
-    };
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetchImpl(`${trimmedUrl}/api/tags`, {
-      method: "GET",
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return {
-        ok: false,
-        message: `Ollama responded with HTTP ${res.status}. Verify Ollama is running at ${trimmedUrl}.`,
-      };
-    }
-    const json = (await res.json()) as {
-      models?: Array<{ name?: string; model?: string }>;
-    };
-    const availableModels = (json.models ?? [])
-      .map((m) => (m.name ?? m.model ?? "").trim())
-      .filter(Boolean);
-
-    const requested = (model ?? "").trim();
-    if (
-      requested &&
-      availableModels.length > 0 &&
-      !availableModels.some(
-        (m) => m === requested || m.startsWith(`${requested}:`),
-      )
-    ) {
-      return {
-        ok: true,
-        availableModels,
-        message: `Connected to Ollama (${availableModels.length} model(s)), but "${requested}" was not found locally. Available: ${availableModels.slice(0, 5).join(", ")}.`,
-      };
-    }
-
-    return {
-      ok: true,
-      availableModels,
-      message: `Connected to Ollama at ${trimmedUrl}${availableModels.length > 0 ? ` (${availableModels.length} local model${availableModels.length === 1 ? "" : "s"} available)` : ""}.`,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      message: `Could not reach Ollama at ${trimmedUrl}: ${msg}`,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function expandPlanWithOllama(
-  question: string,
-  currentPlan: RagRetrievalPlan,
-  config: RagOllamaConfig,
-  wikiPages: readonly RagPlanWikiPageChip[],
-  fetchImpl: typeof fetch = fetch,
-): Promise<RagOllamaExpandResponse> {
-  if (!config.enabled) {
-    throw new Error(
-      "Local Ollama expansion is disabled. Enable and configure Ollama in Settings first.",
-    );
-  }
-  const baseUrl = config.baseUrl.trim().replace(/\/+$/, "");
-  const model = config.model.trim();
-  if (!baseUrl || !model) {
-    throw new Error("Ollama Base URL and Model must be configured in Settings.");
-  }
-
-  const wikiListStr =
-    wikiPages.length > 0
-      ? wikiPages.map((w) => `- ${w.title}`).join("\n")
-      : "(none)";
-
-  const prompt = [
-    "You are helping expand a personal journal search query into synonyms and related concepts.",
-    "Return ONLY valid JSON matching this schema: {\"keywords\": string[], \"wikiTitles\": string[]}.",
-    "Suggest 3-6 concise additional keywords or synonyms (1-3 words each) NOT already in currentKeywords, and optionally up to 3 relevant titles from availableWikiPages.",
-    "",
-    `Question: ${question}`,
-    `currentKeywords: ${JSON.stringify(currentPlan.keywords)}`,
-    "availableWikiPages:",
-    wikiListStr,
-  ].join("\n");
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetchImpl(`${baseUrl}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        prompt,
-        stream: false,
-        format: "json",
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Ollama returned HTTP ${res.status}.`);
-    }
-    const data = (await res.json()) as { response?: string };
-    const raw = (data.response ?? "").trim();
-    const cleaned = raw
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, "")
-      .trim();
-    const parsed = JSON.parse(cleaned) as {
-      keywords?: unknown;
-      wikiTitles?: unknown;
-    };
-
-    const existingKw = new Set(
-      currentPlan.keywords.map((k) => k.trim().toLowerCase()),
-    );
-    const suggestedKeywords: string[] = [];
-    if (Array.isArray(parsed.keywords)) {
-      for (const item of parsed.keywords) {
-        if (typeof item !== "string") continue;
-        const t = item.trim();
-        if (!t || t.length < 2 || t.length > 48) continue;
-        const lower = t.toLowerCase();
-        if (existingKw.has(lower)) continue;
-        existingKw.add(lower);
-        suggestedKeywords.push(t);
-        if (suggestedKeywords.length >= 8) break;
-      }
-    }
-
-    const existingWiki = new Set(currentPlan.wikiPageIds);
-    const wikiLookup = new Map<string, number>();
-    for (const wp of wikiPages) {
-      wikiLookup.set(wp.title.trim().toLowerCase(), wp.id);
-    }
-
-    const suggestedWikiPageIds: number[] = [];
-    if (Array.isArray(parsed.wikiTitles)) {
-      for (const title of parsed.wikiTitles) {
-        if (typeof title !== "string") continue;
-        const id = wikiLookup.get(title.trim().toLowerCase());
-        if (id !== undefined && !existingWiki.has(id)) {
-          existingWiki.add(id);
-          suggestedWikiPageIds.push(id);
-        }
-      }
-    }
-
-    return {
-      suggestedKeywords,
-      suggestedWikiPageIds,
-      modelUsed: model,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export type { EntityType, LifeEventCategory, WikiTargetType };

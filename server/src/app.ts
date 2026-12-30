@@ -27,7 +27,6 @@ import {
 import { initializeDatabase } from "./db/connection.js";
 import { UserDbManager } from "./db/userDbManager.js";
 import type { NerModelAdapter } from "./entities/nerExtractor.js";
-import type { RagEmbeddingAdapter } from "./rag/ragEmbeddings.js";
 import { getHealthEntryCount } from "./repositories/entriesRepository.js";
 import { createDeuxCerRouter } from "./router.js";
 import {
@@ -47,8 +46,6 @@ export interface CreateAppOptions {
   now?: () => Date;
   demoDbFactory?: () => DatabaseSync;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
-  ollamaFetch?: typeof fetch;
   gdriveFetch?: typeof fetch;
   oauthFetch?: typeof fetch;
   driveFetch?: typeof fetch;
@@ -105,7 +102,6 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       dataDir,
       now: nowFn,
       nerAdapter: options.nerAdapter,
-      embeddingAdapter: options.embeddingAdapter,
       onJobCompleted: (userId) => {
         const user = authDb?.getUserById(userId);
         if (user && syncManagerRef) {
@@ -244,8 +240,6 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       now: nowFn,
       demoDbFactory: options.demoDbFactory,
       nerAdapter: options.nerAdapter,
-      embeddingAdapter: options.embeddingAdapter,
-      ollamaFetch: options.ollamaFetch,
       gdriveFetch: options.gdriveFetch,
     }),
   );

@@ -7,7 +7,6 @@ import { createApp, type AppInstance } from "../../server/src/app.js";
 import { initializeDatabase } from "../../server/src/db/connection.js";
 import { createHeuristicNerAdapter } from "../../server/src/entities/nerExtractor.js";
 import { ingestCsvText } from "../../server/src/ingestion/ingestService.js";
-import { createDeterministicHashEmbeddingAdapter } from "../../server/src/rag/ragEmbeddings.js";
 import { createCompressedSnapshot } from "../../server/src/sync/dbSnapshot.js";
 import type { DriveAppDataClient } from "../../server/src/sync/driveAppDataClient.js";
 import type { CloudSyncManifest } from "../../shared/types.js";
@@ -37,7 +36,6 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
       configPath: path.join(tmpDir, "config.json"),
       clientDistDir: path.resolve("dist/client"),
       nerAdapter: createHeuristicNerAdapter(),
-      embeddingAdapter: createDeterministicHashEmbeddingAdapter(128, "e2e-hash-128"),
     });
 
     await new Promise<void>((resolve) => {
@@ -783,7 +781,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
 
     const modal = page.getByTestId("ask-rag-modal");
     await expect(modal).toBeVisible();
-    await expect(page.getByTestId("rag-embed-status")).toContainText("Keyword Search");
+    await expect(page.getByTestId("rag-embed-status")).toHaveCount(0);
 
     // 2. Multi-line question textarea supports Shift+Enter newlines, and deterministic planning extracts entity/wiki/keywords/date
     const questionInput = page.getByTestId("rag-question-input");
@@ -831,7 +829,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     // 5. 1-click Full Day pin & 1-click Exclude (×) update evidence & restore cleanly
     const firstItem = evidenceList.locator(".dc-rag-evidence-item").first();
     await firstItem.getByRole("button", { name: "Full Day" }).click();
-    await expect(modal).toContainText("Pinned Full Days:");
+    await expect(page.getByTestId("rag-packing-bar")).toContainText("2026-12-14");
     await firstItem.getByRole("button", { name: /Exclude bullet/i }).click();
     await expect(page.getByTestId("rag-restore-excluded-btn")).toContainText(
       "Restore 1 excluded",
@@ -839,16 +837,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     await page.getByTestId("rag-restore-excluded-btn").click();
     await expect(page.getByTestId("rag-restore-excluded-btn")).toBeHidden();
 
-    // 6. Build local embeddings index in-browser -> upgrades seamlessly to Hybrid RRF
-    await page.getByTestId("rag-embed-index-btn").click();
-    await expect(page.getByTestId("rag-embed-status")).toContainText("Hybrid", {
-      timeout: 8000,
-    });
-    await expect(page.getByTestId("rag-token-meter")).toContainText("Hybrid RRF", {
-      timeout: 8000,
-    });
-
-    // 7. Save Query Preset -> update it -> close & reopen modal -> reload preset
+    // 6. Save Query Preset -> update it -> close & reopen modal -> reload preset
     await page.getByTestId("rag-save-preset-btn").click();
     await page.getByTestId("rag-preset-name-input").fill("Elena Dec Check-In");
     await page.getByTestId("rag-preset-confirm-save").click();
@@ -857,24 +846,15 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     await page.getByTestId("rag-update-preset-btn").click();
     await expect(page.getByTestId("rag-notice-alert")).toContainText("Updated preset");
 
-    // 8. Click "Local Ollama (off)" inside Ask modal -> enable Ollama in Settings -> close Settings -> Ask modal refreshes immediately
-    await page.getByTestId("rag-configure-ollama-btn").click();
-    await expect(page.getByTestId("settings-ollama-url")).toBeVisible();
-    await page.getByTestId("settings-ollama-enabled").check();
-    await page.getByTestId("settings-ollama-save-btn").click();
-    await page.getByRole("button", { name: "Close settings modal" }).click();
-    await expect(page.getByTestId("rag-ollama-expand-btn")).toBeVisible();
-
-    // Disable Ollama back so test leaves clean state, then close Ask modal
+    // 7. Confirm Settings modal has no "RAG & AI" tab (Ollama & semantic search removed)
     await page.getByTestId("rag-close-btn").click();
     await expect(modal).toBeHidden();
     await page.getByTestId("settings-btn").click();
-    await page
-      .getByRole("tablist", { name: "Settings sections" })
-      .getByRole("tab", { name: "RAG & AI" })
-      .click();
-    await page.getByTestId("settings-ollama-enabled").uncheck();
-    await page.getByTestId("settings-ollama-save-btn").click();
+    await expect(
+      page
+        .getByRole("tablist", { name: "Settings sections" })
+        .getByRole("tab", { name: "RAG & AI" }),
+    ).toHaveCount(0);
     await page.getByRole("button", { name: "Close settings modal" }).click();
 
     // 9. Reopen Ask modal at 768px tablet width -> reload saved preset -> zero horizontal overflow
@@ -1304,11 +1284,13 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
 
     // Verify mobile bottom navigation bar renders and floating Ask FAB clears it cleanly
     const bottomNav = page.getByTestId("mobile-bottom-nav");
-    // QoL: compact mobile top bar & zero bottom gap inside TrendChart on 390x844
+    // QoL: ultra-compact 1-row mobile top bar (<= 68px online) & zero bottom gap inside TrendChart on 390x844
     const mobileTopbarHeight = await page
       .getByTestId("header-bar")
       .evaluate((el) => el.getBoundingClientRect().height);
-    expect(mobileTopbarHeight).toBeLessThanOrEqual(110);
+    expect(mobileTopbarHeight).toBeLessThanOrEqual(68);
+    await expect(page.getByTestId("open-import-btn")).toBeHidden();
+    await expect(page.getByTestId("sync-btn")).toBeHidden();
     await page.getByTestId("mode-demo").click();
     const trendChartGap = await page
       .locator('[data-testid="trend-chart-card"] .dc-chart-wrap')
@@ -1343,11 +1325,12 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
 
-    await expect(page.getByTestId("offline-sync-pill")).toContainText("Offline");
-    await expect(page.getByTestId("sync-btn")).toBeDisabled();
+    await expect(page.getByTestId("offline-sync-pill-mobile")).toContainText("Offline");
 
-    // 1. Offline manual Daylio CSV import works 100% locally in OPFS
-    await page.getByTestId("open-import-btn").click();
+    // 1. Offline manual Daylio CSV import works 100% locally via Settings -> Sync & Account quick actions
+    await page.getByTestId("settings-btn").click();
+    await expect(page.getByTestId("settings-sync-csv-btn")).toBeDisabled();
+    await page.getByTestId("settings-import-csv-btn").click();
     await expect(
       page.getByRole("dialog", { name: /Import & Sync/i }),
     ).toBeVisible();
@@ -1356,7 +1339,7 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     await page.getByRole("button", { name: "Close import modal" }).click();
 
     await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
-    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+    await expect(page.getByTestId("offline-sync-pill-mobile")).toContainText(
       /Offline · 1 unsynced edit/i,
     );
 
@@ -1381,14 +1364,14 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     await expect(page.getByTestId("entities-view")).toContainText(
       /Scanned journals for "Elena"/i,
     );
-    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+    await expect(page.getByTestId("offline-sync-pill-mobile")).toContainText(
       /Offline · \d+ unsynced edits/i,
     );
 
-    // 4. Offline Glass-Box RAG modal works; Build Index is disabled while offline
+    // 4. Offline Glass-Box RAG modal works 100% offline with zero embedding controls
     await askFab.click();
     await expect(page.getByTestId("ask-rag-modal")).toBeVisible();
-    await expect(page.getByTestId("rag-embed-index-btn")).toBeDisabled();
+    await expect(page.getByTestId("rag-embed-index-btn")).toHaveCount(0);
     await page.getByTestId("rag-question-input").fill("What did Elena do?");
     await page.getByTestId("rag-plan-btn").click();
     await expect(page.getByTestId("rag-entities-chips")).toContainText("Elena");
@@ -1414,7 +1397,7 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
       "true",
     );
     await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
-    await expect(page.getByTestId("offline-sync-pill")).toContainText(
+    await expect(page.getByTestId("offline-sync-pill-mobile")).toContainText(
       /Offline · \d+ unsynced edits/i,
     );
 
@@ -1435,7 +1418,7 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     await expect
       .poll(() => remoteBucket?.manifest.entryCount ?? 0, { timeout: 10000 })
       .toBe(4);
-    await expect(page.getByTestId("offline-sync-pill")).toHaveCount(0);
+    await expect(page.getByTestId("offline-sync-pill-mobile")).toHaveCount(0);
 
     // Allow only expected network-offline errors from fetchAuthMe during offline cold reload
     const unexpectedErrors = consoleErrors.filter(
@@ -1485,8 +1468,9 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     await page.goto(baseUrl);
     await expect(page.getByTestId("mobile-bottom-nav")).toBeVisible();
 
-    // Upload initial CSV online & sync it to Drive (rev 1)
-    await page.getByTestId("open-import-btn").click();
+    // Upload initial CSV online via Settings -> Sync & Account quick actions & sync it to Drive (rev 1)
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-import-csv-btn").click();
     await page.locator('input[type="file"]').setInputFiles(csvPath);
     await expect(page.getByText("+4 added")).toBeVisible();
     await page.getByRole("button", { name: "Close import modal" }).click();

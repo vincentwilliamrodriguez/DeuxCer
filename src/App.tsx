@@ -1358,13 +1358,15 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 Settings.
               </div>
             </div>
-            <button
-              type="button"
-              className="dc-btn dc-btn-secondary dc-btn-sm"
-              onClick={() => handleOpenSettings("moods")}
-            >
-              Map Moods
-            </button>
+            <div className="dc-alert-actions">
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary dc-btn-sm"
+                onClick={() => handleOpenSettings("moods")}
+              >
+                Map Moods
+              </button>
+            </div>
           </div>
         )}
 
@@ -1381,13 +1383,15 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 </ul>
               )}
             </div>
-            <button
-              type="button"
-              className="dc-btn dc-btn-secondary dc-btn-sm"
-              onClick={triggerFullRefresh}
-            >
-              Retry
-            </button>
+            <div className="dc-alert-actions">
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary dc-btn-sm"
+                onClick={triggerFullRefresh}
+              >
+                Retry
+              </button>
+            </div>
           </div>
         )}
 
@@ -1759,7 +1763,6 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
         onClose={() => setAskRagOpen(false)}
         onOpenDate={(d) => openDayReader(d)}
-        onOpenRagSettings={() => handleOpenSettings("rag")}
       />
 
       <DayReaderDrawer
@@ -1815,6 +1818,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         auth={auth}
         cloudSync={cloudSync}
         cloudSyncBusy={cloudSyncBusy}
+        syncing={quickSyncing || importBusy !== null}
         onClose={() => setSettingsOpen(false)}
         onConfigUpdated={(next) => setConfig(next)}
         onDataChanged={async (result) => {
@@ -1828,6 +1832,11 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           }
         }}
         onSwitchToLive={() => handleModeChange("live")}
+        onOpenImport={() => {
+          setSettingsOpen(false);
+          setImportOpen(true);
+        }}
+        onQuickSync={() => void handleQuickSync()}
         onCloudPush={handleCloudPush}
         onCloudPull={handleCloudPull}
         onRestoreBackupFile={handleRestoreBackupFile}

@@ -57,11 +57,7 @@ import type {
   MoodsUpdateRequest,
   NerJobRequest,
   ParsingRulesUpdateRequest,
-  RagEmbedJobRequest,
   RagGenerateRequest,
-  RagOllamaConfig,
-  RagOllamaExpandRequest,
-  RagOllamaTestRequest,
   ScaleFilterClause,
   SyncImportRequest,
   TrendGranularity,
@@ -155,25 +151,13 @@ import {
   undoCleanupBatch,
 } from "./entities/cleanupRelay.js";
 import type { NerModelAdapter } from "./entities/nerExtractor.js";
-import type { RagEmbeddingAdapter } from "./rag/ragEmbeddings.js";
-import {
-  getRagEmbeddingsStatus,
-  getStoredEmbeddingModel,
-} from "./rag/ragEmbeddings.js";
-import {
-  expandPlanWithOllama,
-  testOllamaConnection,
-} from "./rag/queryPlanner.js";
 import {
   createRagPreset,
   deleteRagPreset,
   generateRagPrompt,
-  getRagOllamaConfig,
   listRagPresets,
-  loadPlannerCatalog,
   planRagQuery,
   sanitizeRagPlan,
-  setRagOllamaConfig,
   updateRagPreset,
 } from "./repositories/ragRepository.js";
 import { createJobRunner, type AsyncJobRunner } from "./jobs/index.js";
@@ -203,8 +187,6 @@ export interface DeuxCerRouterOptions {
   demoDbFactory?: () => DatabaseSync;
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
-  ollamaFetch?: typeof fetch;
   gdriveFetch?: typeof fetch;
   jobRunner?: AsyncJobRunner;
 }
@@ -687,7 +669,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
       ? createJobRunner(singleDb, {
           now: nowFn,
           nerAdapter: options.nerAdapter,
-          embeddingAdapter: options.embeddingAdapter,
           onJobCompleted: () => {
             bumpSingleDbRevision();
           },
@@ -704,7 +685,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
       );
     }
     if (singleJobRunner) {
-      for (const kind of ["ner_extract", "rag_embed"] as const) {
+      for (const kind of ["ner_extract"] as const) {
         const active = singleJobRunner.getActiveJobByKind(kind);
         if (active) {
           try {
@@ -753,7 +734,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
       singleJobRunner = createJobRunner(singleDb, {
         now: nowFn,
         nerAdapter: options.nerAdapter,
-        embeddingAdapter: options.embeddingAdapter,
         onJobCompleted: () => {
           bumpSingleDbRevision();
         },
@@ -772,7 +752,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     singleJobRunner = createJobRunner(singleDb, {
       now: nowFn,
       nerAdapter: options.nerAdapter,
-      embeddingAdapter: options.embeddingAdapter,
       onJobCompleted: () => {
         bumpSingleDbRevision();
       },
@@ -847,29 +826,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   ): void {
     markLiveDirty(ctx);
     sendOk(res, data, status);
-  }
-
-  /**
-   * FR-RAG-03: If the user has already opted into local embeddings, automatically
-   * enqueue an incremental `rag_embed` job after Daylio syncs/uploads/reparses
-   * that add or update journal rows (never triggering ONNX downloads when 0 vectors exist).
-   */
-  function maybeEnqueueIncrementalRagEmbed(
-    ctx: LiveTenantContext,
-    changedRows: number,
-  ): void {
-    if (changedRows <= 0) return;
-    const storedModel = getStoredEmbeddingModel(ctx.db);
-    if (!storedModel) return;
-    try {
-      ctx.jobRunner.enqueueRagEmbed({
-        scope: "new_only",
-        engine:
-          storedModel.modelName === "local-hash-v1" ? "deterministic" : "auto",
-      });
-    } catch {
-      // Non-fatal if another background job is already running
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -972,7 +928,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             sourceLabel: filename,
             now: nowFn,
           });
-          maybeEnqueueIncrementalRagEmbed(freshCtx, run.rowsAdded + run.rowsUpdated);
           return { freshCtx, run };
         };
 
@@ -1032,7 +987,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             sourceLabel: fetched.filename,
             now: nowFn,
           });
-          maybeEnqueueIncrementalRagEmbed(freshCtx, run.rowsAdded + run.rowsUpdated);
           return { freshCtx, run };
         };
         const { freshCtx, run } =
@@ -1052,7 +1006,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
       try {
         const ctx = resolveLiveContext(req);
         const run = reparseAllEntries(ctx.db, nowFn);
-        maybeEnqueueIncrementalRagEmbed(ctx, run.rowsTotal);
         sendMutatedOk(res, ctx, run);
       } catch (err) {
         next(err);
@@ -2716,61 +2669,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const targetDb = resolveDb(req);
         const body = (req.body ?? {}) as { question?: string };
         const question = typeof body.question === "string" ? body.question : "";
-        const result = await planRagQuery(
-          targetDb,
-          question,
-          nowFn,
-          options.embeddingAdapter,
-        );
+        const result = await planRagQuery(targetDb, question, nowFn);
         sendOk(res, result);
       } catch (err) {
         next(err);
-      }
-    },
-  );
-
-  router.post(
-    "/rag/plan/ollama-expand",
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveReadContext(req);
-        const body = (req.body ?? {}) as Partial<RagOllamaExpandRequest>;
-        const question = typeof body.question === "string" ? body.question.trim() : "";
-        if (!question) {
-          throw new HttpDomainError(
-            makeBadRequestError(
-              "Question is required",
-              "Enter a question before running Local Ollama expansion.",
-            ),
-          );
-        }
-        const cfg = getRagOllamaConfig(ctx.db);
-        const catalog = loadPlannerCatalog(ctx.db);
-        const currentPlan = sanitizeRagPlan(body.currentPlan);
-        const expanded = await expandPlanWithOllama(
-          question,
-          currentPlan,
-          cfg,
-          catalog.wikiPages,
-          options.ollamaFetch ?? fetch,
-        );
-        sendOk(res, expanded);
-      } catch (err) {
-        if (err instanceof HttpDomainError) {
-          next(err);
-          return;
-        }
-        next(
-          new HttpDomainError(
-            makeBadRequestError(
-              "Local Ollama expansion failed",
-              err instanceof Error ? err.message : String(err),
-              [
-                "Verify Ollama is running locally and configured under Settings → RAG & AI.",
-              ],
-            ),
-          ),
-        );
       }
     },
   );
@@ -2786,61 +2688,21 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
           firstQueryString(req.query.moodMode)?.trim().toLowerCase() === "raw"
             ? "raw"
             : "adjusted";
-        const result = await generateRagPrompt(
-          targetDb,
-          {
-            question: typeof body.question === "string" ? body.question : "",
-            plan: sanitizeRagPlan(body.plan),
-            includeCrossRefs: body.includeCrossRefs,
-            includeStatsSnapshot: body.includeStatsSnapshot,
-            wikiFirstCompression: body.wikiFirstCompression,
-            maxBullets: body.maxBullets,
-            includeAll: body.includeAll,
-            excerptMode: body.excerptMode,
-            fullDayLimit: body.fullDayLimit,
-            pinnedDates: body.pinnedDates,
-            excludedBulletIds: body.excludedBulletIds,
-            moodMode,
-          },
-          options.embeddingAdapter,
-        );
-        sendOk(res, result);
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.get(
-    "/rag/embeddings/status",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveReadContext(req);
-        const activeJob =
-          !ctx.isDemo && ctx.jobRunner
-            ? ctx.jobRunner.getActiveJobByKind("rag_embed")
-            : null;
-        sendOk(res, getRagEmbeddingsStatus(ctx.db, activeJob));
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.post(
-    "/rag/embeddings/index",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveLiveContext(req);
-        const body = (req.body ?? {}) as RagEmbedJobRequest;
-        const job = ctx.jobRunner.enqueueRagEmbed({
-          scope: body.scope === "all" ? "all" : "new_only",
-          engine:
-            body.engine === "onnx" || body.engine === "deterministic"
-              ? body.engine
-              : "auto",
+        const result = await generateRagPrompt(targetDb, {
+          question: typeof body.question === "string" ? body.question : "",
+          plan: sanitizeRagPlan(body.plan),
+          includeCrossRefs: body.includeCrossRefs,
+          includeStatsSnapshot: body.includeStatsSnapshot,
+          wikiFirstCompression: body.wikiFirstCompression,
+          maxBullets: body.maxBullets,
+          includeAll: body.includeAll,
+          excerptMode: body.excerptMode,
+          fullDayLimit: body.fullDayLimit,
+          pinnedDates: body.pinnedDates,
+          excludedBulletIds: body.excludedBulletIds,
+          moodMode,
         });
-        sendOk(res, job, 202);
+        sendOk(res, result);
       } catch (err) {
         next(err);
       }
@@ -2893,56 +2755,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "preset id");
         sendMutatedOk(res, ctx, deleteRagPreset(ctx.db, id));
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.get(
-    "/rag/ollama-config",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveReadContext(req);
-        sendOk(res, getRagOllamaConfig(ctx.db));
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.put(
-    "/rag/ollama-config",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveLiveContext(req);
-        const body = (req.body ?? {}) as Partial<RagOllamaConfig>;
-        sendMutatedOk(res, ctx, setRagOllamaConfig(ctx.db, body, nowFn));
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.post(
-    "/rag/ollama-config/test",
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveLiveContext(req);
-        const body = (req.body ?? {}) as Partial<RagOllamaTestRequest>;
-        const current = getRagOllamaConfig(ctx.db);
-        const baseUrl =
-          typeof body.baseUrl === "string" && body.baseUrl.trim()
-            ? body.baseUrl.trim()
-            : current.baseUrl;
-        const model =
-          typeof body.model === "string" ? body.model.trim() : current.model;
-        const result = await testOllamaConnection(
-          baseUrl,
-          model,
-          options.ollamaFetch ?? fetch,
-        );
-        sendOk(res, result);
       } catch (err) {
         next(err);
       }

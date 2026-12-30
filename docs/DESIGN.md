@@ -593,21 +593,16 @@ type ApiResult<T> =
 | `POST` | `/api/deuxcer/wiki/:id/prompt-relay/generate` | `{ mode: "full" \| "incremental", letAiDecide: boolean, templateSections?: string[], customHeadings?: string[], maxBullets?: 25 \| 50 \| 100 \| number, includeAll?: boolean, excerptMode?: "focused" \| "full", dateFrom?: string, dateTo?: string }` | `WikiPromptRelayGenerateResponse` (`promptText`, `includedBulletsCount`, `totalAvailableBullets`, `anchorCount`, `estimatedTokens`, `excerptMode`, `headerStats`, `coOccurringNames[]`, `templateGroup`, `mode`) |
 | `POST` | `/api/deuxcer/wiki/:id/prompt-relay/preview` | `{ rawJson: string }` *(accepts `{ rawMarkdown }` alias; expects hybrid ` ```json [...] ``` ` + raw Markdown, or legacy `{ info, bodyMd }` JSON)* | `WikiPromptRelayPreviewResponse` (`cleanedMarkdown`, `diffLines[]`, `stats`, `proposedInfo[]`, `currentInfo[]`, `infoDiff[]`, `resolvedLinks[]`, `dateCitations[]`) |
 
-### 5.4 Phase 4 REST API Contracts — `/api/deuxcer/rag/*` *(Planned)*
+### 5.4 Phase 4 REST API Contracts — `/api/deuxcer/rag/*` *(Ollama & Semantic Search Removed in `006_remove_semantic_and_ollama`)*
 
 | Method | Path | Request / Query | Response (`data`) |
 | --- | --- | --- | --- |
-| `POST` | `/api/deuxcer/rag/plan` | `{ question: string }` | `RagRetrievalPlan` (`keywords[]`, `entityIds[]`, `lifeEventIds[]`, `wikiPageIds[]`, `suggestedWikiPages[]`, `dateRanges[]`, `embeddingsAvailable: boolean`) |
-| `POST` | `/api/deuxcer/rag/plan/ollama-expand` | `{ question: string, currentPlan: RagRetrievalPlan }` | `{ suggestedKeywords: string[], suggestedWikiPageIds: number[], modelUsed: string }` |
-| `POST` | `/api/deuxcer/rag/generate` | `{ question, plan, includeCrossRefs, includeStatsSnapshot, wikiFirstCompression, maxBullets, includeAll, excerptMode, fullDayLimit, pinnedDates[], excludedBulletIds[] }` | `RagPromptGenerateResponse` (`promptText`, `estimatedTokens`, `includedBulletsCount`, `totalAvailableBullets`, `fullDaysCount`, `statsSnapshot`, `evidenceItems[]` w/ match-reason badges & snippets, `retrievalMode: "fts" \| "hybrid"`) |
-| `GET` | `/api/deuxcer/rag/embeddings/status` | `mode` | `{ modelName, dimensions, dayVectorsCount, wikiVectorsCount, totalDays, totalWikiPages, lastIndexedAt, activeJob }` |
-| `POST` | `/api/deuxcer/rag/embeddings/index` | `{ scope?: "new_only" \| "all" }` | `BackgroundJobRecord` (`kind = 'rag_embed'`) |
+| `POST` | `/api/deuxcer/rag/plan` | `{ question: string }` | `RagRetrievalPlan` (`keywords[]`, `entityIds[]`, `lifeEventIds[]`, `wikiPageIds[]`, `dateRanges[]`) |
+| `POST` | `/api/deuxcer/rag/generate` | `{ question, plan, includeCrossRefs, includeStatsSnapshot, wikiFirstCompression, maxBullets, includeAll, excerptMode, fullDayLimit, pinnedDates[], excludedBulletIds[] }` | `RagPromptGenerateResponse` (`promptText`, `estimatedTokens`, `includedBulletsCount`, `totalAvailableBullets`, `fullDaysCount`, `statsSnapshot`, `evidenceItems[]` w/ match-reason badges & snippets, `retrievalMode: "fts"`) |
 | `GET` | `/api/deuxcer/rag/presets` | `mode` | `{ presets: RagQueryPresetRecord[] }` |
 | `POST` | `/api/deuxcer/rag/presets` | `{ name, question, plan }` | `RagQueryPresetRecord` |
 | `PUT` | `/api/deuxcer/rag/presets/:id` | `{ name?, question?, plan? }` | `RagQueryPresetRecord` |
 | `DELETE` | `/api/deuxcer/rag/presets/:id` | `:id` | `{ deletedId: number }` |
-| `GET` / `PUT` | `/api/deuxcer/rag/ollama-config` | `{ baseUrl, model, enabled }` | `{ baseUrl, model, enabled }` *(optional local Ollama only)* |
-| `POST` | `/api/deuxcer/rag/ollama-config/test` | `{ baseUrl, model }` | `{ ok: boolean, message: string, availableModels?: string[] }` |
 
 ---
 
@@ -702,7 +697,7 @@ Shared super-app details: `28x28` `brand-notch` mark in the header, `1px` crisp 
   2. **Moods:** Editable `name → score (1–5)` table with highlighted unmapped moods banner and `"Save & Re-parse"` action.
   3. **Activity Offsets:** Searchable activity list with numeric `+/-` offset inputs, instant preview hint (`clamp 1–5`), per-row reset, and `"Reset All to 0"`.
   4. **Parsing Rules:** Editable `bullet_header_rules` and `regex_metric_rules` (with live regex validation and `"Re-parse All Entries"` button).
-  5. **Wiki & RAG:** Wiki typography, global Custom Prompt Instructions, local RAG embeddings status, and optional local Ollama config.
+  5. **Wiki:** Wiki typography settings and global Custom Prompt Instructions (the former `RAG & AI` tab for Ollama & semantic embeddings was removed in migration `006_remove_semantic_and_ollama`).
 
 #### H. Phase 5 — Authentication, Tenant Isolation & Drive `appDataFolder` Cloud Sync (`v4.2`)
 
@@ -737,7 +732,11 @@ Shared super-app details: `28x28` `brand-notch` mark in the header, `1px` crisp 
   - `shared/lwwSync.ts` (`decideLwwSyncAction`) normalizes `localUpdatedAt` using `serverTime - clientTime` clock-skew offset, fast-forwards single-device edits, and resolves diverged edits automatically via LWW without blocking modals — quietly saving `/prev.db` (OPFS) or `deuxcer-backup-prev.db.gz` (Drive), emitting a non-blocking `"Synced — newer copy applied"` toast, and exposing **Recover Previous Snapshot** inside Settings → **Sync & Account**.
 - **Installable Android PWA Shell & Mobile UX (`<= 768px`):**
   - `public/manifest.webmanifest` (`display: "standalone"`, `#0b120e` theme/background, `192`/`512`/maskable dark-emerald icons) + build-time Vite `deuxcerPwaPrecachePlugin` emitting `precache-manifest.json` + `public/sw.js` precaching the full app shell, IBM Plex fonts, and `sqlite3-*.wasm`.
-  - `MobileBottomNav.tsx` (`<= 768px` via `useIsMobileViewport.ts`) replaces the header tab strip with a fixed 5-tab bar (`Overview | Explorer | Entities | Events | Wiki`) with `env(safe-area-inset-bottom)` padding and elevated `.dc-ask-fab` clearance; `HeaderBar` renders the subtle `Offline · N unsynced edits` / `Syncing…` / `Cloud Synced` status pill and disables online-only controls cleanly while offline.
+- **Unified Local-First UI Polish (`2026-12-30`):**
+  - **Shared Prompt Components (`src/components/prompt/`):** `PromptContextChips`, `PromptPackingBar`, and `PromptEvidencePreview` unify Ask Your Journals and Wiki Prompt Relay (with collapsible extra context + `lockedSubjectLabel` + date range row in Wiki, wrapping non-overflowing `.dc-rag-token-meter`, and slim dark-green textarea scrollbars with transparent resize corners).
+  - **Ultra-Compact 1-Row Mobile Top Bar (`<= 768px`):** Keeps `[Notch] DeuxCer [status dot]` left ↔ `Demo|Live` + icon-only `Settings` + `Sign in`/Account chip right; hides `Import` and `Sync` from the mobile top bar and surfaces them inside the Account Menu popover (when signed in) and Settings → **Sync & Account** quick actions; places active offline/unmapped badges in a conditional `.dc-header-status-subrow`.
+  - **Responsive Alert Stacking (`<= 640px`):** All single/multi-button `.dc-alert` boxes wrap buttons inside `.dc-alert-actions` and stack vertically on narrow screens.
+  - **Unified Heatmap Sizing & Crisp Outlines:** `.dc-heatmap-wrap` defines `--dc-hm-cell: 13px` (`16px` on `@media (max-width: 780px), (pointer: coarse)`) and `--dc-hm-gap: 3px`, driving rows, weekday ticks, cell dimensions, and CSS-calc month label offsets in both `CalendarHeatmap` and `EntityDailyHeatmap`, with crisp subtle borders on empty/filled cells and legend swatches (`is-outside` stays invisible/borderless).
 
 #### D. Phase 2 — Entities Directory, Detail & Cleanup Relay Modal
 

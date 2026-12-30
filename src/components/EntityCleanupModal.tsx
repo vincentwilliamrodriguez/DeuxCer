@@ -404,23 +404,25 @@ export function EntityCleanupModal({
                   Discard your unapplied pasted AI cleanup JSON?
                 </div>
               </div>
-              <button
-                type="button"
-                className="dc-btn dc-btn-danger dc-btn-xs"
-                onClick={() => {
-                  setConfirmCloseDirty(false);
-                  onClose();
-                }}
-              >
-                Discard &amp; Close
-              </button>
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary dc-btn-xs"
-                onClick={() => setConfirmCloseDirty(false)}
-              >
-                Keep Editing
-              </button>
+              <div className="dc-alert-actions">
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-danger dc-btn-xs"
+                  onClick={() => {
+                    setConfirmCloseDirty(false);
+                    onClose();
+                  }}
+                >
+                  Discard &amp; Close
+                </button>
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-btn-xs"
+                  onClick={() => setConfirmCloseDirty(false)}
+                >
+                  Keep Editing
+                </button>
+              </div>
             </div>
           )}
           {feedback && (
@@ -609,8 +611,7 @@ export function EntityCleanupModal({
                     <div className="dc-prompt-box-wrap">
                       <div className="dc-prompt-box-bar">
                         <span className="dc-muted-sm">
-                          Copy this prompt into ChatGPT, Claude, Gemini, or local
-                          Ollama:
+                          Copy this prompt into ChatGPT, Claude, or Gemini:
                         </span>
                         <button
                           type="button"

@@ -17,13 +17,22 @@ import type {
   WikiTargetType,
 } from "../../../shared/types.js";
 import type { EvidenceBulletCandidate } from "../wiki/wikiPromptRelay.js";
-import {
-  computeReciprocalRankFusion,
-  getStoredEmbeddingModel,
-  resolveEmbeddingAdapter,
-  searchStoredVectors,
-  type RagEmbeddingAdapter,
-} from "./ragVectorStore.js";
+
+function computeReciprocalRankFusion(
+  lists: ReadonlyArray<ReadonlyArray<{ key: string; weight?: number }>>,
+  k = RAG_RRF_K,
+): Map<string, number> {
+  const scores = new Map<string, number>();
+  for (const list of lists) {
+    for (let rank = 0; rank < list.length; rank += 1) {
+      const item = list[rank]!;
+      const weight = item.weight ?? 1;
+      const contrib = weight / (k + rank + 1);
+      scores.set(item.key, (scores.get(item.key) ?? 0) + contrib);
+    }
+  }
+  return scores;
+}
 
 export interface RetrievedBulletCandidate extends EvidenceBulletCandidate {
   /** Authentic DB entity occurrence count (never mutated by RRF/salience boosting). */
@@ -61,7 +70,6 @@ export interface RagRetrievalOptions {
   pinnedDates: string[];
   excludedBulletIds: number[];
   moodMode: MoodMode;
-  embeddingAdapter?: RagEmbeddingAdapter;
   crossRefLimit?: number;
 }
 
@@ -573,97 +581,8 @@ export async function retrieveRagEvidence(
     if (list.length > 0) rrfLists.push(list);
   }
 
-  // -------------------------------------------------------------------------
-  // Channel C: Semantic Day Vector Search (Progressive Hybrid Upgrade)
-  // -------------------------------------------------------------------------
-  let retrievalMode: RagRetrievalMode = "fts";
-  const storedModel = getStoredEmbeddingModel(db);
-  const semanticQueryText = [question.trim(), ...plan.keywords].filter(Boolean).join(" ").trim();
-
-  if (storedModel && semanticQueryText.length > 0) {
-    try {
-      const { adapter } = await resolveEmbeddingAdapter({
-        adapter: options.embeddingAdapter,
-        preferredModelName: storedModel.modelName,
-        preferredDimensions: storedModel.dimensions,
-      });
-
-      if (adapter.modelName === storedModel.modelName) {
-        const queryVec = await adapter.embed(semanticQueryText);
-
-        // Optional date-range restriction on stored day keys
-        let allowedDayKeys: Set<string> | null = null;
-        if (plan.dateRanges.length > 0) {
-          const dayRows = db
-            .prepare(
-              `SELECT target_key FROM rag_embeddings
-               WHERE target_type = 'day' AND model_name = ?`,
-            )
-            .all(storedModel.modelName) as Array<{ target_key: string }>;
-          allowedDayKeys = new Set(
-            dayRows
-              .map((r) => r.target_key)
-              .filter((d) => dateInRanges(d, plan.dateRanges)),
-          );
-        }
-
-        const dayHits = searchStoredVectors(db, queryVec, "day", {
-          topK: 25,
-          minSimilarity: 0.1,
-          modelName: storedModel.modelName,
-          allowedKeys: allowedDayKeys,
-        });
-
-        if (dayHits.length > 0) {
-          retrievalMode = "hybrid";
-          const hitDates = dayHits.map((h) => h.targetKey);
-          const dateRank = new Map<string, number>();
-          dayHits.forEach((h, idx) => dateRank.set(h.targetKey, idx));
-
-          const ph = hitDates.map(() => "?").join(",");
-          const semRows = db
-            .prepare(
-              `${BULLET_BASE_SELECT}
-               FROM bullet_points bp
-               JOIN journal_entries je ON je.id = bp.journal_id
-               JOIN moods m ON m.id = je.mood_id
-               WHERE je.entry_date IN (${ph})
-               ${scopeWhere}
-               ORDER BY je.entry_date DESC, bp.bullet_index ASC
-               LIMIT 220`,
-            )
-            .all(...hitDates, ...scope.params) as unknown as RawBulletDbRow[];
-
-          // Order semantic bullets by their day's cosine rank, prioritizing main/event/worry/accomplishment
-          const typeWeight: Record<string, number> = {
-            main: 0,
-            event: 1,
-            accomplishment: 2,
-            worry: 3,
-            gratitude: 4,
-            plan_old: 5,
-            extra: 6,
-          };
-          semRows.sort((a, b) => {
-            const ra = dateRank.get(a.entry_date) ?? 999;
-            const rb = dateRank.get(b.entry_date) ?? 999;
-            if (ra !== rb) return ra - rb;
-            return (typeWeight[a.bullet_type] ?? 9) - (typeWeight[b.bullet_type] ?? 9);
-          });
-
-          const semList: Array<{ key: string; weight?: number }> = [];
-          for (const r of semRows) {
-            addCandidate(r, "semantic");
-            semList.push({ key: String(r.bullet_id), weight: 1.15 });
-          }
-          if (semList.length > 0) rrfLists.push(semList);
-        }
-      }
-    } catch {
-      // Never fail retrieval if semantic adapter throws; fall back gracefully to FTS5
-      retrievalMode = "fts";
-    }
-  }
+  // Deterministic FTS5 + Entity + Life Event + Date retrieval mode
+  const retrievalMode: RagRetrievalMode = "fts";
 
   // -------------------------------------------------------------------------
   // Channel D: Scope-Only Baseline (date ranges with no keywords/entities)

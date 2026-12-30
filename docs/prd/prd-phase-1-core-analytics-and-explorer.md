@@ -71,7 +71,7 @@ Phase 1 delivers the core foundation: resilient, non-destructive Daylio CSV inge
 - [x] Sticky `FilterStrip` acts as the single source of truth for Date Range (`7D`, `30D`, `90D`, `1Y`, `All`, `Custom`), Granularity (`Day` / `Wk` / `Mo`, hidden on Explorer), `Adjusted` vs. `Raw` mood toggle, Mood filter, multi-select Activity filter, and unified `Reset`.
 - [x] KPI summary cards display entries/days, current & longest streak, average mood + delta, meaningfulness % + delta, average/max/total main-journal word count, top mood, and top activity.
 - [x] Multi-series SVG Trend Chart plots Mood, Meaningfulness %, `Words`, and selectable Scale overlays with normalized axes, crosshair tooltips, date drill-down, and gap-free proportional sizing on narrow viewports.
-- [x] Calendar heatmap toggles between `Mood | Meaningful | Words` views.
+- [x] Calendar heatmap toggles between `Mood | Meaningful | Words` views with crisp cell/swatch outlines and unified `--dc-hm-cell`/`--dc-hm-gap` sizing (zero overlap on coarse/mobile pointers).
 - [x] Activity Analytics & Mood Lift table computes mood with vs. without activity, supports configurable minimum-occurrence threshold (`Min n`), and matches adjacent card height cleanly.
 - [x] Scale Analytics displays a Pearson `r` correlation matrix across Mood, Meaningfulness %, `Words`, and all Scales over daily-aligned non-null pairs.
 - [x] Clicking mood tiers, activity rows, calendar cells, or trend points cross-filters or opens the Day Reader.

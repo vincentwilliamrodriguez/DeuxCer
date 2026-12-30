@@ -10,6 +10,7 @@ export const SCHEMA_VERSION_PHASE2_OCCURRENCE_COUNT = "003c_mention_occurrence_c
 export const SCHEMA_VERSION_PHASE3_WIKI = "004_personal_wiki";
 export const SCHEMA_VERSION_PHASE3B_EVENT_ALIASES = "004b_life_event_aliases";
 export const SCHEMA_VERSION_PHASE4_RAG = "005_rag_generator";
+export const SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA = "006_remove_semantic_and_ollama";
 
 export const DEFAULT_MIN_SAMPLE = 3;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -451,12 +452,9 @@ export const WIKI_LIST_SPACING_PX = {
 export const CLEANUP_BATCH_LIMIT_OPTIONS = [40, 150, 250, 1000, "all"] as const;
 
 // ---------------------------------------------------------------------------
-// Phase 4 — Glass-Box RAG Prompt Generator Constants
+// Phase 4 — Ask Your Journals Prompt Generator Constants
 // ---------------------------------------------------------------------------
 
-export const RAG_OLLAMA_CONFIG_SETTING_KEY = "rag_ollama_config";
-export const RAG_DEFAULT_EMBED_MODEL = "Xenova/all-MiniLM-L6-v2";
-export const RAG_DEFAULT_EMBED_DIMENSIONS = 384;
 export const RAG_RRF_K = 60;
 export const RAG_DEFAULT_BULLET_CAP = 50;
 export const RAG_DEFAULT_FULL_DAY_LIMIT = 10;
@@ -464,7 +462,6 @@ export const RAG_DEFAULT_CROSS_REF_LIMIT = 12;
 
 export const RAG_MATCH_REASONS = [
   "keyword",
-  "semantic",
   "entity",
   "life_event",
   "date",
@@ -476,15 +473,8 @@ export const RAG_MATCH_REASON_LABELS: Record<
   string
 > = {
   keyword: "Keyword",
-  semantic: "Semantic",
   entity: "Entity",
   life_event: "Life Event",
   date: "Date",
   cross_ref: "Cross-Ref",
 };
-
-export const DEFAULT_RAG_OLLAMA_CONFIG = {
-  baseUrl: "http://127.0.0.1:11434",
-  model: "llama3.2",
-  enabled: false,
-} as const;

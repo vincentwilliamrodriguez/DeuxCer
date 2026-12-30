@@ -277,7 +277,7 @@ export function HeaderBar({
             />
             {offlinePill && (
               <span
-                className={`dc-offline-pill is-${offlinePill.kind}`}
+                className={`dc-offline-pill is-${offlinePill.kind} dc-hide-mobile`}
                 data-testid="offline-sync-pill"
                 role="status"
                 aria-live="polite"
@@ -296,7 +296,7 @@ export function HeaderBar({
             {!isDemo && unmappedCount > 0 && (
               <button
                 type="button"
-                className="dc-badge dc-badge-warning"
+                className="dc-badge dc-badge-warning dc-hide-mobile"
                 onClick={onOpenUnmappedMoods ?? onOpenSettings}
                 title="Unmapped moods detected — click to configure in Settings → Moods"
                 style={{ cursor: "pointer" }}
@@ -391,7 +391,7 @@ export function HeaderBar({
         <div className="dc-header-actions">
           <button
             type="button"
-            className="dc-btn dc-btn-secondary"
+            className="dc-btn dc-btn-secondary dc-hide-mobile"
             onClick={onOpenImport}
             data-testid="open-import-btn"
           >
@@ -401,7 +401,7 @@ export function HeaderBar({
 
           <button
             type="button"
-            className="dc-btn dc-btn-secondary"
+            className="dc-btn dc-btn-secondary dc-hide-mobile"
             onClick={onQuickSync}
             disabled={syncing || isDemo || !isOnline}
             style={
@@ -432,12 +432,14 @@ export function HeaderBar({
 
           <button
             type="button"
-            className="dc-btn dc-btn-quiet"
+            className="dc-btn dc-btn-quiet dc-header-settings-btn"
+            aria-label="Settings"
+            title="Settings"
             onClick={onOpenSettings}
             data-testid="settings-btn"
           >
             <Icon name="sliders" size={14} />
-            Settings
+            <span className="dc-hide-mobile">Settings</span>
           </button>
 
           {showAuthControls && !isSignedIn && (
@@ -614,6 +616,43 @@ export function HeaderBar({
                       borderTop: "1px solid var(--dc-border-hairline)",
                     }}
                   >
+                    {isMobileViewport && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            onOpenImport();
+                          }}
+                          data-testid="account-import-csv-btn"
+                          style={{ justifyContent: "flex-start" }}
+                        >
+                          <Icon name="upload" size={13} />
+                          Import CSV
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={syncing || isDemo || !isOnline}
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            onQuickSync();
+                          }}
+                          data-testid="account-sync-csv-btn"
+                          style={{ justifyContent: "flex-start" }}
+                        >
+                          <Icon
+                            name="refresh"
+                            size={13}
+                            className={syncing ? "dc-spin" : ""}
+                          />
+                          {syncing ? "Syncing…" : "Sync Daylio CSV"}
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -634,6 +673,43 @@ export function HeaderBar({
                           ? "Syncing…"
                           : "Back up Now"}
                     </button>
+                    {isMobileViewport && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            onOpenImport();
+                          }}
+                          data-testid="account-import-csv-btn"
+                          style={{ justifyContent: "flex-start" }}
+                        >
+                          <Icon name="upload" size={13} />
+                          Import CSV
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={syncing || isDemo || !isOnline}
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            onQuickSync();
+                          }}
+                          data-testid="account-sync-csv-btn"
+                          style={{ justifyContent: "flex-start" }}
+                        >
+                          <Icon
+                            name="refresh"
+                            size={13}
+                            className={syncing ? "dc-spin" : ""}
+                          />
+                          {syncing ? "Syncing…" : "Sync Daylio CSV"}
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -770,6 +846,39 @@ export function HeaderBar({
           )}
         </div>
       </nav>
+      {isMobileViewport && (offlinePill || (!isDemo && unmappedCount > 0)) && (
+        <div className="dc-header-status-subrow">
+          {offlinePill && (
+            <span
+              className={`dc-offline-pill is-${offlinePill.kind}`}
+              data-testid="offline-sync-pill-mobile"
+              role="status"
+              aria-live="polite"
+            >
+              {offlinePill.kind === "offline" ? (
+                <Icon name="wifiOff" size={11} />
+              ) : (
+                <span
+                  className={`dc-status-dot ${offlinePill.dotClass}`}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{offlinePill.label}</span>
+            </span>
+          )}
+          {!isDemo && unmappedCount > 0 && (
+            <button
+              type="button"
+              className="dc-badge dc-badge-warning"
+              onClick={onOpenUnmappedMoods ?? onOpenSettings}
+              title="Unmapped moods detected — click to configure in Settings → Moods"
+              style={{ cursor: "pointer" }}
+            >
+              {unmappedCount} unmapped
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 }
