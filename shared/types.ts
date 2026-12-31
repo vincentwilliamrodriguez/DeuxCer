@@ -22,6 +22,14 @@ import type {
   WIKI_TARGET_TYPES,
   WIKI_TEMPLATE_GROUP_IDS,
   RAG_MATCH_REASONS,
+  TASK_IMPORT_SOURCES,
+  TASK_PRIORITIES,
+  TASK_PROJECT_KINDS,
+  TASK_PROJECT_STATUSES,
+  TASK_RECUR_UNITS,
+  TASK_STATUSES,
+  TASK_TYPES,
+  TASK_WEEKDAYS,
 } from "./constants.js";
 
 export type DateRangePreset = (typeof DATE_RANGE_PRESETS)[number];
@@ -1757,4 +1765,297 @@ export interface LocalEngineSyncStatus {
   hasRemotePrevSnapshot: boolean;
   sessionExpiredOffline: boolean;
   lastError: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — DeuxCer Tasks MVP DTOs (`/api/deuxcer/tasks/*`)
+// ---------------------------------------------------------------------------
+
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export type TaskType = (typeof TASK_TYPES)[number];
+export type TaskProjectKind = (typeof TASK_PROJECT_KINDS)[number];
+export type TaskProjectStatus = (typeof TASK_PROJECT_STATUSES)[number];
+export type TaskRecurUnit = (typeof TASK_RECUR_UNITS)[number];
+export type TaskWeekday = (typeof TASK_WEEKDAYS)[number];
+export type TaskImportSource = (typeof TASK_IMPORT_SOURCES)[number];
+export type TaskViewKind = "today" | "tomorrow" | "upcoming" | "project" | "all";
+export type TodaySubtab = "active" | "done";
+
+export interface TaskRecurrenceRule {
+  interval: number;
+  unit: TaskRecurUnit;
+  days: TaskWeekday[];
+}
+
+export interface TaskTermRecord {
+  id: number;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  isArchived: boolean;
+  sortOrder: number;
+  projectCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTaskTermRequest {
+  name: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  sortOrder?: number;
+}
+
+export interface UpdateTaskTermRequest {
+  name?: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  isArchived?: boolean;
+  sortOrder?: number;
+}
+
+export interface ArchiveTaskTermResponse {
+  term: TaskTermRecord;
+  archivedProjectCount: number;
+}
+
+export interface TaskProjectSummaryRecord {
+  id: number;
+  name: string;
+  kind: TaskProjectKind;
+  termId: number | null;
+  termName: string | null;
+  status: TaskProjectStatus;
+  code: string;
+  colorHex: string;
+  notes: string;
+  sortOrder: number;
+  totalTasks: number;
+  completedTasks: number;
+  openTasks: number;
+  overdueTasks: number;
+  completionPct: number;
+  nextDueDate: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskNoProjectCounts {
+  totalTasks: number;
+  completedTasks: number;
+  openTasks: number;
+  overdueTasks: number;
+}
+
+export interface TaskProjectsListResponse {
+  projects: TaskProjectSummaryRecord[];
+  noProjectCounts: TaskNoProjectCounts;
+}
+
+export interface CreateTaskProjectRequest {
+  name: string;
+  kind?: TaskProjectKind;
+  termId?: number | null;
+  status?: TaskProjectStatus;
+  code?: string;
+  colorHex?: string;
+  notes?: string;
+  sortOrder?: number;
+}
+
+export interface UpdateTaskProjectRequest {
+  name?: string;
+  kind?: TaskProjectKind;
+  termId?: number | null;
+  status?: TaskProjectStatus;
+  code?: string;
+  colorHex?: string;
+  notes?: string;
+  sortOrder?: number;
+}
+
+export interface TaskRecord {
+  id: number;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  projectId: number | null;
+  effectiveProjectId: number | null;
+  projectName: string | null;
+  projectKind: TaskProjectKind | null;
+  projectColorHex: string | null;
+  parentTaskId: number | null;
+  doDate: string | null;
+  dueDate: string | null;
+  taskType: TaskType;
+  effortMinutes: number | null;
+  description: string;
+  recurInterval: number | null;
+  recurUnit: TaskRecurUnit | null;
+  recurDays: TaskWeekday[];
+  isRecurring: boolean;
+  completedAt: string | null;
+  importBatchId: string | null;
+  sortOrder: number;
+  subtaskCount: number;
+  subtaskCompletedCount: number;
+  subtasks?: TaskRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskCompletionRecord {
+  id: number;
+  taskId: number | null;
+  taskTitleSnapshot: string;
+  completedAt: string;
+  completedDate: string;
+  dueDateSnapshot: string | null;
+  wasOverdue: boolean | null;
+  cycleTimeDays: number | null;
+  snapshotProjectId: number | null;
+  snapshotProjectName: string;
+  snapshotPriority: TaskPriority;
+  snapshotTaskType: TaskType;
+  snapshotIsRecurring: boolean;
+  snapshotIsSubtask: boolean;
+  createdAt: string;
+}
+
+export interface UpcomingAssessmentRecord {
+  id: number;
+  title: string;
+  projectId: number | null;
+  projectName: string | null;
+  projectColorHex: string | null;
+  dueDate: string;
+  doDate: string | null;
+  daysRemaining: number;
+  priority: TaskPriority;
+  subtaskCount: number;
+  subtaskCompletedCount: number;
+}
+
+export interface TasksListQuery {
+  view?: TaskViewKind;
+  todaySubtab?: TodaySubtab;
+  projectId?: number | "none";
+  priority?: TaskPriority;
+  taskType?: TaskType;
+  dateFrom?: string;
+  dateTo?: string;
+  q?: string;
+  localToday?: string;
+  includeArchived?: boolean;
+  mode?: DataMode;
+}
+
+export interface TasksListResponse {
+  localToday: string;
+  localTomorrow: string;
+  tasks: TaskRecord[];
+  overdueTasks: TaskRecord[];
+  unscheduledTasks: TaskRecord[];
+  todayDoneCompletions: TaskCompletionRecord[];
+  upcomingAssessments: UpcomingAssessmentRecord[];
+}
+
+export interface CreateTaskRequest {
+  title: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  projectId?: number | null;
+  parentTaskId?: number | null;
+  doDate?: string | null;
+  dueDate?: string | null;
+  taskType?: TaskType;
+  effortMinutes?: number | null;
+  description?: string;
+  recurrence?: TaskRecurrenceRule | null;
+  sortOrder?: number;
+}
+
+export interface UpdateTaskRequest {
+  title?: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  projectId?: number | null;
+  parentTaskId?: number | null;
+  doDate?: string | null;
+  dueDate?: string | null;
+  taskType?: TaskType;
+  effortMinutes?: number | null;
+  description?: string;
+  recurrence?: TaskRecurrenceRule | null;
+  sortOrder?: number;
+}
+
+export interface QuickCaptureToken {
+  kind: "project" | "priority" | "taskType" | "effort" | "doDate" | "dueDate" | "recurrence";
+  raw: string;
+  label: string;
+}
+
+export interface QuickCaptureParseResult {
+  title: string;
+  projectId: number | null;
+  projectName: string | null;
+  priority: TaskPriority | null;
+  taskType: TaskType | null;
+  effortMinutes: number | null;
+  doDate: string | null;
+  dueDate: string | null;
+  doDateCleared: boolean;
+  recurrence: TaskRecurrenceRule | null;
+  tokens: QuickCaptureToken[];
+}
+
+export interface QuickCaptureTaskRequest {
+  rawText: string;
+  localToday: string;
+  overrides?: Partial<CreateTaskRequest>;
+}
+
+export interface QuickCaptureTaskResponse {
+  task: TaskRecord;
+  parsedTokens: QuickCaptureParseResult;
+}
+
+export interface CompleteTaskUndoPayload {
+  completionId: number;
+  restoreStatus: TaskStatus;
+  restoreDoDate: string | null;
+  restoreDueDate: string | null;
+  restoreCompletedAt: string | null;
+}
+
+export interface CompleteTaskResponse {
+  task: TaskRecord;
+  completion: TaskCompletionRecord;
+  undoPayload: CompleteTaskUndoPayload;
+  undoToken: string;
+}
+
+export interface UncompleteTaskRequest {
+  completionId?: number;
+  restoreStatus?: TaskStatus;
+  restoreDoDate?: string | null;
+  restoreDueDate?: string | null;
+  restoreCompletedAt?: string | null;
+}
+
+export interface UncompleteTaskResponse {
+  task: TaskRecord;
+  removedCompletionId: number | null;
+}
+
+export interface RescheduleOverdueRequest {
+  targetDate: string;
+  localToday: string;
+}
+
+export interface RescheduleOverdueResponse {
+  updatedCount: number;
+  taskIds: number[];
 }

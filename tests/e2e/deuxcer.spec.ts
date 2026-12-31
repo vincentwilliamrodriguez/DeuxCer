@@ -61,7 +61,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByText("No Daylio entries imported yet")).toBeVisible();
 
     await page.getByTestId("mode-demo").click();
@@ -103,7 +103,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await page.getByTestId("open-import-btn").click();
     await expect(page.getByRole("dialog", { name: /Import & Sync/i })).toBeVisible();
 
@@ -138,7 +138,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await page.getByTestId("tab-explorer").click();
 
     await page.getByRole("group", { name: "Filter by bullet type" }).getByRole("button", { name: "Accomplishment" }).click();
@@ -183,7 +183,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByTestId("kpi-mood")).toContainText("3.50");
 
     await page.getByTestId("settings-btn").click();
@@ -221,7 +221,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(`${baseUrl}?mode=demo`);
+    await page.goto(`${baseUrl}?workspace=journal&mode=demo`);
     await expect(page.getByTestId("trend-events-toggle")).toBeVisible();
 
     // Switch to Entities tab
@@ -350,7 +350,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await page.getByTestId("tab-entities").click();
     await expect(page.getByTestId("entities-view")).toBeVisible();
 
@@ -457,7 +457,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.setViewportSize({ width: 768, height: 900 });
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
 
     // Entities view at tablet width — no horizontal overflow
     await page.getByTestId("tab-entities").click();
@@ -513,7 +513,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
 
     // 1. Wiki tab starts with zero pages by default (FR-WIKI-01)
     await page.getByTestId("tab-wiki").click();
@@ -770,7 +770,7 @@ test.describe("DeuxCer Phase 1 + 1.1 E2E", () => {
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
 
     // 1. Fixed bottom-right floating Ask button is visible across tabs (Overview & Explorer)
     const askFab = page.getByTestId("floating-ask-btn");
@@ -987,7 +987,7 @@ test.describe("Phase 5 Auth, Cloud Sync & Local Folder Removal E2E", () => {
     });
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByTestId("mode-demo")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -1044,7 +1044,7 @@ test.describe("Phase 5 Auth, Cloud Sync & Local Folder Removal E2E", () => {
       },
     ]);
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByTestId("account-menu-btn")).toBeVisible();
     await expect(page.getByTestId("mode-live")).toHaveAttribute(
       "aria-pressed",
@@ -1258,15 +1258,17 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
       },
     ]);
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByTestId("account-menu-btn")).toBeVisible();
     await expect(
       page.getByText(/No Daylio entries imported yet/i),
     ).toBeVisible();
-    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-mode-live")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+    await page.keyboard.press("Escape");
 
     // Wait for Service Worker precaching to activate so offline cold reload works with 0 network
     await page.evaluate(async () => {
@@ -1277,10 +1279,6 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     // Reload once online so the active SW controls the document client
     await page.reload();
     await expect(page.getByTestId("account-menu-btn")).toBeVisible();
-    await expect(page.getByTestId("mode-live")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
 
     // Verify mobile bottom navigation bar renders and floating Ask FAB clears it cleanly
     const bottomNav = page.getByTestId("mobile-bottom-nav");
@@ -1291,7 +1289,8 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     expect(mobileTopbarHeight).toBeLessThanOrEqual(68);
     await expect(page.getByTestId("open-import-btn")).toBeHidden();
     await expect(page.getByTestId("sync-btn")).toBeHidden();
-    await page.getByTestId("mode-demo").click();
+    await page.getByTestId("account-menu-btn").click();
+    await page.getByTestId("account-mode-demo").click();
     const trendChartGap = await page
       .locator('[data-testid="trend-chart-card"] .dc-chart-wrap')
       .evaluate((wrap) => {
@@ -1304,7 +1303,8 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
         );
       });
     expect(trendChartGap).toBeLessThanOrEqual(16);
-    await page.getByTestId("mode-live").click();
+    await page.getByTestId("account-menu-btn").click();
+    await page.getByTestId("account-mode-live").click();
     const askFab = page.getByTestId("floating-ask-btn");
     await expect(bottomNav).toBeVisible();
     await expect(askFab).toBeVisible();
@@ -1392,11 +1392,13 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
     // 5. COLD RELOAD WHILE STILL COMPLETELY OFFLINE!
     await page.reload();
     // Boots straight into Live Mode (NOT Demo Mode) from cached auth profile + OPFS!
-    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+    await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-mode-live")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    await expect(page.getByTestId("kpi-entries")).toContainText("4 / 3");
+    await page.keyboard.press("Escape");
     await expect(page.getByTestId("offline-sync-pill-mobile")).toContainText(
       /Offline · \d+ unsynced edits/i,
     );
@@ -1465,7 +1467,7 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
       },
     ]);
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByTestId("mobile-bottom-nav")).toBeVisible();
 
     // Upload initial CSV online via Settings -> Sync & Account quick actions & sync it to Drive (rev 1)
@@ -1628,15 +1630,17 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
       },
     ]);
 
-    await page.goto(baseUrl);
+    await page.goto(`${baseUrl}?workspace=journal`);
     await expect(page.getByTestId("account-menu-btn")).toBeVisible();
     await expect(
       page.getByText(/No Daylio entries imported yet/i),
     ).toBeVisible();
-    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-mode-live")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+    await page.keyboard.press("Escape");
 
     // Go offline and verify Header Sign Out is disabled while offline
     await context.setOffline(true);
@@ -1708,10 +1712,12 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
       },
     ]);
     await page.reload();
-    await expect(page.getByTestId("mode-live")).toHaveAttribute(
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-mode-live")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+    await page.keyboard.press("Escape");
     await expect
       .poll(() => remoteBucket?.manifest.entryCount ?? 0, { timeout: 10000 })
       .toBe(1);
@@ -1723,6 +1729,590 @@ test.describe("Phase 5 Part B — Android Offline-First PWA, LWW Sync & Mobile V
         !msg.includes("net::ERR_FAILED"),
     );
     expect(unexpectedErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offline Airplane Mode)", () => {
+  let tmpDir: string;
+  let appInstance: AppInstance;
+  let server: http.Server;
+  let baseUrl: string;
+
+  test.beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "deuxcer-e2e-p6-"));
+    appInstance = createApp({
+      dbPath: path.join(tmpDir, "p6.db"),
+      configPath: path.join(tmpDir, "config.json"),
+      clientDistDir: path.resolve("dist/client"),
+      nerAdapter: createHeuristicNerAdapter(),
+    });
+    await new Promise<void>((resolve) => {
+      server = appInstance.app.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    appInstance.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("15. Default launch lands on Tasks -> Today, Demo Mode Student dataset & strict Tasks | Journal workspace isolation (1280x900)", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl);
+
+    // Default landing is Tasks -> Today with circular + Quick Capture FAB and zero Journal chrome
+    await expect(page.getByTestId("workspace-tasks")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("tab-today")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+    await expect(page.getByTestId("tasks-quick-capture-fab")).toBeVisible();
+    await expect(page.getByTestId("floating-ask-btn")).toHaveCount(0);
+
+    // Switch to Demo Mode to inspect synthetic Student Demo dataset across all 4 tabs
+    await page.getByTestId("mode-demo").click();
+    await expect(page.getByTestId("overdue-banner")).toBeVisible();
+    await expect(page.getByTestId("assessments-countdown-strip")).toBeVisible();
+    await expect(page.getByTestId("today-subtab-active")).toContainText(/\(\d+\)/);
+    await expect(page.getByTestId("today-subtab-done")).toContainText(/\(\d+\)/);
+
+    // Expand subtasks on Today
+    const firstSubToggle = page.locator('[data-testid^="task-subtasks-toggle-"]').first();
+    await expect(firstSubToggle).toBeVisible();
+    await firstSubToggle.click();
+    await expect(page.locator('[data-testid^="task-subtasks-list-"]').first()).toBeVisible();
+
+    // Check Today -> Done subtab
+    await page.getByTestId("today-subtab-done").click();
+    await expect(page.getByTestId("today-done-list")).toBeVisible();
+
+    // Check Tomorrow tab
+    await page.getByTestId("tab-tomorrow").click();
+    await expect(page.getByTestId("tasks-tomorrow-view")).toBeVisible();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("STAT210");
+
+    // Check Upcoming tab (dated + collapsible Unscheduled + filters) — zero Today/past date groups
+    await page.getByTestId("tab-upcoming").click();
+    await expect(page.getByTestId("tasks-upcoming-view")).toBeVisible();
+    await expect(page.getByTestId("upcoming-unscheduled-section")).toBeVisible();
+    const upcomingHeadings = await page.locator(".dc-tasks-group-head").allTextContents();
+    expect(upcomingHeadings.some((h) => h.startsWith("Today"))).toBe(false);
+    expect(upcomingHeadings.some((h) => h.includes("Dec 30"))).toBe(false);
+    await page.getByTestId("upcoming-type-filter").click();
+    await page.getByRole("option", { name: "Assessment" }).click();
+    await expect(page.getByTestId("tasks-upcoming-view")).toContainText("Regression Lab Quiz");
+    await page.getByTestId("upcoming-reset-filters").click();
+
+    // Check Projects tab (Terms, Courses, Projects/Areas, No Project, Show Archived)
+    await page.getByTestId("tab-projects").click();
+    await expect(page.getByTestId("tasks-projects-view")).toBeVisible();
+    await expect(page.getByTestId("projects-sidebar")).toContainText("Data Structures & Algorithms");
+    await expect(page.getByTestId("project-bucket-none")).toBeVisible();
+    await page.getByTestId("toggle-archived-projects").click();
+    await expect(page.getByTestId("projects-sidebar")).toContainText("App Development");
+
+    // Deep-link ?tab=projects&mode=demo auto-selects first active project (NOT "No Project")
+    await page.goto(`${baseUrl}?tab=projects&mode=demo`);
+    await expect(page.getByTestId("project-detail-pane")).toContainText(
+      /Data Structures|Applied Statistics|DeuxCer|Health/i,
+    );
+    await expect(page.locator(".dc-project-detail-title")).not.toHaveText("No Project");
+
+    // Switch to Journal -> verify ZERO task controls or Quick Capture FAB
+    await page.getByTestId("workspace-journal").click();
+    await expect(page.getByTestId("summary-cards")).toBeVisible();
+    await expect(page.getByTestId("floating-ask-btn")).toBeVisible();
+    await expect(page.getByTestId("tasks-quick-capture-fab")).toHaveCount(0);
+    await expect(page.getByTestId("tasks-workspace")).toHaveCount(0);
+
+    const overflowDesktop = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(overflowDesktop).toBe(false);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("16. Live Tasks CRUD: Terms & Courses, Quick Capture FAB + preview pills, fixed recurrence + Undo, overdue reschedule, subtask inheritance & 1-click Archive Semester", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // 1. Create an Academic Term and Course under it
+    await page.getByTestId("tab-projects").click();
+    await page.getByTestId("new-term-btn").click();
+    await page.getByTestId("term-name-input").fill("Spring 2027");
+    await page.getByTestId("term-submit-btn").click();
+    await expect(page.getByTestId("projects-sidebar")).toContainText("Spring 2027");
+
+    await page.getByTestId("new-project-btn").click();
+    await page.getByTestId("project-name-input").fill("Operating Systems");
+    await page.getByTestId("project-code-input").fill("CS301");
+    await page.getByTestId("project-kind-select").click();
+    await page.getByRole("option", { name: "Course" }).click();
+    await page.getByTestId("project-term-select").click();
+    await page.getByRole("option", { name: "Spring 2027" }).click();
+    await page.getByTestId("project-submit-btn").click();
+    await expect(page.getByTestId("project-detail-pane")).toContainText("Operating Systems");
+
+    // 2. Return to Today and capture a recurring Assessment via circular + Quick Capture FAB
+    await page.getByTestId("tab-today").click();
+    await page.getByTestId("tasks-quick-capture-fab").click();
+    const qcInput = page.getByTestId("quick-capture-input");
+    await expect(qcInput).toBeVisible();
+    await expect(qcInput).toBeFocused();
+    await expect(page.getByTestId("qc-pill-do-date")).toContainText("Do: Today");
+
+    const futureDue = (() => {
+      const dt = new Date();
+      dt.setDate(dt.getDate() + 4);
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, "0");
+      const d = String(dt.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    })();
+
+    await qcInput.fill(
+      `Kernel lab checkpoint @CS301 !high #assessment ~1h due:${futureDue} every day`,
+    );
+    await expect(page.getByTestId("qc-pill-project")).toContainText("Operating Systems");
+    await expect(page.getByTestId("qc-pill-priority")).toContainText("High");
+    await expect(page.getByTestId("qc-pill-type")).toContainText("Assessment");
+    await expect(page.getByTestId("qc-pill-effort")).toContainText("~1h");
+    await expect(page.getByTestId("qc-pill-recurrence")).toContainText("Daily");
+    await page.getByTestId("quick-capture-submit").click();
+
+    await expect(page.getByTestId("quick-capture-popover")).toBeHidden();
+    await expect(page.getByTestId("today-active-list")).toContainText("Kernel lab checkpoint");
+    await expect(page.getByTestId("assessments-countdown-strip")).toContainText(
+      "Kernel lab checkpoint",
+    );
+
+    // 3. Quick Capture edge cases: `every 2w`, `do:tmr 3 chapters`, `@` Tab autocomplete, and Clear Date overriding typed `do:tmr`
+    await page.getByTestId("tasks-quick-capture-fab").click();
+    await page.getByTestId("quick-capture-input").fill("Read do:tmr 3 chapters every 2w");
+    await expect(page.getByTestId("qc-pill-do-date")).toContainText("Do: Tomorrow");
+    await expect(page.getByTestId("qc-pill-recurrence")).toContainText("Every 2 weeks");
+    await page.getByTestId("qc-chip-clear-date").click();
+    await expect(page.getByTestId("qc-pill-unscheduled")).toBeVisible();
+    await page.getByTestId("quick-capture-input").fill("Organize study desk cables");
+    await page.getByTestId("quick-capture-submit").click();
+
+    await page.getByTestId("tab-upcoming").click();
+    await expect(page.getByTestId("upcoming-unscheduled-list")).toContainText(
+      "Organize study desk cables",
+    );
+
+    // 3b. Tomorrow inline quick-edit for priority/project/date (US-P6-05)
+    await page.getByTestId("tab-tomorrow").click();
+    await page.getByTestId("tomorrow-plan-btn").click();
+    await page.getByTestId("quick-capture-input").fill("Draft lab notes @CS");
+    await expect(page.getByTestId("quick-capture-autocomplete")).toBeVisible();
+    await page.getByTestId("quick-capture-input").press("Tab");
+    await expect(page.getByTestId("qc-pill-project")).toContainText("Operating Systems");
+    await page.getByTestId("quick-capture-submit").click();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("Draft lab notes");
+    await page.locator('[data-testid^="task-inline-edit-toggle-"]').first().click();
+    await page.locator('[data-testid^="inline-edit-priority-"]').first().click();
+    await page.getByRole("option", { name: "Urgent" }).click();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("Urgent");
+
+    // 4. Check off recurring task on Today -> reload -> Undo from Today -> Done restores prior Today date!
+    await page.getByTestId("tab-today").click();
+    await page
+      .getByRole("button", { name: 'Complete "Kernel lab checkpoint"' })
+      .click();
+    await expect(page.getByTestId("task-undo-toast")).toBeVisible();
+    await expect(page.getByTestId("today-active-list")).not.toContainText(
+      "Kernel lab checkpoint",
+    );
+
+    // Full page reload BEFORE Undo to verify persisted completion rollback!
+    await page.reload();
+    await page.getByTestId("today-subtab-done").click();
+    await expect(page.getByTestId("today-done-list")).toContainText("Kernel lab checkpoint");
+    await expect(page.getByTestId("today-done-list")).toContainText("Recurring");
+    await page.locator('[data-testid^="undo-completion-"]').first().click();
+    await page.getByTestId("today-subtab-active").click();
+    await expect(page.getByTestId("today-active-list")).toContainText("Kernel lab checkpoint");
+
+    // 5. Task Detail Drawer: add subtask (inherits parent project) & create an overdue date -> reschedule banner
+    await page
+      .getByRole("button", { name: "Kernel lab checkpoint", exact: true })
+      .click();
+    await expect(page.getByTestId("task-detail-drawer")).toBeVisible();
+    await page.getByTestId("drawer-add-subtask-input").fill("Write page table unit test");
+    await page.getByTestId("drawer-add-subtask-btn").click();
+    await expect(page.getByTestId("task-detail-drawer")).toContainText(
+      "Write page table unit test",
+    );
+
+    // Move Do Date to yesterday so Overdue banner triggers
+    const yesterday = (() => {
+      const dt = new Date();
+      dt.setDate(dt.getDate() - 1);
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, "0");
+      const d = String(dt.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    })();
+    await page.getByTestId("drawer-task-do-date").fill(yesterday);
+    await page.getByTestId("drawer-save-task-btn").click();
+
+    await expect(page.getByTestId("overdue-banner")).toBeVisible();
+    await page.getByTestId("reschedule-overdue-btn").click();
+    await expect(page.getByTestId("overdue-banner")).toHaveCount(0);
+    await expect(page.getByTestId("today-active-list")).toContainText("Kernel lab checkpoint");
+
+    // Verify subtask inherited parent project ("CS301 · Operating Systems")
+    await page.locator('[data-testid^="task-subtasks-toggle-"]').first().click();
+    await page
+      .getByRole("button", { name: "Write page table unit test", exact: true })
+      .click();
+    await expect(page.getByTestId("drawer-task-project")).toContainText("Operating Systems");
+    await page.getByTestId("task-drawer-close").click();
+
+    // 6. Complete Tomorrow task via TaskDetailDrawer Status = Done -> logs in Today -> Done!
+    await page.getByTestId("tab-tomorrow").click();
+    await page
+      .getByRole("button", { name: "Draft lab notes", exact: true })
+      .click();
+    await page.getByTestId("drawer-task-status").click();
+    await page.getByRole("option", { name: "Done" }).click();
+    await page.getByTestId("drawer-save-task-btn").click();
+    await page.getByTestId("tab-today").click();
+    await page.getByTestId("today-subtab-done").click();
+    await expect(page.getByTestId("today-done-list")).toContainText("Draft lab notes");
+
+    // 7. Delete Unscheduled task via Task Detail Drawer inline confirmation banner
+    await page.getByTestId("tab-upcoming").click();
+    await page
+      .getByRole("button", { name: "Organize study desk cables", exact: true })
+      .click();
+    await page.getByTestId("drawer-delete-task-btn").click();
+    await expect(page.getByTestId("drawer-delete-confirm-banner")).toBeVisible();
+    await page.getByTestId("drawer-confirm-delete-btn").click();
+    await expect(page.getByTestId("upcoming-unscheduled-section")).not.toContainText(
+      "Organize study desk cables",
+    );
+
+    // 8. 1-click Archive Semester on Projects tab with inline confirmation
+    await page.getByTestId("tab-projects").click();
+    await page.locator('[data-testid^="archive-term-btn-"]').first().click();
+    await page.locator('[data-testid^="confirm-archive-term-btn-"]').first().click();
+    await expect(page.getByTestId("projects-sidebar")).not.toContainText("Operating Systems");
+
+    await page.getByTestId("toggle-archived-projects").click();
+    await expect(page.getByTestId("projects-sidebar")).toContainText("Operating Systems");
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA E2E", () => {
+  let tmpDir: string;
+  let appInstance: AppInstance;
+  let server: http.Server;
+  let baseUrl: string;
+  let remoteBucket: {
+    backupGz: Buffer;
+    manifest: CloudSyncManifest;
+    modifiedTime: string;
+  } | null = null;
+
+  test.beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "deuxcer-e2e-p6-pwa-"));
+    const mockDrive: DriveAppDataClient = {
+      async readManifest() {
+        if (!remoteBucket) return null;
+        return {
+          fileId: "manifest-p6",
+          manifest: remoteBucket.manifest,
+          modifiedTime: remoteBucket.modifiedTime,
+        };
+      },
+      async downloadBackupGz() {
+        if (!remoteBucket) return null;
+        return {
+          fileId: "backup-p6",
+          data: Buffer.from(remoteBucket.backupGz),
+          modifiedTime: remoteBucket.modifiedTime,
+        };
+      },
+      async uploadBackupAndManifest(_userId, backupGz, manifest) {
+        const modifiedTime = new Date().toISOString();
+        remoteBucket = {
+          backupGz: Buffer.from(backupGz),
+          manifest: { ...manifest },
+          modifiedTime,
+        };
+        return {
+          backupFileId: "backup-p6",
+          manifestFileId: "manifest-p6",
+          modifiedTime,
+        };
+      },
+    };
+
+    appInstance = createApp({
+      authMode: "google",
+      dataDir: path.join(tmpDir, "data"),
+      clientDistDir: path.resolve("dist/client"),
+      oauthConfig: {
+        clientId: "p6-pwa-client",
+        clientSecret: "p6-pwa-secret",
+        redirectUri: "http://127.0.0.1/api/auth/google/callback",
+        publicBaseUrl: "http://127.0.0.1",
+      },
+      driveClient: mockDrive,
+      syncDebounceMs: 60_000,
+    });
+
+    await new Promise<void>((resolve) => {
+      server = appInstance.app.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    appInstance.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("17. Smartphone (390x844) & Tablet (768x1024): Mobile top bar, 4↔5 bottom nav swap, Quick Capture FAB clearance, Airplane Mode offline task capture + recurring check-off + offline reload + LWW sync", async ({
+    page,
+    context,
+  }) => {
+    remoteBucket = null;
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-p6-mobile-1",
+      email: "tasks.mobile@example.com",
+      name: "Tasks Mobile User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // Activate Service Worker so offline reload works
+    await page.evaluate(async () => {
+      if ("serviceWorker" in navigator) {
+        await navigator.serviceWorker.ready;
+      }
+    });
+    await page.reload();
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // 1. Mobile top bar: 1 compact row (<= 68px), Tasks|Journal in top bar, Demo|Live moved to Account menu & Settings
+    const topbarHeight = await page
+      .getByTestId("header-bar")
+      .evaluate((el) => el.getBoundingClientRect().height);
+    expect(topbarHeight).toBeLessThanOrEqual(68);
+    await expect(page.getByTestId("workspace-switcher")).toBeVisible();
+    await expect(page.getByTestId("mode-demo")).toHaveCount(0);
+    await expect(page.getByTestId("mode-live")).toHaveCount(0);
+
+    await page.getByTestId("account-menu-btn").click();
+    await expect(page.getByTestId("account-mode-demo")).toBeVisible();
+    await expect(page.getByTestId("account-mode-live")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.keyboard.press("Escape");
+
+    // 2. Mobile bottom nav has 4 Tasks tabs and swaps cleanly to 5 Journal tabs
+    const bottomNav = page.getByTestId("mobile-bottom-nav");
+    await expect(bottomNav.locator('[role="tab"]')).toHaveCount(4);
+    await page.getByTestId("workspace-journal").click();
+    await expect(bottomNav.locator('[role="tab"]')).toHaveCount(5);
+    await expect(page.getByTestId("tasks-quick-capture-fab")).toHaveCount(0);
+    await page.getByTestId("workspace-tasks").click();
+    await expect(bottomNav.locator('[role="tab"]')).toHaveCount(4);
+
+    // 3. Circular + Quick Capture FAB clears mobile bottom tab bar cleanly
+    const fab = page.getByTestId("tasks-quick-capture-fab");
+    await expect(fab).toBeVisible();
+    const navBox = await bottomNav.boundingBox();
+    const fabBox = await fab.boundingBox();
+    expect(navBox).not.toBeNull();
+    expect(fabBox).not.toBeNull();
+    expect(fabBox!.y + fabBox!.height).toBeLessThanOrEqual(navBox!.y + 1);
+
+    // Zero horizontal overflow across all 4 Tasks tabs at 390x844
+    for (const tabId of ["today", "tomorrow", "upcoming", "projects"]) {
+      await page.getByTestId(`tab-${tabId}`).click();
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 2,
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
+    // Zero horizontal overflow at 768x1024 tablet viewport
+    await page.setViewportSize({ width: 768, height: 1024 });
+    for (const tabId of ["today", "tomorrow", "upcoming", "projects"]) {
+      await page.getByTestId(`tab-${tabId}`).click();
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 2,
+      );
+      expect(hasOverflow).toBe(false);
+    }
+
+    // Switch back to 390x844 smartphone and enter AIRPLANE MODE
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId("tab-today").click();
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+
+    await expect(page.getByTestId("offline-sync-pill-mobile")).toContainText(
+      "Offline",
+    );
+
+    // 4. Quick Capture recurring task 100% offline using mobile 1-tap chips
+    await fab.click();
+    await expect(page.getByTestId("quick-capture-input")).toBeFocused();
+    await page.getByTestId("qc-chip-priority").click();
+    await page
+      .getByTestId("qc-picker-priority")
+      .getByRole("button", { name: "High" })
+      .click();
+    await page.getByTestId("qc-chip-effort").click();
+    await page
+      .getByTestId("qc-picker-effort")
+      .getByRole("button", { name: "30m" })
+      .click();
+    await page
+      .getByTestId("quick-capture-input")
+      .fill("Offline flashcards review every day");
+    await page.getByTestId("quick-capture-submit").click();
+
+    await expect(page.getByTestId("today-active-list")).toContainText(
+      "Offline flashcards review",
+    );
+
+    // 5. Check off recurring task offline -> rolls forward to Tomorrow & logs in Today -> Done
+    await page
+      .getByRole("button", { name: 'Complete "Offline flashcards review"' })
+      .click();
+    await expect(page.getByTestId("today-active-list")).not.toContainText(
+      "Offline flashcards review",
+    );
+
+    // 6. FULL OFFLINE COLD RELOAD -> verify persistence in OPFS + post-reload Undo!
+    await page.reload();
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+    await page.getByTestId("today-subtab-done").click();
+    await expect(page.getByTestId("today-done-list")).toContainText(
+      "Offline flashcards review",
+    );
+
+    await page.getByTestId("tab-tomorrow").click();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText(
+      "Offline flashcards review",
+    );
+
+    // 7. Reconnect (exit Airplane Mode) -> LWW sync pushes snapshot to Drive
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect
+      .poll(() => remoteBucket?.manifest.revision ?? 0, { timeout: 10000 })
+      .toBeGreaterThanOrEqual(1);
+
+    const unexpectedErrors = consoleErrors.filter(
+      (msg) =>
+        !msg.includes("ERR_INTERNET_DISCONNECTED") &&
+        !msg.includes("Failed to fetch") &&
+        !msg.includes("net::ERR_FAILED"),
+    );
+    expect(unexpectedErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("18. Signed-out mobile visitor (390x844): auto-lands in Demo Mode on Tasks -> Today with amber status dot, compact 1-row top bar, and Sign in modal", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+    await expect(page.getByTestId("overdue-banner")).toBeVisible();
+    await expect(page.getByTestId("header-sign-in-btn")).toBeVisible();
+    await expect(page.getByTestId("workspace-switcher")).toBeVisible();
+    await expect(page.getByTestId("mode-demo")).toHaveCount(0);
+
+    const headerHeight = await page
+      .getByTestId("header-bar")
+      .evaluate((el) => el.getBoundingClientRect().height);
+    expect(headerHeight).toBeLessThanOrEqual(68);
+
+    await page.getByTestId("header-sign-in-btn").click();
+    await expect(page.getByTestId("sign-in-modal")).toBeVisible();
+    await page.getByTestId("signin-continue-demo-btn").click();
+    await expect(page.getByTestId("sign-in-modal")).toBeHidden();
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(overflow).toBe(false);
+    expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 });

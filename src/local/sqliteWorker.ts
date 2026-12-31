@@ -20,6 +20,9 @@ import type {
   CreateEntityRequest,
   CreateLifeEventRequest,
   CreateRagPresetRequest,
+  CreateTaskProjectRequest,
+  CreateTaskRequest,
+  CreateTaskTermRequest,
   CreateWikiPageRequest,
   DashboardQuery,
   EntityDirectoryQuery,
@@ -29,10 +32,19 @@ import type {
   MoodMode,
   MoodsUpdateRequest,
   ParsingRulesUpdateRequest,
+  QuickCaptureTaskRequest,
   RagGenerateRequest,
+  RescheduleOverdueRequest,
+  TaskProjectKind,
+  TaskProjectStatus,
+  TasksListQuery,
+  UncompleteTaskRequest,
   UpdateEntityRequest,
   UpdateLifeEventRequest,
   UpdateRagPresetRequest,
+  UpdateTaskProjectRequest,
+  UpdateTaskRequest,
+  UpdateTaskTermRequest,
   UpdateWikiPageRequest,
   UploadImportRequest,
   WikiHubQuery,
@@ -129,6 +141,25 @@ import {
   setWikiTypographySettings,
   updateWikiPage,
 } from "../../server/src/repositories/wikiRepository.js";
+import {
+  archiveTaskTerm,
+  completeTask,
+  createTask,
+  createTaskProject,
+  createTaskTerm,
+  deleteTask,
+  deleteTaskProject,
+  deleteTaskTerm,
+  listTaskProjects,
+  listTasks,
+  listTaskTerms,
+  quickCaptureTask,
+  rescheduleOverdueTasks,
+  uncompleteTask,
+  updateTask,
+  updateTaskProject,
+  updateTaskTerm,
+} from "../../server/src/repositories/tasksRepository.js";
 import { isSqliteHeader } from "./compression.js";
 import { createWasmSqlDb } from "./wasmSqlDb.js";
 import type {
@@ -950,6 +981,100 @@ async function handleRpc(
 
     case "deleteRagPreset":
       return deleteRagPreset(requireDb(), Number(p.id));
+
+    // -----------------------------------------------------------------------
+    // Phase 6 — DeuxCer Tasks MVP (100% offline-first OPFS)
+    // -----------------------------------------------------------------------
+
+    case "taskTerms":
+      return {
+        terms: listTaskTerms(requireDb(), {
+          includeArchived: Boolean(p.includeArchived),
+        }),
+      };
+
+    case "createTaskTerm":
+      return createTaskTerm(requireDb(), p.body as CreateTaskTermRequest);
+
+    case "updateTaskTerm":
+      return updateTaskTerm(
+        requireDb(),
+        Number(p.id),
+        p.body as UpdateTaskTermRequest,
+      );
+
+    case "archiveTaskTerm":
+      return archiveTaskTerm(requireDb(), Number(p.id), {
+        archiveProjects:
+          p.archiveProjects === undefined ? true : Boolean(p.archiveProjects),
+      });
+
+    case "deleteTaskTerm":
+      return deleteTaskTerm(requireDb(), Number(p.id));
+
+    case "taskProjects":
+      return listTaskProjects(requireDb(), {
+        termId:
+          typeof p.termId === "number" && Number.isFinite(p.termId)
+            ? p.termId
+            : undefined,
+        kind: p.kind as TaskProjectKind | undefined,
+        status: p.status as TaskProjectStatus | undefined,
+        includeArchived: Boolean(p.includeArchived),
+        localToday: typeof p.localToday === "string" ? p.localToday : undefined,
+      });
+
+    case "createTaskProject":
+      return createTaskProject(requireDb(), p.body as CreateTaskProjectRequest);
+
+    case "updateTaskProject":
+      return updateTaskProject(
+        requireDb(),
+        Number(p.id),
+        p.body as UpdateTaskProjectRequest,
+      );
+
+    case "deleteTaskProject":
+      return deleteTaskProject(requireDb(), Number(p.id));
+
+    case "tasksList":
+      return listTasks(requireDb(), (p.query ?? {}) as TasksListQuery);
+
+    case "createTask":
+      return createTask(requireDb(), p.body as CreateTaskRequest);
+
+    case "quickCaptureTask":
+      return quickCaptureTask(requireDb(), p.body as QuickCaptureTaskRequest);
+
+    case "updateTask":
+      return updateTask(
+        requireDb(),
+        Number(p.id),
+        p.body as UpdateTaskRequest,
+      );
+
+    case "deleteTask":
+      return deleteTask(requireDb(), Number(p.id));
+
+    case "completeTask":
+      return completeTask(
+        requireDb(),
+        Number(p.id),
+        typeof p.localToday === "string" ? p.localToday : undefined,
+      );
+
+    case "uncompleteTask":
+      return uncompleteTask(
+        requireDb(),
+        Number(p.id),
+        (p.body ?? {}) as UncompleteTaskRequest,
+      );
+
+    case "rescheduleOverdueTasks":
+      return rescheduleOverdueTasks(
+        requireDb(),
+        p.body as RescheduleOverdueRequest,
+      );
 
     default:
       throw new HttpDomainError(

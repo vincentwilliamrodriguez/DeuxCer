@@ -48,8 +48,14 @@ import {
   triggerSyncImport,
   uploadCsvImport,
 } from "./api/client.js";
-import { HeaderBar, type ActiveViewTab } from "./components/HeaderBar.js";
+import {
+  HeaderBar,
+  type ActiveViewTab,
+  type TasksViewTab,
+  type WorkspaceKind,
+} from "./components/HeaderBar.js";
 import { MobileBottomNav } from "./components/MobileBottomNav.js";
+import { TasksWorkspace } from "./components/tasks/TasksWorkspace.js";
 import { useIsMobileViewport } from "./hooks/useIsMobileViewport.js";
 import {
   localEngine,
@@ -122,8 +128,53 @@ function toActionableError(err: unknown, fallback: string): ActionableError {
   };
 }
 
+function getInitialWorkspaceAndTabs(): {
+  workspace: WorkspaceKind;
+  tasksTab: TasksViewTab;
+  journalTab: ActiveViewTab;
+} {
+  let workspace: WorkspaceKind = "tasks";
+  let tasksTab: TasksViewTab = "today";
+  let journalTab: ActiveViewTab = "overview";
+
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const ws = params.get("workspace");
+    if (ws === "journal" || ws === "tasks") {
+      workspace = ws;
+    }
+    const tab = params.get("tab");
+    if (
+      tab === "today" ||
+      tab === "tomorrow" ||
+      tab === "upcoming" ||
+      tab === "projects"
+    ) {
+      workspace = "tasks";
+      tasksTab = tab;
+    } else if (
+      tab === "overview" ||
+      tab === "explorer" ||
+      tab === "entities" ||
+      tab === "events" ||
+      tab === "wiki"
+    ) {
+      workspace = "journal";
+      journalTab = tab;
+    }
+  }
+  return { workspace, tasksTab, journalTab };
+}
+
 export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
-  const [activeTab, setActiveTab] = useState<ActiveViewTab>("overview");
+  const initialNav = useMemo(() => getInitialWorkspaceAndTabs(), []);
+  const [workspace, setWorkspace] = useState<WorkspaceKind>(
+    initialNav.workspace,
+  );
+  const [tasksTab, setTasksTab] = useState<TasksViewTab>(initialNav.tasksTab);
+  const [activeTab, setActiveTab] = useState<ActiveViewTab>(
+    initialNav.journalTab,
+  );
   const [mode, setMode] = useState<DataMode>(() => getInitialMode(initialMode));
   const [auth, setAuth] = useState<AuthMeResponse | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -461,9 +512,9 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => ro.disconnect();
   }, []);
 
-  // Fetch dashboard analytics whenever shared or carried-over filters change
+  // Fetch dashboard analytics whenever shared or carried-over filters change (Journal workspace only)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || workspace !== "journal") return;
     const seq = ++dashboardSeqRef.current;
     const controller = new AbortController();
     setDashboardLoading(true);
@@ -534,6 +585,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => controller.abort();
   }, [
     authReady,
+    workspace,
     range,
     dateFrom,
     dateTo,
@@ -564,7 +616,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
   // Fetch Explorer results when Explorer tab is active (or filters change)
   useEffect(() => {
-    if (!authReady || activeTab !== "explorer") return;
+    if (!authReady || workspace !== "journal" || activeTab !== "explorer") return;
     const seq = ++explorerSeqRef.current;
     const controller = new AbortController();
     setExplorerLoading(true);
@@ -631,6 +683,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => controller.abort();
   }, [
     authReady,
+    workspace,
     activeTab,
     explorerQueryDebounced,
     explorerBulletTypes,
@@ -1253,6 +1306,16 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         Skip to main content
       </a>
       <HeaderBar
+        workspace={workspace}
+        onWorkspaceChange={(nextWs) => {
+          setWorkspace(nextWs);
+          if (nextWs === "tasks") {
+            setSelectedDayDate(null);
+            setAskRagOpen(false);
+          }
+        }}
+        tasksTab={tasksTab}
+        onTasksTabChange={setTasksTab}
         activeTab={activeTab}
         onTabChange={(tab) => {
           if (tab === "wiki" && activeTab === "wiki") {
@@ -1282,37 +1345,38 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         onSignOut={() => void handleSignOut()}
       />
 
-      {(activeTab === "overview" || activeTab === "explorer") && (
-        <FilterStrip
-          range={range}
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          granularity={granularity}
-          showGranularity={activeTab === "overview"}
-          singleDateOverride={activeTab === "explorer" ? explorerSingleDate : ""}
-          moodMode={moodMode}
-          moodFilter={moodFilter}
-          activityIds={activityIds}
-          filterOptions={dashboard?.filterOptions ?? null}
-          hasActiveFilters={hasActiveFilters}
-          onRangeChange={handleRangeChange}
-          onCustomDatesChange={handleCustomDatesChange}
-          onGranularityChange={setGranularity}
-          onMoodModeChange={setMoodMode}
-          onMoodFilterChange={(next) => {
-            setMoodFilter(next);
-            setExplorerPage(1);
-          }}
-          onActivityIdsChange={(ids) => {
-            setActivityIds(ids);
-            setExplorerPage(1);
-          }}
-          onResetFilters={handleResetFilters}
-        />
-      )}
+      {workspace === "journal" &&
+        (activeTab === "overview" || activeTab === "explorer") && (
+          <FilterStrip
+            range={range}
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            granularity={granularity}
+            showGranularity={activeTab === "overview"}
+            singleDateOverride={activeTab === "explorer" ? explorerSingleDate : ""}
+            moodMode={moodMode}
+            moodFilter={moodFilter}
+            activityIds={activityIds}
+            filterOptions={dashboard?.filterOptions ?? null}
+            hasActiveFilters={hasActiveFilters}
+            onRangeChange={handleRangeChange}
+            onCustomDatesChange={handleCustomDatesChange}
+            onGranularityChange={setGranularity}
+            onMoodModeChange={setMoodMode}
+            onMoodFilterChange={(next) => {
+              setMoodFilter(next);
+              setExplorerPage(1);
+            }}
+            onActivityIdsChange={(ids) => {
+              setActivityIds(ids);
+              setExplorerPage(1);
+            }}
+            onResetFilters={handleResetFilters}
+          />
+        )}
 
       <div
-        className={`dc-loading-bar${dashboardLoading || explorerLoading ? " is-active" : ""}`}
+        className={`dc-loading-bar${workspace === "journal" && (dashboardLoading || explorerLoading) ? " is-active" : ""}`}
         aria-hidden="true"
       />
 
@@ -1346,7 +1410,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           </div>
         )}
 
-        {mode === "live" && unmappedCount > 0 && (
+        {workspace === "journal" && mode === "live" && unmappedCount > 0 && (
           <div className="dc-alert is-warning" role="status">
             <div className="dc-alert-content">
               <div className="dc-alert-title">
@@ -1370,7 +1434,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           </div>
         )}
 
-        {dashboardError && (
+        {workspace === "journal" && dashboardError && (
           <div className="dc-alert is-error" role="alert">
             <div className="dc-alert-content">
               <div className="dc-alert-title">{dashboardError.title}</div>
@@ -1395,7 +1459,16 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           </div>
         )}
 
-        {isLiveEmpty ? (
+        {workspace === "tasks" ? (
+          authReady ? (
+            <TasksWorkspace
+              activeTab={tasksTab}
+              mode={mode}
+              refreshTick={refreshTick}
+              onMutated={triggerFullRefresh}
+            />
+          ) : null
+        ) : isLiveEmpty ? (
           <div className="dc-empty">
             <h2 className="dc-empty-title">No Daylio entries imported yet</h2>
             <p className="dc-empty-body">
@@ -1744,26 +1817,30 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         )}
       </main>
 
-      <button
-        type="button"
-        className="dc-ask-fab"
-        aria-label="Ask your journals (RAG Prompt Generator)"
-        onClick={() => setAskRagOpen(true)}
-        data-testid="floating-ask-btn"
-      >
-        <Icon name="sparkles" size={16} />
-        <span>Ask</span>
-      </button>
+      {workspace === "journal" && (
+        <>
+          <button
+            type="button"
+            className="dc-ask-fab"
+            aria-label="Ask your journals (RAG Prompt Generator)"
+            onClick={() => setAskRagOpen(true)}
+            data-testid="floating-ask-btn"
+          >
+            <Icon name="sparkles" size={16} />
+            <span>Ask</span>
+          </button>
 
-      <AskRagModal
-        open={askRagOpen}
-        mode={mode}
-        moodMode={moodMode}
-        isOnline={isOnline}
-        isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
-        onClose={() => setAskRagOpen(false)}
-        onOpenDate={(d) => openDayReader(d)}
-      />
+          <AskRagModal
+            open={askRagOpen}
+            mode={mode}
+            moodMode={moodMode}
+            isOnline={isOnline}
+            isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
+            onClose={() => setAskRagOpen(false)}
+            onOpenDate={(d) => openDayReader(d)}
+          />
+        </>
+      )}
 
       <DayReaderDrawer
         date={selectedDayDate}
@@ -1831,6 +1908,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             await loadImportHistory();
           }
         }}
+        onModeChange={handleModeChange}
         onSwitchToLive={() => handleModeChange("live")}
         onOpenImport={() => {
           setSettingsOpen(false);
@@ -1882,6 +1960,9 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
       {isMobileViewport && (
         <MobileBottomNav
+          workspace={workspace}
+          tasksTab={tasksTab}
+          onTasksTabChange={setTasksTab}
           activeTab={activeTab}
           onTabChange={(tab) => {
             if (tab === "wiki" && activeTab === "wiki") {

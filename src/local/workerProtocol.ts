@@ -87,7 +87,25 @@ export type WorkerRpcMethod =
   | "ragPresets"
   | "createRagPreset"
   | "updateRagPreset"
-  | "deleteRagPreset";
+  | "deleteRagPreset"
+  // Phase 6 — DeuxCer Tasks MVP (100% offline-first)
+  | "taskTerms"
+  | "createTaskTerm"
+  | "updateTaskTerm"
+  | "archiveTaskTerm"
+  | "deleteTaskTerm"
+  | "taskProjects"
+  | "createTaskProject"
+  | "updateTaskProject"
+  | "deleteTaskProject"
+  | "tasksList"
+  | "createTask"
+  | "quickCaptureTask"
+  | "updateTask"
+  | "deleteTask"
+  | "completeTask"
+  | "uncompleteTask"
+  | "rescheduleOverdueTasks";
 
 export interface WorkerRequestMessage {
   id: number;

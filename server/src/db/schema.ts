@@ -9,6 +9,7 @@ import {
   SCHEMA_VERSION_PHASE3B_EVENT_ALIASES,
   SCHEMA_VERSION_PHASE4_RAG,
   SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
+  SCHEMA_VERSION_PHASE6_TASKS,
 } from "../../../shared/constants.js";
 import { countWords } from "../../../shared/moodMath.js";
 
@@ -443,6 +444,120 @@ DELETE FROM app_settings WHERE key = 'rag_ollama_config';
 DELETE FROM background_jobs WHERE kind = 'rag_embed';
 `;
 
+export const MIGRATION_007_TASKS_MODULE = `
+CREATE TABLE IF NOT EXISTS task_terms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  start_date TEXT,
+  end_date TEXT,
+  is_archived INTEGER NOT NULL DEFAULT 0 CHECK(is_archived IN (0, 1)),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('course', 'project', 'area')),
+  term_id INTEGER REFERENCES task_terms(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'doing' CHECK(status IN ('planned', 'doing', 'ongoing', 'on_hold', 'done', 'archived')),
+  code TEXT NOT NULL DEFAULT '',
+  color_hex TEXT NOT NULL DEFAULT '#10b981',
+  notes TEXT NOT NULL DEFAULT '',
+  notion_page_id TEXT UNIQUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_import_batches (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('ai_relay', 'notion')),
+  label TEXT NOT NULL DEFAULT '',
+  raw_input_summary TEXT NOT NULL DEFAULT '',
+  created_task_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_project_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'applied' CHECK(status IN ('applied', 'undone')),
+  created_at TEXT NOT NULL,
+  undone_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'doing', 'waiting', 'done')),
+  priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('urgent', 'high', 'medium', 'low', 'none')),
+  project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL,
+  parent_task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+  do_date TEXT,
+  due_date TEXT,
+  task_type TEXT NOT NULL DEFAULT 'general' CHECK(task_type IN ('general', 'assessment', 'study', 'chore')),
+  effort_minutes INTEGER CHECK(effort_minutes IS NULL OR effort_minutes > 0),
+  description TEXT NOT NULL DEFAULT '',
+  recur_interval INTEGER CHECK(recur_interval IS NULL OR recur_interval > 0),
+  recur_unit TEXT CHECK(recur_unit IS NULL OR recur_unit IN ('day', 'week', 'month', 'year')),
+  recur_days_json TEXT NOT NULL DEFAULT '[]',
+  completed_at TEXT,
+  import_batch_id TEXT REFERENCES task_import_batches(id) ON DELETE SET NULL,
+  notion_page_id TEXT UNIQUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_completions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  task_title_snapshot TEXT NOT NULL,
+  completed_at TEXT NOT NULL,
+  completed_date TEXT NOT NULL,
+  due_date_snapshot TEXT,
+  was_overdue INTEGER CHECK(was_overdue IS NULL OR was_overdue IN (0, 1)),
+  cycle_time_days REAL,
+  snapshot_project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL,
+  snapshot_project_name TEXT NOT NULL DEFAULT 'No Project',
+  snapshot_priority TEXT NOT NULL DEFAULT 'none',
+  snapshot_task_type TEXT NOT NULL DEFAULT 'general',
+  snapshot_is_recurring INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_recurring IN (0, 1)),
+  snapshot_is_subtask INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_subtask IN (0, 1)),
+  prev_status TEXT,
+  prev_do_date TEXT,
+  prev_due_date TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_projects_term_status ON task_projects(term_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_do_date ON tasks(status, do_date);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_due_date ON tasks(status, due_date);
+CREATE INDEX IF NOT EXISTS idx_tasks_project_parent ON tasks(project_id, parent_task_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_type_due ON tasks(task_type, due_date) WHERE status != 'done';
+CREATE INDEX IF NOT EXISTS idx_task_completions_date ON task_completions(completed_date DESC);
+CREATE INDEX IF NOT EXISTS idx_task_completions_task ON task_completions(task_id, completed_at DESC);
+`;
+
+function ensureTaskCompletionUndoColumns(db: SqlDb): void {
+  const table = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_completions'",
+    )
+    .get();
+  if (!table) return;
+  const cols = db
+    .prepare("PRAGMA table_info(task_completions)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("prev_status")) {
+    db.exec("ALTER TABLE task_completions ADD COLUMN prev_status TEXT;");
+  }
+  if (!names.has("prev_do_date")) {
+    db.exec("ALTER TABLE task_completions ADD COLUMN prev_do_date TEXT;");
+  }
+  if (!names.has("prev_due_date")) {
+    db.exec("ALTER TABLE task_completions ADD COLUMN prev_due_date TEXT;");
+  }
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE1,
@@ -481,6 +596,10 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
     sql: MIGRATION_006_REMOVE_SEMANTIC_OLLAMA,
+  },
+  {
+    version: SCHEMA_VERSION_PHASE6_TASKS,
+    sql: MIGRATION_007_TASKS_MODULE,
   },
 ];
 
@@ -529,6 +648,10 @@ export function applyMigrations(
       throw err;
     }
   }
+
+  // Idempotently ensure task_completions undo snapshot columns exist on DBs
+  // initialized with an earlier build of 007_tasks_module.
+  ensureTaskCompletionUndoColumns(db);
 
   return newlyApplied;
 }

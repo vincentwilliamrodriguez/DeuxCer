@@ -43,6 +43,9 @@ import type {
   CreateEntityRequest,
   CreateLifeEventRequest,
   CreateRagPresetRequest,
+  CreateTaskProjectRequest,
+  CreateTaskRequest,
+  CreateTaskTermRequest,
   CreateWikiPageRequest,
   DashboardQuery,
   DataMode,
@@ -57,13 +60,25 @@ import type {
   MoodsUpdateRequest,
   NerJobRequest,
   ParsingRulesUpdateRequest,
+  QuickCaptureTaskRequest,
   RagGenerateRequest,
+  RescheduleOverdueRequest,
   ScaleFilterClause,
   SyncImportRequest,
+  TaskPriority,
+  TaskProjectKind,
+  TaskProjectStatus,
+  TaskType,
+  TaskViewKind,
+  TodaySubtab,
   TrendGranularity,
+  UncompleteTaskRequest,
   UpdateEntityRequest,
   UpdateLifeEventRequest,
   UpdateRagPresetRequest,
+  UpdateTaskProjectRequest,
+  UpdateTaskRequest,
+  UpdateTaskTermRequest,
   UpdateWikiPageRequest,
   UploadImportRequest,
   WikiPromptRelayGenerateRequest,
@@ -95,6 +110,25 @@ import {
   getHealthEntryCount,
   queryExplorer,
 } from "./repositories/entriesRepository.js";
+import {
+  archiveTaskTerm,
+  completeTask,
+  createTask,
+  createTaskProject,
+  createTaskTerm,
+  deleteTask,
+  deleteTaskProject,
+  deleteTaskTerm,
+  listTaskProjects,
+  listTasks,
+  listTaskTerms,
+  quickCaptureTask,
+  rescheduleOverdueTasks,
+  uncompleteTask,
+  updateTask,
+  updateTaskProject,
+  updateTaskTerm,
+} from "./repositories/tasksRepository.js";
 import {
   addBlocklistEntry,
   addEntityAlias,
@@ -2755,6 +2789,295 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const ctx = resolveLiveContext(req);
         const id = parsePositiveIntParam(req.params.id, "preset id");
         sendMutatedOk(res, ctx, deleteRagPreset(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Phase 6 — DeuxCer Tasks MVP (`/api/deuxcer/tasks/*`)
+  // -------------------------------------------------------------------------
+
+  // Register static sub-routes (/terms, /projects, /quick-capture, /reschedule-overdue)
+  // BEFORE parameterized /tasks/:id routes so Express 5 never treats them as :id.
+
+  router.get(
+    "/tasks/terms",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const includeArchived =
+          firstQueryString(req.query.includeArchived)?.toLowerCase() === "true";
+        sendOk(res, { terms: listTaskTerms(targetDb, { includeArchived }) });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/terms",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as CreateTaskTermRequest;
+        sendMutatedOk(res, ctx, createTaskTerm(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    "/tasks/terms/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "term id");
+        const body = (req.body ?? {}) as UpdateTaskTermRequest;
+        sendMutatedOk(res, ctx, updateTaskTerm(ctx.db, id, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/terms/:id/archive",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "term id");
+        const body = (req.body ?? {}) as { archiveProjects?: boolean };
+        sendMutatedOk(
+          res,
+          ctx,
+          archiveTaskTerm(ctx.db, id, { archiveProjects: body.archiveProjects }, nowFn),
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    "/tasks/terms/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "term id");
+        sendMutatedOk(res, ctx, deleteTaskTerm(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/tasks/projects",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const termIdRaw = parseOptionalNumber(req.query.termId);
+        const kind = firstQueryString(req.query.kind) as TaskProjectKind | undefined;
+        const status = firstQueryString(req.query.status) as TaskProjectStatus | undefined;
+        const includeArchived =
+          firstQueryString(req.query.includeArchived)?.toLowerCase() === "true";
+        const localToday = firstQueryString(req.query.localToday);
+        sendOk(
+          res,
+          listTaskProjects(
+            targetDb,
+            {
+              termId: termIdRaw !== undefined ? Math.trunc(termIdRaw) : undefined,
+              kind: kind || undefined,
+              status: status || undefined,
+              includeArchived,
+              localToday: localToday || undefined,
+            },
+            nowFn,
+          ),
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/projects",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as CreateTaskProjectRequest;
+        sendMutatedOk(res, ctx, createTaskProject(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    "/tasks/projects/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "project id");
+        const body = (req.body ?? {}) as UpdateTaskProjectRequest;
+        sendMutatedOk(res, ctx, updateTaskProject(ctx.db, id, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    "/tasks/projects/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "project id");
+        sendMutatedOk(res, ctx, deleteTaskProject(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/quick-capture",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as QuickCaptureTaskRequest;
+        sendMutatedOk(res, ctx, quickCaptureTask(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/reschedule-overdue",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as RescheduleOverdueRequest;
+        sendMutatedOk(res, ctx, rescheduleOverdueTasks(ctx.db, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/tasks",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const view = (firstQueryString(req.query.view) as TaskViewKind | undefined) ?? "today";
+        const todaySubtab = firstQueryString(req.query.todaySubtab) as TodaySubtab | undefined;
+        const projRaw = firstQueryString(req.query.projectId);
+        let projectId: number | "none" | undefined;
+        if (projRaw === "none") {
+          projectId = "none";
+        } else if (projRaw && /^\d+$/.test(projRaw)) {
+          projectId = Number(projRaw);
+        }
+        const priority = firstQueryString(req.query.priority) as TaskPriority | undefined;
+        const taskType = firstQueryString(req.query.taskType) as TaskType | undefined;
+        const dateFrom = firstQueryString(req.query.dateFrom);
+        const dateTo = firstQueryString(req.query.dateTo);
+        const q = firstQueryString(req.query.q);
+        const localToday = firstQueryString(req.query.localToday);
+
+        sendOk(
+          res,
+          listTasks(
+            targetDb,
+            {
+              view,
+              todaySubtab: todaySubtab || undefined,
+              projectId,
+              priority: priority || undefined,
+              taskType: taskType || undefined,
+              dateFrom: dateFrom || undefined,
+              dateTo: dateTo || undefined,
+              q: q || undefined,
+              localToday: localToday || undefined,
+            },
+            nowFn,
+          ),
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as CreateTaskRequest;
+        sendMutatedOk(res, ctx, createTask(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    "/tasks/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        const body = (req.body ?? {}) as UpdateTaskRequest;
+        sendMutatedOk(res, ctx, updateTask(ctx.db, id, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    "/tasks/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        sendMutatedOk(res, ctx, deleteTask(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/:id/complete",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        const body = (req.body ?? {}) as { localToday?: string };
+        sendMutatedOk(res, ctx, completeTask(ctx.db, id, body.localToday, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/:id/uncomplete",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        const body = (req.body ?? {}) as UncompleteTaskRequest;
+        sendMutatedOk(res, ctx, uncompleteTask(ctx.db, id, body, nowFn));
       } catch (err) {
         next(err);
       }

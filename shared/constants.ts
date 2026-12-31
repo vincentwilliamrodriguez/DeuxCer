@@ -478,3 +478,84 @@ export const RAG_MATCH_REASON_LABELS: Record<
   date: "Date",
   cross_ref: "Cross-Ref",
 };
+
+// ---------------------------------------------------------------------------
+// Phase 6–8 — DeuxCer Tasks Module Constants (`007_tasks_module`)
+// ---------------------------------------------------------------------------
+
+export const SCHEMA_VERSION_PHASE6_TASKS = "007_tasks_module";
+
+export const TASK_STATUSES = ["todo", "doing", "waiting", "done"] as const;
+
+export const TASK_PRIORITIES = [
+  "urgent",
+  "high",
+  "medium",
+  "low",
+  "none",
+] as const;
+
+export const TASK_PRIORITY_RANK: Record<
+  (typeof TASK_PRIORITIES)[number],
+  number
+> = {
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  none: 0,
+};
+
+export const TASK_PRIORITY_LABELS: Record<
+  (typeof TASK_PRIORITIES)[number],
+  string
+> = {
+  urgent: "Urgent",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+  none: "None",
+};
+
+export const TASK_TYPES = ["general", "assessment", "study", "chore"] as const;
+
+export const TASK_TYPE_LABELS: Record<(typeof TASK_TYPES)[number], string> = {
+  general: "General",
+  assessment: "Assessment",
+  study: "Study",
+  chore: "Chore",
+};
+
+export const TASK_PROJECT_KINDS = ["course", "project", "area"] as const;
+
+export const TASK_PROJECT_KIND_LABELS: Record<
+  (typeof TASK_PROJECT_KINDS)[number],
+  string
+> = {
+  course: "Course",
+  project: "Project",
+  area: "Area",
+};
+
+export const TASK_PROJECT_STATUSES = [
+  "planned",
+  "doing",
+  "ongoing",
+  "on_hold",
+  "done",
+  "archived",
+] as const;
+
+export const TASK_RECUR_UNITS = ["day", "week", "month", "year"] as const;
+
+export const TASK_WEEKDAYS = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+] as const;
+
+export const TASK_IMPORT_SOURCES = ["ai_relay", "notion"] as const;

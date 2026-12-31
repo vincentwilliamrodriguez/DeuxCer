@@ -63,6 +63,7 @@ export interface SettingsModalProps {
   onClose: () => void;
   onConfigUpdated: (next: ConfigPublicState) => void;
   onDataChanged: (result?: { reparsed?: ImportRunRecord }) => Promise<void>;
+  onModeChange?: (mode: DataMode) => void;
   onSwitchToLive: () => void;
   onOpenImport?: () => void;
   onQuickSync?: () => void;
@@ -158,6 +159,7 @@ export function SettingsModal({
   onClose,
   onConfigUpdated,
   onDataChanged,
+  onModeChange,
   onSwitchToLive,
   onOpenImport,
   onQuickSync,
@@ -900,6 +902,51 @@ export function SettingsModal({
 
           {activeTab === "sync" && (
             <>
+              {onModeChange && (
+                <div
+                  className="dc-settings-section"
+                  data-testid="settings-data-mode-card"
+                >
+                  <div className="dc-settings-section-head">
+                    <div>
+                      <h3 className="dc-settings-section-title">
+                        Workspace Data Mode
+                      </h3>
+                      <p
+                        className="dc-field-hint"
+                        style={{ margin: "2px 0 0" }}
+                      >
+                        Switch between the read-only Demo sandbox and your private Live database.
+                      </p>
+                    </div>
+                    <div
+                      className="dc-segmented-group"
+                      role="group"
+                      aria-label="Data source mode"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={isDemo}
+                        className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
+                        onClick={() => onModeChange("demo")}
+                        data-testid="settings-mode-demo"
+                      >
+                        Demo
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={!isDemo}
+                        className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
+                        onClick={() => onModeChange("live")}
+                        data-testid="settings-mode-live"
+                      >
+                        Live
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Card 1: Google Account & Cross-Device App Backup */}
               <div
                 className="dc-settings-section"

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | **Phase** | Phase 6 — DeuxCer Tasks MVP |
-| **Status** | **Planned** (SRS `v2.1` · Migration `007_tasks_module`) |
+| **Status** | **Implemented & Verified** (SRS `v2.1` · Migration `007_tasks_module`) |
 | **Version** | `1.0` |
 | **Date** | 2026-12-30 |
 | **Reference Specs** | [SRS.md](../SRS.md) · [DESIGN.md](../DESIGN.md) |
@@ -34,93 +34,95 @@ Users currently track tasks separately in Notion's **Ultimate Tasks 3.0** templa
 **Description:** As a developer, I need an additive, universal `SqlDb` schema migration for terms, projects, tasks, completions, and import batches plus a synthetic Student Demo dataset so both Node and browser SQLite-WASM run identically.
 
 **Acceptance Criteria:**
-- [ ] Adds additive migration `007_tasks_module` creating `task_terms`, `task_projects`, `tasks`, `task_completions`, and `task_import_batches` with foreign keys and indexes (preserving all Phases 1–5 tables untouched).
-- [ ] Schema strictly excludes `smart_list`, `energy_level`, `grade_weight`, and `assignee`.
-- [ ] All repositories (`tasksRepository.ts`) and pure helpers (`shared/taskQuickCapture.ts`, `shared/taskRecurrence.ts`) depend only on `shared/sqlDb.ts` (zero `node:*` imports).
-- [ ] `sampleData.ts` seeds a realistic synthetic Student Demo dataset (terms, courses, personal projects, overdue/today/tomorrow/upcoming/unscheduled tasks, subtasks, recurring items, and historical completions) isolated strictly to `mode=demo`.
-- [ ] Typecheck and unit/integration tests pass.
+- [x] Adds additive migration `007_tasks_module` creating `task_terms`, `task_projects`, `tasks`, `task_completions`, and `task_import_batches` with foreign keys and indexes (preserving all Phases 1–5 tables untouched).
+- [x] Schema strictly excludes `smart_list`, `energy_level`, `grade_weight`, and `assignee`.
+- [x] All repositories (`tasksRepository.ts`) and pure helpers (`shared/taskQuickCapture.ts`, `shared/taskRecurrence.ts`) depend only on `shared/sqlDb.ts` (zero `node:*` imports).
+- [x] `sampleData.ts` seeds a realistic synthetic Student Demo dataset (terms, courses, personal projects, overdue/today/tomorrow/upcoming/unscheduled tasks, subtasks, recurring items, and historical completions) isolated strictly to `mode=demo`.
+- [x] Typecheck and unit/integration tests pass.
 
 ### US-P6-02: Top-Level `Tasks | Journal` Workspace Switcher & Default Launch
 **Description:** As a user opening DeuxCer on desktop or Android, I want to land straight on `Tasks → Today` and switch cleanly between `Tasks` and `Journal` without crowding the header.
 
 **Acceptance Criteria:**
-- [ ] `HeaderBar` adds a compact **`Tasks | Journal`** workspace switcher.
-- [ ] Default launch opens **`Tasks → Today`** (while honoring explicit URL params such as `?workspace=journal` or `?mode=demo`).
-- [ ] On mobile (`<= 768px`), toggling **`Tasks | Journal`** swaps the 5 bottom-bar tabs cleanly (`Today / Tomorrow / Upcoming / Projects / Analytics` ↔ `Overview / Explorer / Entities / Events / Wiki`; `Analytics` shows a clean placeholder or hides until Phase 8).
-- [ ] Switching to `Journal` renders zero task controls or Quick Capture UI.
-- [ ] Typecheck passes.
-- [ ] Verify in browser at `1280×900`, `768×1024`, and `390×844` with zero horizontal overflow.
+- [x] `HeaderBar` adds a compact **`Tasks | Journal`** workspace switcher.
+- [x] Default launch opens **`Tasks → Today`** (while honoring explicit URL params such as `?workspace=journal` or `?mode=demo`).
+- [x] On desktop (`> 768px`), both **`Tasks | Journal`** and **`Demo | Live`** remain directly visible in the top bar.
+- [x] On mobile (`<= 768px`), **`Demo | Live`** moves into the Account menu popover (and Settings) so **`Tasks | Journal`** occupies its exact 2-button top-bar slot with zero added top-bar items (`[Notch] DeuxCer ·` left ↔ `[Tasks | Journal] [⚙] [Account/Sign in]` right). Signed-out mobile visitors auto-land in Demo Mode (amber status dot) and tap **`Sign in`** to enter Live Mode.
+- [x] On mobile (`<= 768px`), toggling **`Tasks | Journal`** swaps the bottom-bar tabs cleanly (`Today / Tomorrow / Upcoming / Projects` — 4 real tabs in Phases 6–7 with zero dead placeholder tab, expanding to 5 with `Analytics` in Phase 8 — ↔ `Overview / Explorer / Entities / Events / Wiki`).
+- [x] Switching to `Journal` renders zero task controls or Quick Capture UI.
+- [x] Typecheck passes.
+- [x] Verify in browser at `1280×900`, `768×1024`, and `390×844` with zero horizontal overflow.
 
 ### US-P6-03: Circular Bottom-Right Quick Capture FAB
 **Description:** As a student capturing tasks quickly on desktop or phone, I want a bottom-right circular `+` button that expands and auto-focuses a smart capture input defaulting to Today.
 
 **Acceptance Criteria:**
-- [ ] Circular **`+`** Quick Capture FAB is pinned at the bottom-right in the **`Tasks`** workspace only (matching `Ask` in `Journal` and clearing the mobile bottom tab bar with safe-area padding).
-- [ ] Clicking/tapping the FAB expands a compact popover/sheet and immediately **auto-focuses** the text input (`Escape` or backdrop click closes cleanly).
-- [ ] When no date is entered (and user does not clear date), `do_date` defaults to **Today** so the task appears immediately in `Today → Active`.
-- [ ] Live parsed preview pills update as the user types inline tokens: `@Project` (fuzzy autocomplete against active projects/courses), `!urgent` / `!high` / `!med` / `!low`, `#general` / `#assessment` / `#study` / `#chore`, `~15m` / `~30m` / `~1h` / `~2h`, `do:today|tmr|thu|YYYY-MM-DD`, `due:...`, and `every day / every tue thu / every 2w`.
-- [ ] Displays a compact 1-tap chip row (`Today`, `Tomorrow`, `Clear Date`, `Project ▾`, `Priority ▾`, `Type ▾`, `Effort ▾`) for fast thumb entry on mobile.
-- [ ] Submitting saves immediately (`0 ms` locally in OPFS) and closes or clears cleanly for rapid entry.
-- [ ] Typecheck passes.
-- [ ] Verify in browser on desktop and mobile viewports.
+- [x] Circular **`+`** Quick Capture FAB is pinned at the bottom-right in the **`Tasks`** workspace only (matching `Ask` in `Journal` and clearing the mobile bottom tab bar with safe-area padding).
+- [x] Clicking/tapping the FAB expands a compact popover/sheet and immediately **auto-focuses** the text input (`Escape` or backdrop click closes cleanly).
+- [x] When no date is entered (and user does not clear date), `do_date` defaults to **Today** so the task appears immediately in `Today → Active`.
+- [x] Live parsed preview pills update as the user types inline tokens: `@Project` (fuzzy autocomplete against active projects/courses), `!urgent` / `!high` / `!med` / `!low`, `#general` / `#assessment` / `#study` / `#chore`, `~15m` / `~30m` / `~1h` / `~2h`, `do:today|tmr|thu|YYYY-MM-DD`, `due:...`, and `every day / every tue thu / every 2w`.
+- [x] Displays a compact 1-tap chip row (`Today`, `Tomorrow`, `Clear Date`, `Project ▾`, `Priority ▾`, `Type ▾`, `Effort ▾`) for fast thumb entry on mobile.
+- [x] Submitting saves immediately (`0 ms` locally in OPFS) and closes or clears cleanly for rapid entry.
+- [x] Typecheck passes.
+- [x] Verify in browser on desktop and mobile viewports.
 
 ### US-P6-04: `Today` (`Active | Done`), Overdue Reschedule & Assessment Countdown
 **Description:** As a user planning my day, I want `Today` to show what I need to do now, what I already finished today, any overdue items I can reschedule in one click, and upcoming Assessments at a glance.
 
 **Acceptance Criteria:**
-- [ ] `Today` displays **`Active` | `Done`** subtabs with live item counts.
-- [ ] `Active` shows tasks with `do_date = today` or `due_date = today` (not `done`), sorted by priority/due urgency, with inline status check-off, subtask expansion, and click-to-edit detail drawer/panel.
-- [ ] `Done` displays tasks/completion entries completed today (`task_completions.completed_date = today`) with an **Undo / Uncomplete** button.
-- [ ] When overdue tasks exist (`status != 'done'` and `do_date < today` or `due_date < today`), displays a prominent overdue banner with a 1-click **`Move overdue Do Dates to Today`** action.
-- [ ] Displays a compact **Upcoming Assessments** countdown strip (next upcoming open tasks with `task_type = 'assessment'` and `due_date >= today`, showing days remaining and subtask completion count e.g. `3/5`).
-- [ ] Typecheck passes.
-- [ ] Verify in browser.
+- [x] `Today` displays **`Active` | `Done`** subtabs with live item counts.
+- [x] `Active` shows tasks with `do_date = today` or `due_date = today` (not `done`), sorted by priority/due urgency, with inline status check-off, subtask expansion, and click-to-edit detail drawer/panel.
+- [x] `Done` displays tasks/completion entries completed today (`task_completions.completed_date = today`) with an **Undo / Uncomplete** button.
+- [x] When overdue tasks exist (`status != 'done'` and `do_date < today` or `due_date < today`), displays a prominent overdue banner with a 1-click **`Move overdue Do Dates to Today`** action.
+- [x] Displays a compact **Upcoming Assessments** countdown strip (next upcoming open tasks with `task_type = 'assessment'` and `due_date >= today`, showing days remaining and subtask completion count e.g. `3/5`).
+- [x] Typecheck passes.
+- [x] Verify in browser.
 
 ### US-P6-05: `Tomorrow` & `Upcoming` (List + Unscheduled + Filters)
 **Description:** As a student planning ahead at night or over the weekend, I want a dedicated `Tomorrow` list and a filterable `Upcoming` list that also surfaces unscheduled tasks so nothing slips through the cracks.
 
 **Acceptance Criteria:**
-- [ ] `Tomorrow` lists open tasks with `do_date = tomorrow` or `due_date = tomorrow`, plus inline quick-edit for dates/priority/project.
-- [ ] `Upcoming` displays future dated tasks chronologically (grouped by date / next 7 days / later) plus a collapsible **Unscheduled** section for open tasks with `do_date IS NULL AND due_date IS NULL`.
-- [ ] `Upcoming` provides clean filters by **Project/Course**, **Priority**, **Task Type** (`General`, `Assessment`, `Study`, `Chore`), and text search.
-- [ ] Typecheck passes.
-- [ ] Verify in browser.
+- [x] `Tomorrow` lists open tasks with `do_date = tomorrow` or `due_date = tomorrow`, plus inline quick-edit for dates/priority/project.
+- [x] `Upcoming` displays future dated tasks chronologically (grouped by date / next 7 days / later) plus a collapsible **Unscheduled** section for open tasks with `do_date IS NULL AND due_date IS NULL`.
+- [x] `Upcoming` provides clean filters by **Project/Course**, **Priority**, **Task Type** (`General`, `Assessment`, `Study`, `Chore`), and text search.
+- [x] Typecheck passes.
+- [x] Verify in browser.
 
 ### US-P6-06: Unified `Projects` (`Course` / `Project` / `Area`), Academic Terms & Subtasks
 **Description:** As a student juggling classes and personal projects, I want to group Courses by Academic Term, track progress rollups, manage subtasks, and archive an entire semester in one click.
 
 **Acceptance Criteria:**
-- [ ] Supports full CRUD for **Academic Terms** (`task_terms`) and unified **Projects** (`task_projects` with `kind`: `course | project | area`, optional `term_id`, `status`, `code`, `color_hex`, `notes`).
-- [ ] `Projects` tab displays Projects grouped by Term (plus ungrouped Projects/Areas and a `"No Project"` bucket) with live rollups (% completed, open count, overdue count, next deadline).
-- [ ] Clicking a Project opens its detail & task list supporting nested **Sub-Tasks** (which inherit their parent's Project automatically).
-- [ ] Provides a 1-click **Archive Semester** action on any Term (with inline confirmation) that marks the term and its assigned courses as `archived`, hiding them from active pickers while keeping them accessible via an "Archived" toggle and historical analytics.
-- [ ] Deleting a Project or Task uses inline confirmation banners (consistent with DeuxCer's UX rules).
-- [ ] Typecheck passes.
-- [ ] Verify in browser.
+- [x] Supports full CRUD for **Academic Terms** (`task_terms`) and unified **Projects** (`task_projects` with `kind`: `course | project | area`, optional `term_id`, `status`, `code`, `color_hex`, `notes`).
+- [x] `Projects` tab displays Projects grouped by Term (plus ungrouped Projects/Areas and a `"No Project"` bucket) with live rollups (% completed, open count, overdue count, next deadline).
+- [x] Clicking a Project opens its detail & task list supporting nested **Sub-Tasks** (which inherit their parent's Project automatically).
+- [x] Provides a 1-click **Archive Semester** action on any Term (with inline confirmation) that marks the term and its assigned courses as `archived`, hiding them from active pickers while keeping them accessible via an "Archived" toggle and historical analytics.
+- [x] Deleting a Project or Task uses inline confirmation banners (consistent with DeuxCer's UX rules).
+- [x] Typecheck passes.
+- [x] Verify in browser.
 
 ### US-P6-07: Fixed-Schedule Recurrence & Completion History
 **Description:** As a user with daily habits and weekly class routines, I want checking off a recurring task to log my completion for history/streaks and automatically roll the task forward to its next fixed date.
 
 **Acceptance Criteria:**
-- [ ] Tasks support fixed-schedule recurrence (`recur_interval` + `recur_unit`: `day | week | month | year`, and/or specific weekdays `recur_days_json` e.g. `Mon, Wed, Fri`).
-- [ ] Checking off a recurring task atomically inserts an immutable `task_completions` record (visible in `Today → Done`) and advances `do_date` (and `due_date`, preserving lead-time offset) strictly past `completed_date` to the next fixed occurrence.
-- [ ] Checking off any task (one-off or recurring) displays a brief non-blocking toast with **Undo** that removes the `task_completions` entry and restores the exact prior `status`, `do_date`, and `due_date`.
-- [ ] Typecheck and unit tests (`taskRecurrence.test.ts`) pass.
+- [x] Tasks support fixed-schedule recurrence (`recur_interval` + `recur_unit`: `day | week | month | year`, and/or specific weekdays `recur_days_json` e.g. `Mon, Wed, Fri`).
+- [x] Checking off a recurring task atomically inserts an immutable `task_completions` record (visible in `Today → Done`) and advances `do_date` (and `due_date`, preserving lead-time offset) strictly past `completed_date` to the next fixed occurrence.
+- [x] Checking off any task (one-off or recurring) displays a brief non-blocking toast with **Undo** that removes the `task_completions` entry and restores the exact prior `status`, `do_date`, and `due_date`.
+- [x] Typecheck and unit tests (`taskRecurrence.test.ts`) pass.
 
 ### US-P6-08: 100% Offline-First PWA Execution & LWW Sync Parity
 **Description:** As an Android PWA and desktop user, I want every Phase 6 task workflow to run instantaneously offline and sync seamlessly via Google Drive `appDataFolder` when reconnected.
 
 **Acceptance Criteria:**
-- [ ] Every Phase 6 API call routes directly through the browser SQLite-WASM (`opfs-sahpool`) Web Worker in Live PWA mode with zero network requests (`0 ms` offline latency).
-- [ ] All task/project/term mutations mark local OPFS dirty and trigger Phase 5B's existing ~15s debounced / online / foreground LWW Google Drive `appDataFolder` sync.
-- [ ] Playwright offline emulation test (`context.setOffline(true)` → Quick Capture task → check off recurring task → reload offline → verify persistence → `setOffline(false)`) passes.
-- [ ] Verify in browser (`390×844` mobile offline emulation).
+- [x] Every Phase 6 API call routes directly through the browser SQLite-WASM (`opfs-sahpool`) Web Worker in Live PWA mode with zero network requests (`0 ms` offline latency).
+- [x] All task/project/term mutations mark local OPFS dirty and trigger Phase 5B's existing ~15s debounced / online / foreground LWW Google Drive `appDataFolder` sync.
+- [x] Playwright offline emulation test (`context.setOffline(true)` → Quick Capture task → check off recurring task → reload offline → verify persistence → `setOffline(false)`) passes.
+- [x] Verify in browser (`390×844` mobile offline emulation).
 
 ---
 
 ## 4. Functional Requirements
 
-- **FR-TASK-01:** Top-level `Tasks | Journal` workspace switcher in `HeaderBar`; default landing screen is `Tasks → Today`; mobile bottom bar (`<= 768px`) swaps cleanly between the 5 Tasks tabs and 5 Journal tabs; `Journal` workspace stays uncluttered.
+- **FR-TASK-01:** Top-level `Tasks | Journal` workspace switcher in `HeaderBar`; default landing screen is `Tasks → Today`; on desktop (`> 768px`) both `Tasks | Journal` and `Demo | Live` stay in the top bar, while on mobile (`<= 768px`) `Demo | Live` moves into the Account menu popover so `Tasks | Journal` takes its exact top-bar slot with zero added items; mobile bottom bar (`<= 768px`) swaps cleanly between `Today / Tomorrow / Upcoming / Projects` (4 tabs in Phases 6–7, adding `Analytics` in Phase 8) and the 5 Journal tabs; `Journal` workspace stays uncluttered.
 - **FR-TASK-02:** Additive SQLite migration `007_tasks_module` (`task_terms`, `task_projects`, `tasks`, `task_completions`, `task_import_batches`) supporting unified Projects (`course | project | area`), Academic Terms w/ 1-click Archive Semester, subtasks inheriting parent Project, separate `do_date` & `due_date`, 4-value `task_type` (`general | assessment | study | chore`), `effort_minutes`, Markdown `description`, explicit `completed_at`, and strictly excluding `smart_list` and `energy_level`.
 - **FR-TASK-03:** List-first `Today` (`Active | Done` subtabs, overdue quick-reschedule banner, upcoming Assessment countdown strip), `Tomorrow`, `Upcoming` (chronological list + Unscheduled section + Project/Priority/Type/search filters), and `Projects` (grouped by Term/status, progress rollups, inline task/subtask list, `"No Project"` bucket).
 - **FR-TASK-04:** Circular bottom-right Quick Capture FAB in `Tasks` workspace only; click/tap expands and auto-focuses smart input; `do_date` defaults to Today unless specified or cleared; live parsed preview pills (`@Project`, `!priority`, `#type`, `~effort`, `do:`, `due:`, `every ...`) + mobile 1-tap chips.

@@ -10,6 +10,10 @@ import type {
 import { createLocalHandoffApi } from "../api/client.js";
 import { Icon } from "./Icon.js";
 
+export type WorkspaceKind = "tasks" | "journal";
+
+export type TasksViewTab = "today" | "tomorrow" | "upcoming" | "projects";
+
 export type ActiveViewTab =
   | "overview"
   | "explorer"
@@ -18,6 +22,10 @@ export type ActiveViewTab =
   | "wiki";
 
 export interface HeaderBarProps {
+  workspace: WorkspaceKind;
+  onWorkspaceChange: (ws: WorkspaceKind) => void;
+  tasksTab: TasksViewTab;
+  onTasksTabChange: (tab: TasksViewTab) => void;
   activeTab: ActiveViewTab;
   onTabChange: (tab: ActiveViewTab) => void;
   isMobileViewport?: boolean;
@@ -95,6 +103,10 @@ function getCloudStatusBadge(cloudSync: CloudSyncState | null): {
 }
 
 export function HeaderBar({
+  workspace,
+  onWorkspaceChange,
+  tasksTab,
+  onTasksTabChange,
   activeTab,
   onTabChange,
   isMobileViewport = false,
@@ -153,33 +165,61 @@ export function HeaderBar({
     };
   }, [accountMenuOpen]);
 
-  const tabOrder: ActiveViewTab[] = [
+  const journalTabOrder: ActiveViewTab[] = [
     "overview",
     "explorer",
     "entities",
     "events",
     "wiki",
   ];
-  const handleTabKeyDown = (
+  const tasksTabOrder: TasksViewTab[] = [
+    "today",
+    "tomorrow",
+    "upcoming",
+    "projects",
+  ];
+
+  const handleJournalTabKeyDown = (
     e: React.KeyboardEvent<HTMLButtonElement>,
     idx: number,
   ) => {
     let nextIdx = -1;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabOrder.length;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % journalTabOrder.length;
     else if (e.key === "ArrowLeft")
-      nextIdx = (idx - 1 + tabOrder.length) % tabOrder.length;
+      nextIdx = (idx - 1 + journalTabOrder.length) % journalTabOrder.length;
     else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = tabOrder.length - 1;
+    else if (e.key === "End") nextIdx = journalTabOrder.length - 1;
     if (nextIdx >= 0) {
       e.preventDefault();
-      const targetTab = tabOrder[nextIdx];
-      onTabChange(targetTab);
+      onTabChange(journalTabOrder[nextIdx]!);
       const container = e.currentTarget.parentElement;
       const buttons =
         container?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
       buttons?.[nextIdx]?.focus();
     }
   };
+
+  const handleTasksTabKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % tasksTabOrder.length;
+    else if (e.key === "ArrowLeft")
+      nextIdx = (idx - 1 + tasksTabOrder.length) % tasksTabOrder.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tasksTabOrder.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      onTasksTabChange(tasksTabOrder[nextIdx]!);
+      const container = e.currentTarget.parentElement;
+      const buttons =
+        container?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+      buttons?.[nextIdx]?.focus();
+    }
+  };
+
+  const isTasksWorkspace = workspace === "tasks";
 
   const isDemo = mode === "demo";
   const totalEntries = meta?.totalEntriesInDb ?? config?.entryCount ?? 0;
@@ -293,7 +333,7 @@ export function HeaderBar({
                 <span>{offlinePill.label}</span>
               </span>
             )}
-            {!isDemo && unmappedCount > 0 && (
+            {!isDemo && !isTasksWorkspace && unmappedCount > 0 && (
               <button
                 type="button"
                 className="dc-badge dc-badge-warning dc-hide-mobile"
@@ -313,122 +353,197 @@ export function HeaderBar({
               />
               {statusLabel}
             </span>
-            <span className="dc-meta-sep" aria-hidden="true">
-              ·
-            </span>
-            <span className="dc-mono">
-              {isDemo ? "In-memory sample" : formatSyncTime(lastImportAt)}
-            </span>
-            <span className="dc-meta-sep" aria-hidden="true">
-              ·
-            </span>
-            <span className="dc-mono">
-              {totalEntries} {totalEntries === 1 ? "entry" : "entries"} /{" "}
-              {totalDays} {totalDays === 1 ? "day" : "days"}
-            </span>
+            {isTasksWorkspace ? (
+              <>
+                <span className="dc-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="dc-mono">
+                  {isDemo ? "Student Demo Tasks" : "Offline-First Tasks"}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="dc-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="dc-mono">
+                  {isDemo ? "In-memory sample" : formatSyncTime(lastImportAt)}
+                </span>
+                <span className="dc-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="dc-mono">
+                  {totalEntries} {totalEntries === 1 ? "entry" : "entries"} /{" "}
+                  {totalDays} {totalDays === 1 ? "day" : "days"}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>
 
       <nav className="dc-header-nav" aria-label="Primary navigation">
-        {!isMobileViewport && (
-          <div
-            className="dc-segmented-group"
-            role="tablist"
-            aria-label="Primary view"
-          >
-            {(
-              [
-                ["overview", "Overview"],
-                ["explorer", "Explorer"],
-                ["entities", "Entities"],
-                ["events", "Events"],
-                ["wiki", "Wiki"],
-              ] as Array<[ActiveViewTab, string]>
-            ).map(([tabId, label], idx) => (
-              <button
-                key={tabId}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tabId}
-                tabIndex={activeTab === tabId ? 0 : -1}
-                className={`dc-segmented-btn is-accent ${activeTab === tabId ? "is-active" : ""}`}
-                onClick={() => onTabChange(tabId)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                data-testid={`tab-${tabId}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-
         <div
-          className="dc-segmented-group"
+          className="dc-segmented-group dc-workspace-switcher"
           role="group"
-          aria-label="Data source mode"
+          aria-label="Workspace switcher"
+          data-testid="workspace-switcher"
         >
           <button
             type="button"
-            aria-pressed={isDemo}
-            className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
-            onClick={() => onModeChange("demo")}
-            data-testid="mode-demo"
+            aria-pressed={isTasksWorkspace}
+            className={`dc-segmented-btn is-accent ${isTasksWorkspace ? "is-active" : ""}`}
+            onClick={() => onWorkspaceChange("tasks")}
+            data-testid="workspace-tasks"
           >
-            Demo
+            Tasks
           </button>
           <button
             type="button"
-            aria-pressed={!isDemo}
-            className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
-            onClick={() => onModeChange("live")}
-            data-testid="mode-live"
+            aria-pressed={!isTasksWorkspace}
+            className={`dc-segmented-btn is-accent ${!isTasksWorkspace ? "is-active" : ""}`}
+            onClick={() => onWorkspaceChange("journal")}
+            data-testid="workspace-journal"
           >
-            Live
+            Journal
           </button>
         </div>
 
-        <div className="dc-header-actions">
-          <button
-            type="button"
-            className="dc-btn dc-btn-secondary dc-hide-mobile"
-            onClick={onOpenImport}
-            data-testid="open-import-btn"
-          >
-            <Icon name="upload" size={14} />
-            Import
-          </button>
+        {!isMobileViewport &&
+          (isTasksWorkspace ? (
+            <div
+              className="dc-segmented-group"
+              role="tablist"
+              aria-label="Tasks views"
+            >
+              {(
+                [
+                  ["today", "Today"],
+                  ["tomorrow", "Tomorrow"],
+                  ["upcoming", "Upcoming"],
+                  ["projects", "Projects"],
+                ] as Array<[TasksViewTab, string]>
+              ).map(([tabId, label], idx) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={tasksTab === tabId}
+                  tabIndex={tasksTab === tabId ? 0 : -1}
+                  className={`dc-segmented-btn is-accent ${tasksTab === tabId ? "is-active" : ""}`}
+                  onClick={() => onTasksTabChange(tabId)}
+                  onKeyDown={(e) => handleTasksTabKeyDown(e, idx)}
+                  data-testid={`tab-${tabId}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div
+              className="dc-segmented-group"
+              role="tablist"
+              aria-label="Primary view"
+            >
+              {(
+                [
+                  ["overview", "Overview"],
+                  ["explorer", "Explorer"],
+                  ["entities", "Entities"],
+                  ["events", "Events"],
+                  ["wiki", "Wiki"],
+                ] as Array<[ActiveViewTab, string]>
+              ).map(([tabId, label], idx) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tabId}
+                  tabIndex={activeTab === tabId ? 0 : -1}
+                  className={`dc-segmented-btn is-accent ${activeTab === tabId ? "is-active" : ""}`}
+                  onClick={() => onTabChange(tabId)}
+                  onKeyDown={(e) => handleJournalTabKeyDown(e, idx)}
+                  data-testid={`tab-${tabId}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ))}
 
-          <button
-            type="button"
-            className="dc-btn dc-btn-secondary dc-hide-mobile"
-            onClick={onQuickSync}
-            disabled={syncing || isDemo || !isOnline}
-            style={
-              !isDemo && !syncing && isOnline
-                ? {
-                    borderColor: "var(--dc-accent-border)",
-                    color: "var(--dc-accent-text)",
-                    background: "var(--dc-accent-soft)",
-                  }
-                : undefined
-            }
-            title={
-              !isOnline
-                ? "Offline — Daylio Google Drive folder sync requires internet"
-                : isDemo
-                  ? "Switch to Live mode to sync Daylio CSV from Google Drive"
-                  : "Sync latest Daylio CSV from Google Drive folder URL"
-            }
-            data-testid="sync-btn"
+        {!isMobileViewport && (
+          <div
+            className="dc-segmented-group"
+            role="group"
+            aria-label="Data source mode"
           >
-            <Icon
-              name="refresh"
-              size={14}
-              className={syncing ? "dc-spin" : ""}
-            />
-            {syncing ? "Syncing" : "Sync"}
-          </button>
+            <button
+              type="button"
+              aria-pressed={isDemo}
+              className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
+              onClick={() => onModeChange("demo")}
+              data-testid="mode-demo"
+            >
+              Demo
+            </button>
+            <button
+              type="button"
+              aria-pressed={!isDemo}
+              className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
+              onClick={() => onModeChange("live")}
+              data-testid="mode-live"
+            >
+              Live
+            </button>
+          </div>
+        )}
+
+        <div className="dc-header-actions">
+          {!isTasksWorkspace && (
+            <>
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary dc-hide-mobile"
+                onClick={onOpenImport}
+                data-testid="open-import-btn"
+              >
+                <Icon name="upload" size={14} />
+                Import
+              </button>
+
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary dc-hide-mobile"
+                onClick={onQuickSync}
+                disabled={syncing || isDemo || !isOnline}
+                style={
+                  !isDemo && !syncing && isOnline
+                    ? {
+                        borderColor: "var(--dc-accent-border)",
+                        color: "var(--dc-accent-text)",
+                        background: "var(--dc-accent-soft)",
+                      }
+                    : undefined
+                }
+                title={
+                  !isOnline
+                    ? "Offline — Daylio Google Drive folder sync requires internet"
+                    : isDemo
+                      ? "Switch to Live mode to sync Daylio CSV from Google Drive"
+                      : "Sync latest Daylio CSV from Google Drive folder URL"
+                }
+                data-testid="sync-btn"
+              >
+                <Icon
+                  name="refresh"
+                  size={14}
+                  className={syncing ? "dc-spin" : ""}
+                />
+                {syncing ? "Syncing" : "Sync"}
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -617,6 +732,58 @@ export function HeaderBar({
                     }}
                   >
                     {isMobileViewport && (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          paddingBottom: 6,
+                          borderBottom: "1px solid var(--dc-border-hairline)",
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 12,
+                            color: "var(--dc-text-secondary)",
+                            fontWeight: 500,
+                          }}
+                        >
+                          Data Mode
+                        </span>
+                        <div
+                          className="dc-segmented-group"
+                          role="group"
+                          aria-label="Data source mode"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={isDemo}
+                            className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
+                            onClick={() => {
+                              onModeChange("demo");
+                              setAccountMenuOpen(false);
+                            }}
+                            data-testid="account-mode-demo"
+                          >
+                            Demo
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={!isDemo}
+                            className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
+                            onClick={() => {
+                              onModeChange("live");
+                              setAccountMenuOpen(false);
+                            }}
+                            data-testid="account-mode-live"
+                          >
+                            Live
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {isMobileViewport && !isTasksWorkspace && (
                       <>
                         <button
                           type="button"
@@ -673,43 +840,6 @@ export function HeaderBar({
                           ? "Syncing…"
                           : "Back up Now"}
                     </button>
-                    {isMobileViewport && (
-                      <>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dc-btn dc-btn-secondary dc-btn-sm"
-                          onClick={() => {
-                            setAccountMenuOpen(false);
-                            onOpenImport();
-                          }}
-                          data-testid="account-import-csv-btn"
-                          style={{ justifyContent: "flex-start" }}
-                        >
-                          <Icon name="upload" size={13} />
-                          Import CSV
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dc-btn dc-btn-secondary dc-btn-sm"
-                          disabled={syncing || isDemo || !isOnline}
-                          onClick={() => {
-                            setAccountMenuOpen(false);
-                            onQuickSync();
-                          }}
-                          data-testid="account-sync-csv-btn"
-                          style={{ justifyContent: "flex-start" }}
-                        >
-                          <Icon
-                            name="refresh"
-                            size={13}
-                            className={syncing ? "dc-spin" : ""}
-                          />
-                          {syncing ? "Syncing…" : "Sync Daylio CSV"}
-                        </button>
-                      </>
-                    )}
                     <button
                       type="button"
                       role="menuitem"
@@ -846,7 +976,7 @@ export function HeaderBar({
           )}
         </div>
       </nav>
-      {isMobileViewport && (offlinePill || (!isDemo && unmappedCount > 0)) && (
+      {isMobileViewport && (offlinePill || (!isDemo && !isTasksWorkspace && unmappedCount > 0)) && (
         <div className="dc-header-status-subrow">
           {offlinePill && (
             <span
@@ -866,7 +996,7 @@ export function HeaderBar({
               <span>{offlinePill.label}</span>
             </span>
           )}
-          {!isDemo && unmappedCount > 0 && (
+          {!isDemo && !isTasksWorkspace && unmappedCount > 0 && (
             <button
               type="button"
               className="dc-badge dc-badge-warning"

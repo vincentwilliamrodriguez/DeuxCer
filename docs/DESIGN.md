@@ -4,7 +4,7 @@
 | --- | --- |
 | **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
 | **Version** | `6.0` |
-| **Status** | Phases 1–5 (Part A & Part B) Implemented · Phases 6–8 (DeuxCer Tasks) Specified |
+| **Status** | Phases 1–6 Implemented · Phases 7–8 (DeuxCer Tasks) Specified |
 | **Date** | 2026-12-30 |
 | **References** | [SRS v2.1](./SRS.md) |
 | **Module Path** | `deuxcer/` · Dev ports `5175` (Vite) / `3458` (Express) · API `/api/deuxcer` |
@@ -43,8 +43,8 @@ deuxcer/
 │   ├── lwwSync.ts                      # Phase 5B: Pure Last-Write-Wins arbitrator w/ clock-skew adjustment
 │   ├── moodMath.ts                     # Pure entry/daily mood & offset clamping helpers
 │   ├── journalDateRefs.ts              # Pure natural-language journal date reference parser
-│   ├── taskQuickCapture.ts             # Phase 6 (planned): Pure Quick Capture token parser (@Proj, !prio, #type, ~effort, do/due, every)
-│   └── taskRecurrence.ts               # Phase 6 (planned): Pure fixed-schedule next-occurrence date calculator
+│   ├── taskQuickCapture.ts             # Phase 6: Pure Quick Capture token parser (@Proj, !prio, #type, ~effort, do/due, every)
+│   └── taskRecurrence.ts               # Phase 6: Pure fixed-schedule next-occurrence date calculator
 ├── server/
 │   ├── tsconfig.json
 │   └── src/
@@ -60,7 +60,7 @@ deuxcer/
 │       ├── db/
 │       │   ├── connection.ts           # node:sqlite openDatabase() & withTransaction()
 │       │   ├── userDbManager.ts        # Per-user SQLite LRU pool (<dataDir>/users/<subHash>/deuxcer.db) & lock/swap
-│       │   ├── schema.ts               # Versioned migrations (001..006 implemented; 007_tasks_module planned)
+│       │   ├── schema.ts               # Versioned migrations (001..007 implemented)
 │       │   ├── seed.ts                 # Idempotent builtin moods/headers/regex rules
 │       │   └── sampleData.ts           # Synthetic :memory: demo dataset + Phase 2–6 demo entities/events/tasks
 │       ├── sync/                       # Phase 5 (Google Drive appDataFolder Backup & Restore)
@@ -96,7 +96,7 @@ deuxcer/
 │       │   ├── eventsRepository.ts     # Daily event stream, curated Life Events, before/during/after impact
 │       │   ├── wikiRepository.ts       # Phase 3: wiki_pages, revisions, links, staleness, facts
 │       │   ├── ragRepository.ts        # Phase 4: rag_query_presets (offline FTS5)
-│       │   ├── tasksRepository.ts      # Phases 6–7 (planned, SqlDb): terms, projects, tasks, subtasks, completions, batch edit
+│       │   ├── tasksRepository.ts      # Phase 6 (SqlDb): terms, projects, tasks, subtasks, completions, recurrence & undo
 │       │   ├── settingsRepository.ts   # Moods, activities, scales, parsing rules, wiki custom prompt
 │       │   └── importsRepository.ts    # import_runs history & warning queries
 │       ├── analytics/
@@ -440,7 +440,7 @@ erDiagram
    - Directly reuses `server/src/wiki/wikiPromptRelay.ts` packing mechanics: **Bullet Cap** (`25 · 50 · 100 · All`), **Focused Excerpts vs. Full Bullets**, **Full Days** (`0 · 5 · 10 · 20`, default `10`), **Pin Full Date**, and **live estimated token meter**.
    - Returns structured `evidenceItems[]` with match-reason badges (`Keyword` / `Semantic` / `Entity` / `Cross-Ref`), clickable dates (Day Reader), and client-supplied per-item `excludedBulletIds[]` and `pinnedDates[]` overrides before copying.
 
-### 3.6 Migration `007_tasks_module` (Phases 6–8 — Planned, Additive, Universal `SqlDb`)
+### 3.6 Migration `007_tasks_module` (Phases 6–8 — Implemented in Phase 6, Additive, Universal `SqlDb`)
 
 Phases 6–8 introduce a cleanly decoupled, self-contained task management schema built strictly on the universal synchronous `SqlDb` interface (`shared/sqlDb.ts`) so all task operations execute locally at `0 ms` latency inside the Android PWA's SQLite-WASM (`opfs-sahpool`) Web Worker and sync transparently via Phase 5B's LWW Google Drive `appDataFolder` snapshots. Columns explicitly omit `smart_list`, `energy_level`, `grade_weight`, and `assignee`.
 
@@ -458,7 +458,7 @@ erDiagram
 | `task_terms` | `id INTEGER PK AUTOINCREMENT`, `name TEXT UNIQUE NOT NULL`, `start_date TEXT`, `end_date TEXT`, `is_archived INTEGER NOT NULL DEFAULT 0 CHECK(is_archived IN (0,1))`, `sort_order INTEGER NOT NULL DEFAULT 0`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL` | Academic terms / semesters (e.g., `AY 2026–2027 · Sem 1`) enabling 1-click **Archive Semester** |
 | `task_projects` | `id INTEGER PK AUTOINCREMENT`, `name TEXT NOT NULL`, `kind TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('course','project','area'))`, `term_id INTEGER REFERENCES task_terms(id) ON DELETE SET NULL`, `status TEXT NOT NULL DEFAULT 'doing' CHECK(status IN ('planned','doing','ongoing','on_hold','done','archived'))`, `code TEXT NOT NULL DEFAULT ''`, `color_hex TEXT NOT NULL DEFAULT '#10b981'`, `notes TEXT NOT NULL DEFAULT ''`, `notion_page_id TEXT UNIQUE`, `sort_order INTEGER NOT NULL DEFAULT 0`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL` | Unified Courses, Projects, and Personal Areas; `notion_page_id` ensures idempotent Phase 7 Notion imports |
 | `tasks` | `id INTEGER PK AUTOINCREMENT`, `title TEXT NOT NULL`, `status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','doing','waiting','done'))`, `priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('urgent','high','medium','low','none'))`, `project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL`, `parent_task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE`, `do_date TEXT`, `due_date TEXT`, `task_type TEXT NOT NULL DEFAULT 'general' CHECK(task_type IN ('general','assessment','study','chore'))`, `effort_minutes INTEGER CHECK(effort_minutes IS NULL OR effort_minutes > 0)`, `description TEXT NOT NULL DEFAULT ''`, `recur_interval INTEGER CHECK(recur_interval IS NULL OR recur_interval > 0)`, `recur_unit TEXT CHECK(recur_unit IS NULL OR recur_unit IN ('day','week','month','year'))`, `recur_days_json TEXT NOT NULL DEFAULT '[]'`, `completed_at TEXT`, `import_batch_id TEXT REFERENCES task_import_batches(id) ON DELETE SET NULL`, `notion_page_id TEXT UNIQUE`, `sort_order INTEGER NOT NULL DEFAULT 0`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL` | Core tasks & subtasks (subtasks inherit parent's `project_id` on read/display when `project_id IS NULL`); explicit `completed_at` replaces Notion's edited-time proxy |
-| `task_completions` | `id INTEGER PK AUTOINCREMENT`, `task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL`, `task_title_snapshot TEXT NOT NULL`, `completed_at TEXT NOT NULL`, `completed_date TEXT NOT NULL`, `due_date_snapshot TEXT`, `was_overdue INTEGER CHECK(was_overdue IS NULL OR was_overdue IN (0,1))`, `cycle_time_days REAL`, `snapshot_project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL`, `snapshot_project_name TEXT NOT NULL DEFAULT 'No Project'`, `snapshot_priority TEXT NOT NULL DEFAULT 'none'`, `snapshot_task_type TEXT NOT NULL DEFAULT 'general'`, `snapshot_is_recurring INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_recurring IN (0,1))`, `snapshot_is_subtask INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_subtask IN (0,1))`, `created_at TEXT NOT NULL` | Immutable completion history powering `Today → Done`, Undo rollbacks, recurring streaks, and Phase 8 Task Analytics |
+| `task_completions` | `id INTEGER PK AUTOINCREMENT`, `task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL`, `task_title_snapshot TEXT NOT NULL`, `completed_at TEXT NOT NULL`, `completed_date TEXT NOT NULL`, `due_date_snapshot TEXT`, `was_overdue INTEGER CHECK(was_overdue IS NULL OR was_overdue IN (0,1))`, `cycle_time_days REAL`, `snapshot_project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL`, `snapshot_project_name TEXT NOT NULL DEFAULT 'No Project'`, `snapshot_priority TEXT NOT NULL DEFAULT 'none'`, `snapshot_task_type TEXT NOT NULL DEFAULT 'general'`, `snapshot_is_recurring INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_recurring IN (0,1))`, `snapshot_is_subtask INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_subtask IN (0,1))`, `prev_status TEXT`, `prev_do_date TEXT`, `prev_due_date TEXT`, `created_at TEXT NOT NULL` | Immutable completion history powering `Today → Done`, lossless post-reload Undo rollbacks, recurring streaks, and Phase 8 Task Analytics |
 | `task_import_batches` | `id TEXT PK`, `source TEXT NOT NULL CHECK(source IN ('ai_relay','notion'))`, `label TEXT NOT NULL DEFAULT ''`, `raw_input_summary TEXT NOT NULL DEFAULT ''`, `created_task_ids_json TEXT NOT NULL DEFAULT '[]'`, `created_project_ids_json TEXT NOT NULL DEFAULT '[]'`, `status TEXT NOT NULL DEFAULT 'applied' CHECK(status IN ('applied','undone'))`, `created_at TEXT NOT NULL`, `undone_at TEXT` | Tracks Phase 7 AI Batch Import Relay and Notion migration runs for 1-click **Undo Last Batch** |
 
 **Phase 6–8 Indexes:**
@@ -667,7 +667,7 @@ type ApiResult<T> =
 | `PUT` | `/api/deuxcer/rag/presets/:id` | `{ name?, question?, plan? }` | `RagQueryPresetRecord` |
 | `DELETE` | `/api/deuxcer/rag/presets/:id` | `:id` | `{ deletedId: number }` |
 
-### 5.5 Phases 6–8 REST API Contracts — `/api/deuxcer/tasks/*` *(Planned; All Except Notion Import Run Offline via `SqlDb`)*
+### 5.5 Phases 6–8 REST API Contracts — `/api/deuxcer/tasks/*` *(Phase 6 Implemented; All Except Notion Import Run Offline via `SqlDb`)*
 
 > **Offline-First Parity (`FR-TASK-07`, `FR-TASK2-05`, `FR-TSTAT-05`):** In Live PWA mode, `src/api/client.ts` routes every `/api/deuxcer/tasks/*` endpoint below **directly to the local SQLite-WASM (`opfs-sahpool`) Web Worker** with zero network traffic. The Express router exposes the exact same contracts for server-fallback mode, tests, and the online-only Notion migration endpoints (`/tasks/import/notion/*`).
 
@@ -942,8 +942,9 @@ Header (Default Launch = Tasks -> Today):
 | [Notch] DeuxCer  [Tasks* | Journal]   [Today|Tomorrow|Upcoming|Projects|Ana]|
 |                                       [Demo|Live] [Settings] [Account v]    |
 +-----------------------------------------------------------------------------+
-(Mobile <= 768px: Top bar holds [Notch][Tasks|Journal] <-> [Demo|Live][⚙][●];
- Bottom bar swaps cleanly between the 5 Tasks tabs & the 5 Journal tabs.)
+(Mobile <= 768px: Top bar moves [Demo|Live] into Account Menu so it stays 1 compact row:
+ [Notch] DeuxCer · <-> [Tasks|Journal] [⚙] [Account/Sign in];
+ Bottom bar swaps cleanly between Tasks (4 tabs in P6-7, +Analytics in P8) & Journal (5 tabs).)
 
 Phase 6 — Tasks -> Today:
 +-----------------------------------------------------------------------------+
@@ -1031,11 +1032,11 @@ Phase 8 — Tasks -> Analytics (100% Offline SqlDb):
 - [x] Universal `SqlDb` core adapter, browser SQLite-WASM (`opfs-sahpool`) Web Worker, offline cold-launch auth cache, clock-skew-normalized LWW sync with 1-copy rolling safety snapshot (`prev.db` / `deuxcer-backup-prev.db.gz`) & **Recover Previous Snapshot**, online heavy-action bridge, installable PWA shell (`manifest.webmanifest`, SW precache, maskable icons), offline/sync pill, online-only feature gating, and mobile bottom tab bar (`<= 768px`) implemented and verified (`115/115` Vitest + `14/14` Playwright E2E including `390×844` offline cold reload and `768×1024` LWW recovery).
 - [x] **QoL Polish (`2026-12-30`):** Compact mobile `.dc-topbar` (`<= 768px` hides verbose subtitle + shows `.dc-show-mobile-only` status dot + tighter padding/buttons; `<= 480px` hides `.dc-hide-xs` secondary Sign-in/Sync labels); multi-line auto-resizing `AskRagModal` question `<textarea>` (`Shift+Enter` newline, `Enter` to plan); Day Reader entity/alias highlight context (`DayReaderHighlightContext`, dismissible badge, `buildEntityHighlightSegments` passed into `JournalRefText` for bullets & plain-note fallback when opened from Entities mentions or daily heatmap); removed `.dc-chart-wrap { min-height: 240px }` → `min-height: 0` so `TrendChart` has zero bottom gap on narrow viewports.
 
-### Phase 6 — DeuxCer Tasks MVP (Planned)
-- [ ] Additive migration `007_tasks_module` (`task_terms`, `task_projects`, `tasks`, `task_completions`, `task_import_batches`) runs cleanly on both Node `DatabaseSync` and browser SQLite-WASM (`opfs-sahpool`).
-- [ ] Top-level `Tasks | Journal` switcher defaults to `Tasks → Today` on launch, swaps mobile bottom-bar tabs cleanly (`<= 768px`), and keeps `Journal` uncluttered.
-- [ ] `Today` (`Active | Done`, overdue quick-reschedule, upcoming Assessment countdown), `Tomorrow`, `Upcoming` (list + Unscheduled + filters), `Projects` (Courses/Projects/Areas, Terms + 1-click Archive Semester, subtasks), circular bottom-right Quick Capture FAB (`do_date` defaults to Today), fixed-schedule recurrence + completion log + Undo, and synthetic Demo dataset verified.
-- [ ] **Offline-First Verified:** All Phase 6 reads/writes/recurrence/Quick Capture run 100% offline in browser SQLite-WASM OPFS (`0 ms`) and sync cleanly via Phase 5B LWW on reconnect.
+### Phase 6 — DeuxCer Tasks MVP (Completed)
+- [x] Additive migration `007_tasks_module` (`task_terms`, `task_projects`, `tasks`, `task_completions`, `task_import_batches`) runs cleanly on both Node `DatabaseSync` and browser SQLite-WASM (`opfs-sahpool`).
+- [x] Top-level `Tasks | Journal` switcher defaults to `Tasks → Today` on launch, moves `Demo | Live` into the Account menu on mobile (`<= 768px`) so the mobile top bar adds zero extra controls, swaps mobile bottom-bar tabs cleanly (4 Tasks tabs in Phases 6–7 vs. 5 Journal tabs), and keeps `Journal` uncluttered.
+- [x] `Today` (`Active | Done`, overdue quick-reschedule, upcoming Assessment countdown), `Tomorrow`, `Upcoming` (list + Unscheduled + filters), `Projects` (Courses/Projects/Areas, Terms + 1-click Archive Semester, subtasks), circular bottom-right Quick Capture FAB (`do_date` defaults to Today), fixed-schedule recurrence + completion log + Undo, and synthetic Demo dataset verified.
+- [x] **Offline-First Verified:** All Phase 6 reads/writes/recurrence/Quick Capture run 100% offline in browser SQLite-WASM OPFS (`0 ms`) and sync cleanly via Phase 5B LWW on reconnect.
 
 ### Phase 7 — Tasks Power Workflows & Imports (Planned)
 - [ ] `Upcoming` Calendar toggle, toggleable Task-only Batch Editing (`Select` mode across `Today`, `Tomorrow`, `Upcoming`, and inside any `Project`), AI Batch Import & Pacing Prompt Relay (unified raw input + natural-language pacing + 60–90d calendar anchor + optional workload snapshot + flat/parent-subtask mode + day-by-day preview + Undo Last Batch), and online-only One-Time Notion API Import (`Settings → Tasks`) verified.

@@ -3,6 +3,7 @@ import type {
   ActivitiesResponse,
   ActivitiesUpdateRequest,
   ApiResult,
+  ArchiveTaskTermResponse,
   AuthMeResponse,
   BackgroundJobRecord,
   BlocklistAddRequest,
@@ -20,6 +21,7 @@ import type {
   CleanupRelayPreviewResponse,
   CloudSyncActionResponse,
   CloudSyncState,
+  CompleteTaskResponse,
   ConfigPublicState,
   ConfigSourcesUpdateRequest,
   ConfigSourceTestRequest,
@@ -27,6 +29,9 @@ import type {
   CreateEntityRequest,
   CreateLifeEventRequest,
   CreateRagPresetRequest,
+  CreateTaskProjectRequest,
+  CreateTaskRequest,
+  CreateTaskTermRequest,
   CreateWikiPageRequest,
   DailyEventsStreamResponse,
   DashboardQuery,
@@ -57,14 +62,31 @@ import type {
   NerJobRequest,
   ParsingRulesResponse,
   ParsingRulesUpdateRequest,
+  QuickCaptureTaskRequest,
+  QuickCaptureTaskResponse,
   RagGenerateRequest,
   RagPlanResponse,
   RagPromptGenerateResponse,
   RagQueryPresetRecord,
+  RescheduleOverdueRequest,
+  RescheduleOverdueResponse,
   SyncSource,
+  TaskProjectKind,
+  TaskProjectStatus,
+  TaskProjectsListResponse,
+  TaskProjectSummaryRecord,
+  TaskRecord,
+  TasksListQuery,
+  TasksListResponse,
+  TaskTermRecord,
+  UncompleteTaskRequest,
+  UncompleteTaskResponse,
   UpdateEntityRequest,
   UpdateLifeEventRequest,
   UpdateRagPresetRequest,
+  UpdateTaskProjectRequest,
+  UpdateTaskRequest,
+  UpdateTaskTermRequest,
   UpdateWikiPageRequest,
   UploadImportRequest,
   WikiByTargetResponse,
@@ -1919,5 +1941,321 @@ export function deleteRagPresetApi(
   return requestEnvelope<{ deletedId: number }>(
     `${API_BASE}/rag/presets/${id}`,
     { method: "DELETE" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — DeuxCer Tasks MVP API (`/api/deuxcer/tasks/*`)
+// ---------------------------------------------------------------------------
+
+export function fetchTaskTerms(
+  options: { includeArchived?: boolean; mode?: DataMode } = {},
+): Promise<{ terms: TaskTermRecord[] }> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<{ terms: TaskTermRecord[] }>("taskTerms", {
+      includeArchived: options.includeArchived,
+    });
+  }
+  const params = new URLSearchParams();
+  if (options.includeArchived) params.set("includeArchived", "true");
+  appendIfDefined(params, "mode", options.mode);
+  const qs = params.toString();
+  return requestEnvelope<{ terms: TaskTermRecord[] }>(
+    `${API_BASE}/tasks/terms${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export function createTaskTermApi(
+  body: CreateTaskTermRequest,
+): Promise<TaskTermRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskTermRecord>(
+      "createTaskTerm",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskTermRecord>(`${API_BASE}/tasks/terms`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateTaskTermApi(
+  id: number,
+  body: UpdateTaskTermRequest,
+): Promise<TaskTermRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskTermRecord>(
+      "updateTaskTerm",
+      { id, body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskTermRecord>(`${API_BASE}/tasks/terms/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function archiveTaskTermApi(
+  id: number,
+  options: { archiveProjects?: boolean } = {},
+): Promise<ArchiveTaskTermResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<ArchiveTaskTermResponse>(
+      "archiveTaskTerm",
+      { id, archiveProjects: options.archiveProjects },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<ArchiveTaskTermResponse>(
+    `${API_BASE}/tasks/terms/${id}/archive`,
+    {
+      method: "POST",
+      body: JSON.stringify(options),
+    },
+  );
+}
+
+export function deleteTaskTermApi(id: number): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "deleteTaskTerm",
+      { id },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<{ deletedId: number }>(
+    `${API_BASE}/tasks/terms/${id}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchTaskProjects(
+  options: {
+    termId?: number;
+    kind?: TaskProjectKind;
+    status?: TaskProjectStatus;
+    includeArchived?: boolean;
+    localToday?: string;
+    mode?: DataMode;
+  } = {},
+): Promise<TaskProjectsListResponse> {
+  if (useLocalLive(options.mode ?? "live")) {
+    return runLocalRpc<TaskProjectsListResponse>("taskProjects", options);
+  }
+  const params = new URLSearchParams();
+  appendIfDefined(params, "termId", options.termId);
+  appendIfDefined(params, "kind", options.kind);
+  appendIfDefined(params, "status", options.status);
+  if (options.includeArchived) params.set("includeArchived", "true");
+  appendIfDefined(params, "localToday", options.localToday);
+  appendIfDefined(params, "mode", options.mode);
+  const qs = params.toString();
+  return requestEnvelope<TaskProjectsListResponse>(
+    `${API_BASE}/tasks/projects${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export function createTaskProjectApi(
+  body: CreateTaskProjectRequest,
+): Promise<TaskProjectSummaryRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskProjectSummaryRecord>(
+      "createTaskProject",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskProjectSummaryRecord>(
+    `${API_BASE}/tasks/projects`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateTaskProjectApi(
+  id: number,
+  body: UpdateTaskProjectRequest,
+): Promise<TaskProjectSummaryRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskProjectSummaryRecord>(
+      "updateTaskProject",
+      { id, body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskProjectSummaryRecord>(
+    `${API_BASE}/tasks/projects/${id}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function deleteTaskProjectApi(
+  id: number,
+): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "deleteTaskProject",
+      { id },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<{ deletedId: number }>(
+    `${API_BASE}/tasks/projects/${id}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchTasks(
+  query: TasksListQuery = {},
+  signal?: AbortSignal,
+): Promise<TasksListResponse> {
+  if (useLocalLive(query.mode ?? "live")) {
+    return runLocalRpc<TasksListResponse>("tasksList", { query });
+  }
+  const params = new URLSearchParams();
+  appendIfDefined(params, "view", query.view);
+  appendIfDefined(params, "todaySubtab", query.todaySubtab);
+  appendIfDefined(params, "projectId", query.projectId);
+  appendIfDefined(params, "priority", query.priority);
+  appendIfDefined(params, "taskType", query.taskType);
+  appendIfDefined(params, "dateFrom", query.dateFrom);
+  appendIfDefined(params, "dateTo", query.dateTo);
+  appendIfDefined(params, "q", query.q);
+  appendIfDefined(params, "localToday", query.localToday);
+  appendIfDefined(params, "mode", query.mode);
+  const qs = params.toString();
+  return requestEnvelope<TasksListResponse>(
+    `${API_BASE}/tasks${qs ? `?${qs}` : ""}`,
+    signal ? { signal } : undefined,
+  );
+}
+
+export function createTaskApi(body: CreateTaskRequest): Promise<TaskRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskRecord>(
+      "createTask",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskRecord>(`${API_BASE}/tasks`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function quickCaptureTaskApi(
+  body: QuickCaptureTaskRequest,
+): Promise<QuickCaptureTaskResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<QuickCaptureTaskResponse>(
+      "quickCaptureTask",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<QuickCaptureTaskResponse>(
+    `${API_BASE}/tasks/quick-capture`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateTaskApi(
+  id: number,
+  body: UpdateTaskRequest,
+): Promise<TaskRecord> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskRecord>(
+      "updateTask",
+      { id, body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskRecord>(`${API_BASE}/tasks/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteTaskApi(id: number): Promise<{ deletedId: number }> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<{ deletedId: number }>(
+      "deleteTask",
+      { id },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<{ deletedId: number }>(`${API_BASE}/tasks/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export function completeTaskApi(
+  id: number,
+  localToday: string,
+): Promise<CompleteTaskResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<CompleteTaskResponse>(
+      "completeTask",
+      { id, localToday },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<CompleteTaskResponse>(
+    `${API_BASE}/tasks/${id}/complete`,
+    {
+      method: "POST",
+      body: JSON.stringify({ localToday }),
+    },
+  );
+}
+
+export function uncompleteTaskApi(
+  id: number,
+  body: UncompleteTaskRequest = {},
+): Promise<UncompleteTaskResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<UncompleteTaskResponse>(
+      "uncompleteTask",
+      { id, body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<UncompleteTaskResponse>(
+    `${API_BASE}/tasks/${id}/uncomplete`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function rescheduleOverdueTasksApi(
+  body: RescheduleOverdueRequest,
+): Promise<RescheduleOverdueResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<RescheduleOverdueResponse>(
+      "rescheduleOverdueTasks",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<RescheduleOverdueResponse>(
+    `${API_BASE}/tasks/reschedule-overdue`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
   );
 }
