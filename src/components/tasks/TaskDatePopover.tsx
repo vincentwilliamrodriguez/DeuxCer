@@ -113,9 +113,12 @@ export function TaskDatePopover({
         onClose();
       }
     };
-    document.addEventListener("mousedown", onMouseDown);
+    const timer = window.setTimeout(() => {
+      document.addEventListener("mousedown", onMouseDown);
+    }, 0);
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.clearTimeout(timer);
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown, true);
     };
@@ -248,6 +251,6 @@ export function TaskDatePopover({
         )}
       </div>
     </div>,
-    document.body,
+    (document.querySelector(".dc-root") as HTMLElement | null) ?? document.body,
   );
 }

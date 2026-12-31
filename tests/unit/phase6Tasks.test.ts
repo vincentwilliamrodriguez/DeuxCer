@@ -193,6 +193,70 @@ describe("Phase 6 — taskQuickCapture (unit)", () => {
     );
     expect(removed).toBe("Study chapter 4 !urgent");
   });
+
+  it("parses unquoted multi-word project codes/names and sub: parent titles without leaking trailing words into title", () => {
+    const spacedProjects = [
+      ...projects,
+      { id: 4, name: "Networking 1", code: "CIT 2201", status: "doing" },
+      { id: 5, name: "Operating Systems", code: "", status: "doing" },
+    ];
+    const parentTasks = [
+      { id: 12, title: "Capstone Presentation", projectId: 4 },
+    ];
+
+    const spaced = parseQuickCapture("Testing @CIT 2201", {
+      localToday,
+      projects: spacedProjects,
+      parentTasks,
+    });
+    expect(spaced.title).toBe("Testing");
+    expect(spaced.projectId).toBe(4);
+    expect(spaced.projectName).toBe("Networking 1");
+    expect(spaced.tokens.find((t) => t.kind === "project")?.raw).toBe("@CIT 2201");
+
+    const spacedWithMore = parseQuickCapture("Testing @CIT 2201 !high due:1/8", {
+      localToday,
+      projects: spacedProjects,
+      parentTasks,
+    });
+    expect(spacedWithMore.title).toBe("Testing");
+    expect(spacedWithMore.projectId).toBe(4);
+    expect(spacedWithMore.priority).toBe("high");
+    expect(spacedWithMore.dueDate).toBe("2027-01-08");
+
+    const quotedSpaced = parseQuickCapture('Testing @"CIT 2201"', {
+      localToday,
+      projects: spacedProjects,
+      parentTasks,
+    });
+    expect(quotedSpaced.title).toBe("Testing");
+    expect(quotedSpaced.projectId).toBe(4);
+
+    const replaced = upsertQuickCaptureToken(
+      "Testing @CIT 2201 !high",
+      "project",
+      "@CS201",
+      { localToday, projects: spacedProjects, parentTasks },
+    );
+    expect(replaced).toBe("Testing !high @CS201");
+
+    const cleared = upsertQuickCaptureToken(
+      "Testing @CIT 2201",
+      "project",
+      null,
+      { localToday, projects: spacedProjects, parentTasks },
+    );
+    expect(cleared).toBe("Testing");
+
+    const unquotedSub = parseQuickCapture("Slide 1 sub:Capstone Presentation !med", {
+      localToday,
+      projects: spacedProjects,
+      parentTasks,
+    });
+    expect(unquotedSub.title).toBe("Slide 1");
+    expect(unquotedSub.parentTaskId).toBe(12);
+    expect(unquotedSub.priority).toBe("medium");
+  });
 });
 
 describe("Phase 6 — taskRecurrence (unit)", () => {

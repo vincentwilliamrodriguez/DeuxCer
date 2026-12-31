@@ -1864,7 +1864,7 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.goto(baseUrl);
     await expect(page.getByTestId("tasks-today-view")).toBeVisible();
 
-    // 1. Create an Academic Term and Course under it
+    // 1. Create an Academic Term and Courses under it (including spaced code CIT 2201)
     await page.getByTestId("tab-projects").click();
     await page.getByTestId("new-term-btn").click();
     await page.getByTestId("term-name-input").fill("Spring 2027");
@@ -1872,9 +1872,29 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await expect(page.getByTestId("projects-sidebar")).toContainText("Spring 2027");
 
     await page.getByTestId("new-project-btn").click();
+    await page.getByTestId("project-name-input").fill("Networking 1");
+    await page.getByTestId("project-code-input").fill("CIT 2201");
+    await page.getByTestId("project-term-select").click();
+    await page.getByRole("option", { name: "Spring 2027" }).click();
+    await page.getByTestId("project-submit-btn").click();
+    await expect(page.getByTestId("project-detail-pane")).toContainText("Networking 1");
+
+    // 1a. Spaced project code inserts quoted @"CIT 2201" via + Add Task, AND manual @CIT 2201 keeps title clean
+    await page.getByTestId("project-add-task-btn").click();
+    await expect(page.getByTestId("quick-capture-input")).toHaveValue(' @"CIT 2201"');
+    await page.getByTestId("quick-capture-input").fill("Testing @CIT 2201");
+    await expect(page.getByTestId("qc-chip-project")).toContainText("CIT 2201");
+    await page.getByTestId("quick-capture-submit").click();
+    await expect(page.getByTestId("project-task-list")).toContainText("Testing");
+    await expect(page.getByTestId("project-task-list")).not.toContainText("Testing 2201");
+
+    await page.getByTestId("new-project-btn").click();
     await page.getByTestId("project-name-input").fill("Operating Systems");
     await page.getByTestId("project-code-input").fill("CS301");
-    await page.getByTestId("project-emoji-input").fill("💻");
+    await page.getByTestId("project-emoji-trigger").click();
+    await expect(page.getByTestId("emoji-picker-popover")).toBeVisible();
+    await page.getByTestId("emoji-picker-popover").getByRole("button", { name: /Laptop/i }).click();
+    await expect(page.getByTestId("emoji-picker-popover")).toBeHidden();
     await page.getByTestId("project-term-select").click();
     await page.getByRole("option", { name: "Spring 2027" }).click();
     await page.getByTestId("project-submit-btn").click();
@@ -1922,12 +1942,20 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await expect(page.getByTestId("assessments-countdown-strip")).toContainText(
       "Kernel lab checkpoint",
     );
+    await expect(page.getByTestId("assessments-countdown-strip")).toContainText("4d");
+    await expect(page.getByTestId("assessments-countdown-strip")).not.toContainText("4d left");
 
     // 3. Quick Capture: `every 2w`, `do:tom`, numeric `due:1/8`, unified Date chip Unscheduled, and upward autocomplete
     await page.getByTestId("tasks-quick-capture-fab").click();
     await page.getByTestId("quick-capture-input").fill("Read do:tom 3 chapters every 2w");
     await expect(page.getByTestId("qc-chip-date")).toContainText("Tomorrow");
     await expect(page.getByTestId("qc-pill-recurrence")).toContainText("Every 2 weeks");
+    await page.getByTestId("qc-chip-date").click();
+    await page.getByTestId("qc-date-calendar-open").click();
+    await expect(page.getByTestId("task-date-popover")).toBeVisible();
+    await page.getByTestId("date-popover-tomorrow").click();
+    await expect(page.getByTestId("task-date-popover")).toBeHidden();
+    await expect(page.getByTestId("qc-chip-date")).toContainText("Tomorrow");
     await page.getByTestId("qc-chip-date").click();
     await page.getByTestId("qc-date-clear").click();
     await expect(page.getByTestId("qc-chip-date")).toContainText("Unscheduled");
@@ -1977,12 +2005,16 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.locator('[data-testid^="undo-completion-"]').first().click();
     await expect(page.getByTestId("today-active-list")).toContainText("Kernel lab checkpoint");
 
-    // 5. Task Detail Drawer auto-save (no Save Changes button) + subtask via Quick Capture sub:
+    // 5. Task Detail Drawer auto-save (no Save Changes button), unified effort chips (no numeric input), Parent field & subtask via Quick Capture sub:
     await page
       .getByRole("button", { name: "Kernel lab checkpoint", exact: true })
       .click();
     await expect(page.getByTestId("task-detail-drawer")).toBeVisible();
     await expect(page.getByTestId("drawer-save-task-btn")).toHaveCount(0);
+    await expect(page.getByTestId("drawer-task-effort")).toHaveCount(0);
+    await page.getByTestId("drawer-effort-45").click();
+    await expect(page.getByTestId("drawer-autosave-status")).toContainText("Saved");
+    await expect(page.getByTestId("drawer-task-parent")).toBeVisible();
     await page.getByTestId("drawer-add-subtask-trigger").click();
     await expect(page.getByTestId("quick-capture-input")).toHaveValue(
       ' sub:"Kernel lab checkpoint"',
@@ -1993,6 +2025,8 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await expect(page.getByTestId("task-detail-drawer")).toContainText(
       "Write page table unit test",
     );
+    // Parent field is disabled once a task has subtasks
+    await expect(page.getByTestId("drawer-task-parent")).toBeDisabled();
 
     // Move Do Date to yesterday via auto-save so Overdue banner triggers
     const yesterday = (() => {
@@ -2245,18 +2279,18 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
       "Offline",
     );
 
-    // 4. Quick Capture recurring task 100% offline using mobile 1-tap chips
+    // 4. Quick Capture recurring task 100% offline using unified upward listbox chips
     await fab.click();
     await expect(page.getByTestId("quick-capture-input")).toBeFocused();
     await page.getByTestId("qc-chip-priority").click();
     await page
       .getByTestId("qc-picker-priority")
-      .getByRole("button", { name: /High/i })
+      .getByRole("option", { name: /High/i })
       .click();
     await page.getByTestId("qc-chip-effort").click();
     await page
       .getByTestId("qc-picker-effort")
-      .getByRole("button", { name: "30m" })
+      .getByRole("option", { name: /30m/i })
       .click();
     await page
       .getByTestId("quick-capture-input")

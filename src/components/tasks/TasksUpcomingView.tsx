@@ -79,12 +79,28 @@ export function TasksUpcomingView({
     const later: TaskRecord[] = [];
 
     for (const task of tasks) {
-      const anchor =
+      let anchor: string | null =
         task.doDate && task.doDate > localToday
           ? task.doDate
           : task.dueDate && task.dueDate > localToday
             ? task.dueDate
-            : task.doDate ?? task.dueDate;
+            : null;
+      if (!anchor && task.isContextParent && task.subtasks && task.subtasks.length > 0) {
+        let earliest = "9999-12-31";
+        for (const sub of task.subtasks) {
+          const sd =
+            sub.doDate && sub.doDate > localToday
+              ? sub.doDate
+              : sub.dueDate && sub.dueDate > localToday
+                ? sub.dueDate
+                : null;
+          if (sd && sd < earliest) earliest = sd;
+        }
+        if (earliest !== "9999-12-31") anchor = earliest;
+      }
+      if (!anchor) {
+        anchor = task.doDate ?? task.dueDate;
+      }
       if (!anchor || anchor > next7Cutoff) {
         later.push(task);
       } else {

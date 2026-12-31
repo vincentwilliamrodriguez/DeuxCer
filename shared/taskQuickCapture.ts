@@ -25,12 +25,14 @@ export interface QuickCaptureProjectCandidate {
   name: string;
   code: string;
   status?: string;
+  updatedAt?: string;
 }
 
 export interface QuickCaptureParentTaskCandidate {
   id: number;
   title: string;
   projectId?: number | null;
+  updatedAt?: string;
 }
 
 export interface QuickCaptureOptions {
@@ -195,6 +197,31 @@ function resolveDateExpr(rawExpr: string, localToday: string): string | "clear" 
     }
   }
 
+  return null;
+}
+
+function matchUnquotedCandidateAt<T>(
+  text: string,
+  afterPrefixIndex: number,
+  entries: ReadonlyArray<{ label: string; value: T }>,
+): { value: T; length: number } | null {
+  const remainder = text.slice(afterPrefixIndex);
+  if (!remainder) return null;
+  const lowerRem = remainder.toLowerCase();
+
+  const sorted = [...entries]
+    .filter((e) => e.label.trim().length > 0)
+    .sort((a, b) => b.label.trim().length - a.label.trim().length);
+
+  for (const entry of sorted) {
+    const clean = entry.label.trim();
+    const lowerLabel = clean.toLowerCase();
+    if (!lowerRem.startsWith(lowerLabel)) continue;
+    const end = afterPrefixIndex + clean.length;
+    if (end === text.length || /[\s,.;!?)]/.test(text[end]!)) {
+      return { value: entry.value, length: clean.length };
+    }
+  }
   return null;
 }
 
@@ -472,38 +499,153 @@ export function parseQuickCapture(
     }
   }
 
-  // 3. @Project (supports @"Quoted Name" or @Token)
-  const projRe = /(?:^|(?<=\s))@(?:"([^"]+)"|'([^']+)'|([^\s,]+))/g;
+  // 3. @Project (supports @"Quoted Name", unquoted multi-word exact code/name, or fuzzy single token)
+  const activeProjPool = projects.filter((p) => p.status !== "archived");
+  const projPool = activeProjPool.length > 0 ? activeProjPool : projects;
+  const projPhraseEntries: Array<{
+    label: string;
+    value: QuickCaptureProjectCandidate;
+  }> = [];
+  for (const p of projPool) {
+    if (p.code && p.code.trim()) {
+      projPhraseEntries.push({ label: p.code.trim(), value: p });
+    }
+    if (p.name && p.name.trim()) {
+      projPhraseEntries.push({ label: p.name.trim(), value: p });
+    }
+  }
+
+  const projStartRe = /(?:^|(?<=\s))@/g;
   let pm: RegExpExecArray | null;
-  while ((pm = projRe.exec(text)) !== null) {
+  while ((pm = projStartRe.exec(text)) !== null) {
     if (projectId !== null) break;
     const start = pm.index;
-    const end = start + pm[0].length;
+    const afterAt = start + 1;
+    if (afterAt >= text.length) continue;
+
+    const firstChar = text[afterAt]!;
+    if (firstChar === '"' || firstChar === "'") {
+      const closeIdx = text.indexOf(firstChar, afterAt + 1);
+      if (closeIdx <= afterAt + 1) continue;
+      const end = closeIdx + 1;
+      if (overlaps(consumed, start, end)) continue;
+      const rawQuery = text.slice(afterAt + 1, closeIdx);
+      const matched = matchProject(rawQuery, projects);
+      if (!matched) continue;
+      projectId = matched.id;
+      projectName = matched.name;
+      consumed.push({ start, end });
+      tokens.push({
+        kind: "project",
+        raw: text.slice(start, end),
+        label: matched.name,
+      });
+      continue;
+    }
+
+    // Try exact longest unquoted code/name match first (handles `@CIT 2201`, `@Operating Systems`)
+    const phraseMatch = matchUnquotedCandidateAt(text, afterAt, projPhraseEntries);
+    if (phraseMatch) {
+      const end = afterAt + phraseMatch.length;
+      if (!overlaps(consumed, start, end)) {
+        projectId = phraseMatch.value.id;
+        projectName = phraseMatch.value.name;
+        consumed.push({ start, end });
+        tokens.push({
+          kind: "project",
+          raw: text.slice(start, end),
+          label: phraseMatch.value.name,
+        });
+        continue;
+      }
+    }
+
+    // Fallback to single-word fuzzy/prefix token match
+    const singleMatch = /^([^\s,]+)/.exec(text.slice(afterAt));
+    if (!singleMatch) continue;
+    const rawQuery = singleMatch[1]!;
+    const end = afterAt + rawQuery.length;
     if (overlaps(consumed, start, end)) continue;
-    const rawQuery = pm[1] ?? pm[2] ?? pm[3] ?? "";
     const matched = matchProject(rawQuery, projects);
     if (!matched) continue;
     projectId = matched.id;
     projectName = matched.name;
     consumed.push({ start, end });
-    tokens.push({ kind: "project", raw: pm[0], label: matched.name });
+    tokens.push({
+      kind: "project",
+      raw: text.slice(start, end),
+      label: matched.name,
+    });
   }
 
-  // 3b. sub:<parent> (supports sub:"Quoted Title" or sub:Token)
-  const subRe = /(?:^|(?<=\s))sub:(?:"([^"]+)"|'([^']+)'|([^\s,]+))/gi;
+  // 3b. sub:<parent> (supports sub:"Quoted Title", unquoted multi-word exact title, or fuzzy single token)
+  const parentPhraseEntries = parentTasks.map((t) => ({
+    label: t.title,
+    value: t,
+  }));
+  const subStartRe = /(?:^|(?<=\s))sub:/gi;
   let sm: RegExpExecArray | null;
-  while ((sm = subRe.exec(text)) !== null) {
+  while ((sm = subStartRe.exec(text)) !== null) {
     if (parentTaskId !== null) break;
     const start = sm.index;
-    const end = start + sm[0].length;
+    const afterPrefix = start + sm[0].length;
+    if (afterPrefix >= text.length) continue;
+
+    const firstChar = text[afterPrefix]!;
+    if (firstChar === '"' || firstChar === "'") {
+      const closeIdx = text.indexOf(firstChar, afterPrefix + 1);
+      if (closeIdx <= afterPrefix + 1) continue;
+      const end = closeIdx + 1;
+      if (overlaps(consumed, start, end)) continue;
+      const rawQuery = text.slice(afterPrefix + 1, closeIdx);
+      const matched = matchParentTask(rawQuery, parentTasks);
+      if (!matched) continue;
+      parentTaskId = matched.id;
+      parentTaskTitle = matched.title;
+      consumed.push({ start, end });
+      tokens.push({
+        kind: "parentTask",
+        raw: text.slice(start, end),
+        label: matched.title,
+      });
+      continue;
+    }
+
+    const phraseMatch = matchUnquotedCandidateAt(
+      text,
+      afterPrefix,
+      parentPhraseEntries,
+    );
+    if (phraseMatch) {
+      const end = afterPrefix + phraseMatch.length;
+      if (!overlaps(consumed, start, end)) {
+        parentTaskId = phraseMatch.value.id;
+        parentTaskTitle = phraseMatch.value.title;
+        consumed.push({ start, end });
+        tokens.push({
+          kind: "parentTask",
+          raw: text.slice(start, end),
+          label: phraseMatch.value.title,
+        });
+        continue;
+      }
+    }
+
+    const singleMatch = /^([^\s,]+)/.exec(text.slice(afterPrefix));
+    if (!singleMatch) continue;
+    const rawQuery = singleMatch[1]!;
+    const end = afterPrefix + rawQuery.length;
     if (overlaps(consumed, start, end)) continue;
-    const rawQuery = sm[1] ?? sm[2] ?? sm[3] ?? "";
     const matched = matchParentTask(rawQuery, parentTasks);
     if (!matched) continue;
     parentTaskId = matched.id;
     parentTaskTitle = matched.title;
     consumed.push({ start, end });
-    tokens.push({ kind: "parentTask", raw: sm[0], label: matched.title });
+    tokens.push({
+      kind: "parentTask",
+      raw: text.slice(start, end),
+      label: matched.title,
+    });
   }
 
   // 4. !priority

@@ -1906,6 +1906,7 @@ export interface TaskRecord {
   subtaskCount: number;
   subtaskCompletedCount: number;
   subtasks?: TaskRecord[];
+  isContextParent?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -1927,6 +1928,8 @@ export interface TaskCompletionRecord {
   snapshotTaskType: TaskType;
   snapshotIsRecurring: boolean;
   snapshotIsSubtask: boolean;
+  parentTaskId?: number | null;
+  parentTask?: TaskRecord | null;
   createdAt: string;
 }
 

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  formatEffortMinutes as formatSharedEffort,
+  TASK_EFFORT_PRESETS,
   TASK_PRIORITIES,
   TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
@@ -9,6 +11,7 @@ import {
   TASK_TYPE_LABELS,
   TASK_WEEKDAYS,
 } from "../../../shared/constants.js";
+import type { QuickCaptureParentTaskCandidate } from "../../../shared/taskQuickCapture.js";
 import {
   addDaysIso,
   formatRecurrenceSummary,
@@ -31,6 +34,7 @@ import { Icon } from "../Icon.js";
 export interface TaskDetailDrawerProps {
   task: TaskRecord | null;
   projects: TaskProjectSummaryRecord[];
+  parentTaskCandidates?: readonly QuickCaptureParentTaskCandidate[];
   localToday: string;
   readOnly: boolean;
   quickCaptureOpen?: boolean;
@@ -50,13 +54,22 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
   done: "Done",
 };
 
-const EFFORT_PRESETS = [15, 30, 60, 120] as const;
+function compareByUpdatedDesc(
+  a: { updatedAt?: string },
+  b: { updatedAt?: string },
+): number {
+  const au = a.updatedAt ?? "";
+  const bu = b.updatedAt ?? "";
+  if (au === bu) return 0;
+  return bu.localeCompare(au);
+}
 
 type SaveState = "idle" | "saving" | "saved";
 
 export function TaskDetailDrawer({
   task,
   projects,
+  parentTaskCandidates = [],
   localToday,
   readOnly,
   quickCaptureOpen = false,
@@ -74,9 +87,10 @@ export function TaskDetailDrawer({
   const [priority, setPriority] = useState<TaskPriority>("none");
   const [taskType, setTaskType] = useState<TaskType>("general");
   const [projectId, setProjectId] = useState<string>("");
+  const [parentTaskId, setParentTaskId] = useState<string>("");
   const [doDate, setDoDate] = useState("");
   const [dueDate, setDueDate] = useState("");
-  const [effortMinutes, setEffortMinutes] = useState<string>("");
+  const [effortMinutes, setEffortMinutes] = useState<number | null>(null);
   const [description, setDescription] = useState("");
 
   const [recurEnabled, setRecurEnabled] = useState(false);
@@ -171,9 +185,10 @@ export function TaskDetailDrawer({
       setProjectId(
         task.effectiveProjectId ? String(task.effectiveProjectId) : "",
       );
+      setParentTaskId(task.parentTaskId ? String(task.parentTaskId) : "");
       setDoDate(task.doDate ?? "");
       setDueDate(task.dueDate ?? "");
-      setEffortMinutes(task.effortMinutes ? String(task.effortMinutes) : "");
+      setEffortMinutes(task.effortMinutes ?? null);
       setDescription(task.description ?? "");
       setRecurEnabled(task.isRecurring);
       setRecurInterval(String(task.recurInterval ?? 1));
@@ -189,16 +204,16 @@ export function TaskDetailDrawer({
     const dirty = dirtyTextFieldsRef.current;
     if (!dirty.has("title")) setTitle(task.title);
     if (!dirty.has("description")) setDescription(task.description ?? "");
-    if (!dirty.has("effortMinutes"))
-      setEffortMinutes(task.effortMinutes ? String(task.effortMinutes) : "");
     if (!dirty.has("recurInterval"))
       setRecurInterval(String(task.recurInterval ?? 1));
     setStatus(task.status);
     setPriority(task.priority);
     setTaskType(task.taskType);
     setProjectId(task.effectiveProjectId ? String(task.effectiveProjectId) : "");
+    setParentTaskId(task.parentTaskId ? String(task.parentTaskId) : "");
     setDoDate(task.doDate ?? "");
     setDueDate(task.dueDate ?? "");
+    setEffortMinutes(task.effortMinutes ?? null);
     setRecurEnabled(task.isRecurring);
     setRecurUnit(task.recurUnit ?? "day");
     setRecurDays(task.recurDays ?? []);
@@ -231,13 +246,34 @@ export function TaskDetailDrawer({
             p.status !== "archived" ||
             (task?.effectiveProjectId && p.id === task.effectiveProjectId),
         )
+        .sort(compareByUpdatedDesc)
         .map((p) => ({
           value: String(p.id),
-          label: `${p.emoji ? `${p.emoji} ` : ""}${p.code ? `${p.code} · ${p.name}` : p.name}`,
+          label: p.code ? `${p.code} · ${p.name}` : p.name,
+          emoji: p.emoji || undefined,
+          dotColor: !p.emoji ? p.colorHex || "#10b981" : undefined,
         })),
     ],
     [projects, task?.effectiveProjectId],
   );
+
+  const hasSubtasks = Boolean(task && task.subtaskCount > 0);
+
+  const parentOptions = useMemo(() => {
+    if (hasSubtasks) {
+      return [{ value: "", label: "Cannot nest (has subtasks)", disabled: true }];
+    }
+    const eligible = parentTaskCandidates
+      .filter((t) => t.id !== task?.id)
+      .sort(compareByUpdatedDesc);
+    return [
+      { value: "", label: "None (top-level)" },
+      ...eligible.map((t) => ({
+        value: String(t.id),
+        label: t.title,
+      })),
+    ];
+  }, [parentTaskCandidates, task?.id, hasSubtasks]);
 
   const statusOptions = useMemo(
     () => TASK_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] })),
@@ -248,9 +284,9 @@ export function TaskDetailDrawer({
     () =>
       TASK_PRIORITIES.map((p) => ({
         value: p,
-        label: TASK_PRIORITY_ASTERISKS[p]
-          ? `${TASK_PRIORITY_ASTERISKS[p]} ${TASK_PRIORITY_LABELS[p]}`
-          : TASK_PRIORITY_LABELS[p],
+        label: TASK_PRIORITY_LABELS[p],
+        stars: TASK_PRIORITY_ASTERISKS[p] || undefined,
+        starClass: `is-prio-${p}`,
       })),
     [],
   );
@@ -406,13 +442,15 @@ export function TaskDetailDrawer({
             />
           </label>
 
-          <div className="dc-task-drawer-grid">
+          <div className="dc-task-drawer-fields-stack">
             <div className="dc-field">
               <span className="dc-field-label">Status</span>
               <DropdownSelect
                 value={status}
                 options={statusOptions}
                 ariaLabel="Task status"
+                fullWidth
+                preferDirection="down"
                 disabled={readOnly}
                 onChange={(v) => {
                   const next = v as TaskStatus;
@@ -429,6 +467,8 @@ export function TaskDetailDrawer({
                 value={priority}
                 options={priorityOptions}
                 ariaLabel="Task priority"
+                fullWidth
+                preferDirection="down"
                 disabled={readOnly}
                 onChange={(v) => {
                   const next = v as TaskPriority;
@@ -445,6 +485,8 @@ export function TaskDetailDrawer({
                 value={taskType}
                 options={typeOptions}
                 ariaLabel="Task type"
+                fullWidth
+                preferDirection="down"
                 disabled={readOnly}
                 onChange={(v) => {
                   const next = v as TaskType;
@@ -461,6 +503,9 @@ export function TaskDetailDrawer({
                 value={projectId}
                 options={projectOptions}
                 ariaLabel="Task project"
+                fullWidth
+                preferDirection="down"
+                searchable
                 disabled={readOnly}
                 onChange={(val) => {
                   setProjectId(val);
@@ -471,6 +516,33 @@ export function TaskDetailDrawer({
                   );
                 }}
                 testId="drawer-task-project"
+              />
+            </div>
+
+            <div className="dc-field">
+              <span className="dc-field-label">Parent</span>
+              <DropdownSelect
+                value={hasSubtasks ? "" : parentTaskId}
+                options={parentOptions}
+                placeholder={
+                  hasSubtasks
+                    ? "Cannot nest (has subtasks)"
+                    : "None (top-level)"
+                }
+                ariaLabel="Parent task"
+                fullWidth
+                preferDirection="down"
+                searchable
+                disabled={readOnly || hasSubtasks}
+                onChange={(val) => {
+                  setParentTaskId(val);
+                  scheduleAutoSave(
+                    task.id,
+                    { parentTaskId: val ? Number(val) : null },
+                    true,
+                  );
+                }}
+                testId="drawer-task-parent"
               />
             </div>
           </div>
@@ -594,56 +666,28 @@ export function TaskDetailDrawer({
           </div>
 
           <div className="dc-field">
-            <span className="dc-field-label">Effort estimate (minutes)</span>
-            <div className="dc-effort-editor">
-              <input
-                type="number"
-                min={1}
-                step={1}
-                className="dc-input dc-mono dc-effort-input"
-                placeholder="min"
-                disabled={readOnly}
-                value={effortMinutes}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setEffortMinutes(raw);
-                  dirtyTextFieldsRef.current.add("effortMinutes");
-                  const parsed =
-                    raw.trim() === ""
-                      ? null
-                      : Math.max(1, Math.round(Number(raw)));
-                  if (
-                    parsed === null ||
-                    (Number.isFinite(parsed) && parsed > 0)
-                  ) {
-                    scheduleAutoSave(task.id, { effortMinutes: parsed });
-                  }
-                }}
-                onBlur={() => void flushAutoSave()}
-                data-testid="drawer-task-effort"
-              />
-              <div className="dc-chip-row">
-                {EFFORT_PRESETS.map((m) => (
+            <span className="dc-field-label">Effort</span>
+            <div className="dc-chip-row" data-testid="drawer-effort-presets">
+              {TASK_EFFORT_PRESETS.map((m) => {
+                const active = effortMinutes === m;
+                return (
                   <button
                     key={m}
                     type="button"
                     disabled={readOnly}
-                    className={`dc-chip${effortMinutes === String(m) ? " is-active" : ""}`}
+                    aria-pressed={active}
+                    className={`dc-chip dc-mono${active ? " is-active" : ""}`}
                     onClick={() => {
-                      const next = effortMinutes === String(m) ? "" : String(m);
+                      const next = active ? null : m;
                       setEffortMinutes(next);
-                      dirtyTextFieldsRef.current.delete("effortMinutes");
-                      scheduleAutoSave(
-                        task.id,
-                        { effortMinutes: next ? m : null },
-                        true,
-                      );
+                      scheduleAutoSave(task.id, { effortMinutes: next }, true);
                     }}
+                    data-testid={`drawer-effort-${m}`}
                   >
-                    {m >= 60 ? `${m / 60}h` : `${m}m`}
+                    {formatSharedEffort(m)}
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
           </div>
 

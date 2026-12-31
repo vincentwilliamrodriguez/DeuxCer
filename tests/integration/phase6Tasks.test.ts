@@ -515,4 +515,104 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
     );
     expect(demoMut.status).toBe(400);
   });
+
+  it("wraps orphan subtasks under their real parent across sections and sorts Completed today earliest-to-latest", async () => {
+    const db = openDatabase(":memory:");
+    try {
+      applyMigrations(db, fixedNow);
+      seedBuiltinDefaults(db);
+
+      const { createTask, completeTask, listTasks } = await import(
+        "../../server/src/repositories/tasksRepository.js"
+      );
+
+      let tick = 0;
+      const advancingNow = () => {
+        tick += 1;
+        return new Date(Date.parse("2026-12-31T08:00:00.000Z") + tick * 60_000);
+      };
+
+      // Parent scheduled far in the future (2027-01-20)
+      const parent = createTask(
+        db,
+        {
+          title: "Capstone Presentation",
+          doDate: "2027-01-20",
+          priority: "high",
+        },
+        advancingNow,
+      );
+
+      // Subtask A scheduled Today
+      const subToday = createTask(
+        db,
+        {
+          title: "Outline slide deck",
+          parentTaskId: parent.id,
+          doDate: localToday,
+        },
+        advancingNow,
+      );
+
+      // Subtask B scheduled Tomorrow
+      const subTomorrow = createTask(
+        db,
+        {
+          title: "Record demo clip",
+          parentTaskId: parent.id,
+          doDate: "2027-01-01",
+        },
+        advancingNow,
+      );
+
+      // Subtask C scheduled in Upcoming (2027-01-05)
+      const subUpcoming = createTask(
+        db,
+        {
+          title: "Rehearse Q&A",
+          parentTaskId: parent.id,
+          doDate: "2027-01-05",
+        },
+        advancingNow,
+      );
+
+      // Today must wrap subToday inside parent (`isContextParent: true`), showing ONLY subToday
+      const todayRes = listTasks(db, { view: "today", localToday }, advancingNow);
+      expect(todayRes.tasks.some((t) => t.id === subToday.id)).toBe(false);
+      const todayWrapper = todayRes.tasks.find((t) => t.id === parent.id);
+      expect(todayWrapper).toBeDefined();
+      expect(todayWrapper?.isContextParent).toBe(true);
+      expect(todayWrapper?.subtasks?.map((s) => s.id)).toEqual([subToday.id]);
+
+      // Tomorrow must wrap subTomorrow inside parent showing ONLY subTomorrow
+      const tmrRes = listTasks(db, { view: "tomorrow", localToday }, advancingNow);
+      expect(tmrRes.tasks.some((t) => t.id === subTomorrow.id)).toBe(false);
+      const tmrWrapper = tmrRes.tasks.find((t) => t.id === parent.id);
+      expect(tmrWrapper?.isContextParent).toBe(true);
+      expect(tmrWrapper?.subtasks?.map((s) => s.id)).toEqual([subTomorrow.id]);
+
+      // Upcoming must include parent and subUpcoming without standalone subtask
+      const upRes = listTasks(db, { view: "upcoming", localToday }, advancingNow);
+      expect(upRes.tasks.some((t) => t.id === subUpcoming.id)).toBe(false);
+      expect(upRes.tasks.some((t) => t.id === parent.id)).toBe(true);
+
+      // Complete an earlier top-level task, then complete subToday later
+      const firstDone = createTask(
+        db,
+        { title: "Morning stretch", doDate: localToday },
+        advancingNow,
+      );
+      const c1 = completeTask(db, firstDone.id, localToday, advancingNow);
+      const c2 = completeTask(db, subToday.id, localToday, advancingNow);
+
+      const doneList = listTasks(db, { view: "today", localToday }, advancingNow).todayDoneCompletions;
+      // Earliest to latest order!
+      expect(doneList.map((c) => c.id)).toEqual([c1.completion.id, c2.completion.id]);
+      // Subtask completion carries parentTaskId and live parentTask record
+      expect(doneList[1]?.parentTaskId).toBe(parent.id);
+      expect(doneList[1]?.parentTask?.title).toBe("Capstone Presentation");
+    } finally {
+      db.close();
+    }
+  });
 });

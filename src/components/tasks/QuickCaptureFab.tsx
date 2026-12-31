@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  formatEffortMinutes as formatSharedEffort,
+  TASK_EFFORT_PRESETS,
   TASK_PRIORITIES,
   TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
@@ -53,14 +55,10 @@ export interface QuickCaptureFabProps {
   ) => Promise<void>;
 }
 
-const EFFORT_PRESETS = [
-  { minutes: 15, token: "~15m", label: "15m" },
-  { minutes: 30, token: "~30m", label: "30m" },
-  { minutes: 45, token: "~45m", label: "45m" },
-  { minutes: 60, token: "~1h", label: "1h" },
-  { minutes: 120, token: "~2h", label: "2h" },
-  { minutes: 180, token: "~3h", label: "3h" },
-] as const;
+const EFFORT_PRESETS = TASK_EFFORT_PRESETS.map((minutes) => {
+  const label = formatSharedEffort(minutes);
+  return { minutes, token: `~${label}`, label };
+});
 
 type PickerKind =
   | "date"
@@ -70,6 +68,19 @@ type PickerKind =
   | "type"
   | "effort"
   | null;
+
+interface ListboxOption {
+  key: string;
+  label: string;
+  sublabel?: string;
+  emoji?: string;
+  colorDot?: string;
+  stars?: string;
+  starClass?: string;
+  isSelected?: boolean;
+  onSelect: () => void;
+  testId?: string;
+}
 
 interface AutocompleteOption {
   key: string;
@@ -89,9 +100,19 @@ interface ActiveAutocomplete {
   options: AutocompleteOption[];
 }
 
+function compareByUpdatedDesc(
+  a: { updatedAt?: string },
+  b: { updatedAt?: string },
+): number {
+  const au = a.updatedAt ?? "";
+  const bu = b.updatedAt ?? "";
+  if (au === bu) return 0;
+  return bu.localeCompare(au);
+}
+
 function formatProjectToken(proj: TaskProjectSummaryRecord): string {
-  if (proj.code) return `@${proj.code}`;
-  return proj.name.includes(" ") ? `@"${proj.name}"` : `@${proj.name}`;
+  const token = (proj.code || proj.name).trim();
+  return /\s/.test(token) ? `@"${token}"` : `@${token}`;
 }
 
 function formatParentToken(title: string): string {
@@ -121,7 +142,7 @@ function detectAutocompleteAtCaret(
     const rawQuery = (subMatch[2] ?? "").replace(/^"/, "").toLowerCase();
     const candidates = parentTaskCandidates
       .filter((t) => !rawQuery || t.title.toLowerCase().includes(rawQuery))
-      .slice(0, 6);
+      .slice(0, 5);
     if (candidates.length === 0) return null;
     return {
       kind: "parent",
@@ -148,7 +169,7 @@ function detectAutocompleteAtCaret(
           p.name.toLowerCase().includes(q) ||
           (p.code && p.code.toLowerCase().includes(q)),
       )
-      .slice(0, 6);
+      .slice(0, 5);
     if (candidates.length === 0) return null;
     return {
       kind: "project",
@@ -279,8 +300,15 @@ export function QuickCaptureFab({
   const localTomorrow = useMemo(() => addDaysIso(localToday, 1), [localToday]);
 
   const activeProjects = useMemo(
-    () => projects.filter((p) => p.status !== "archived"),
+    () =>
+      projects
+        .filter((p) => p.status !== "archived")
+        .sort(compareByUpdatedDesc),
     [projects],
+  );
+  const sortedParentCandidates = useMemo(
+    () => [...parentTaskCandidates].sort(compareByUpdatedDesc),
+    [parentTaskCandidates],
   );
   const activeProjectsRef = useRef(activeProjects);
   activeProjectsRef.current = activeProjects;
@@ -289,10 +317,10 @@ export function QuickCaptureFab({
     () => ({
       localToday,
       projects: activeProjects,
-      parentTasks: parentTaskCandidates,
+      parentTasks: sortedParentCandidates,
       defaultToToday: true,
     }),
-    [localToday, activeProjects, parentTaskCandidates],
+    [localToday, activeProjects, sortedParentCandidates],
   );
 
   // Initialize text synchronously on closed -> open transition so background project refreshes never wipe user input
@@ -371,14 +399,22 @@ export function QuickCaptureFab({
   }, [open, rawText]);
 
   const autocomplete = useMemo(() => {
-    if (!open || acDismissed) return null;
+    if (!open || acDismissed || activePicker !== null) return null;
     return detectAutocompleteAtCaret(
       rawText,
       caretPos,
       activeProjects,
-      parentTaskCandidates,
+      sortedParentCandidates,
     );
-  }, [open, acDismissed, rawText, caretPos, activeProjects, parentTaskCandidates]);
+  }, [
+    open,
+    acDismissed,
+    activePicker,
+    rawText,
+    caretPos,
+    activeProjects,
+    sortedParentCandidates,
+  ]);
 
   useEffect(() => {
     setAcIndex(0);
@@ -526,6 +562,189 @@ export function QuickCaptureFab({
   const showPreviewRow =
     Boolean(parsed.dueDate) || Boolean(recurLabel) || parsed.doDateCleared;
 
+  const toggleChipPicker = (kind: Exclude<PickerKind, null>) => {
+    setAcDismissed(true);
+    setActivePicker((prev) => (prev === kind ? null : kind));
+  };
+
+  // Unified upward listbox model: either inline typing autocomplete OR active chip menu
+  const unifiedListbox = useMemo<{
+    testId: string;
+    dataKind: string;
+    ariaLabel: string;
+    options: ListboxOption[];
+  } | null>(() => {
+    if (autocomplete && autocomplete.options.length > 0) {
+      return {
+        testId: "quick-capture-autocomplete",
+        dataKind: autocomplete.kind,
+        ariaLabel: "Token suggestions",
+        options: autocomplete.options.map((opt) => ({
+          key: opt.key,
+          label: opt.label,
+          sublabel: opt.sublabel,
+          emoji: opt.emoji,
+          colorDot: opt.colorDot,
+          stars: opt.stars,
+          starClass: opt.starClass,
+          onSelect: () => applyAutocompleteOption(opt),
+        })),
+      };
+    }
+
+    if (!activePicker) return null;
+
+    if (activePicker === "date") {
+      return {
+        testId: "qc-picker-date",
+        dataKind: "date",
+        ariaLabel: "Select date",
+        options: [
+          {
+            key: "date-today",
+            label: "Today",
+            isSelected: !parsed.doDateCleared && parsed.doDate === localToday,
+            onSelect: () => updateToken("doDate", "do:today"),
+            testId: "qc-date-today",
+          },
+          {
+            key: "date-tom",
+            label: "Tomorrow",
+            isSelected: parsed.doDate === localTomorrow,
+            onSelect: () => updateToken("doDate", "do:tom"),
+            testId: "qc-date-tomorrow",
+          },
+          {
+            key: "date-clear",
+            label: "Unscheduled",
+            isSelected: parsed.doDateCleared,
+            onSelect: () => updateToken("doDate", "do:none"),
+            testId: "qc-date-clear",
+          },
+          {
+            key: "date-calendar",
+            label: "Pick date…",
+            onSelect: () => {
+              setActivePicker(null);
+              setCalendarAnchorEl(dateChipRef.current);
+            },
+            testId: "qc-date-calendar-open",
+          },
+        ],
+      };
+    }
+
+    if (activePicker === "project") {
+      return {
+        testId: "qc-picker-project",
+        dataKind: "project",
+        ariaLabel: "Select project",
+        options: [
+          {
+            key: "proj-none",
+            label: "No Project",
+            isSelected: parsed.projectId === null,
+            onSelect: () => updateToken("project", null),
+          },
+          ...activeProjects.slice(0, 5).map((p) => ({
+            key: `proj-${p.id}`,
+            label: p.name,
+            sublabel: p.code || undefined,
+            emoji: p.emoji || undefined,
+            colorDot: !p.emoji ? p.colorHex || "#10b981" : undefined,
+            isSelected: parsed.projectId === p.id,
+            onSelect: () => updateToken("project", formatProjectToken(p)),
+          })),
+        ],
+      };
+    }
+
+    if (activePicker === "parent") {
+      return {
+        testId: "qc-picker-parent",
+        dataKind: "parent",
+        ariaLabel: "Select parent task",
+        options: [
+          {
+            key: "parent-none",
+            label: "None (top-level)",
+            isSelected: parsed.parentTaskId === null,
+            onSelect: () => updateToken("parentTask", null),
+          },
+          ...sortedParentCandidates.slice(0, 5).map((t) => ({
+            key: `parent-${t.id}`,
+            label: t.title,
+            isSelected: parsed.parentTaskId === t.id,
+            onSelect: () =>
+              updateToken("parentTask", formatParentToken(t.title)),
+          })),
+        ],
+      };
+    }
+
+    if (activePicker === "priority") {
+      return {
+        testId: "qc-picker-priority",
+        dataKind: "priority",
+        ariaLabel: "Select priority",
+        options: TASK_PRIORITIES.map((p) => ({
+          key: `prio-${p}`,
+          label: TASK_PRIORITY_LABELS[p],
+          stars: TASK_PRIORITY_ASTERISKS[p] || undefined,
+          starClass: `is-prio-${p}`,
+          isSelected: (parsed.priority ?? "none") === p,
+          onSelect: () =>
+            updateToken("priority", p === "none" ? null : `!${p}`),
+        })),
+      };
+    }
+
+    if (activePicker === "type") {
+      return {
+        testId: "qc-picker-type",
+        dataKind: "type",
+        ariaLabel: "Select task type",
+        options: TASK_TYPES.map((t) => ({
+          key: `type-${t}`,
+          label: TASK_TYPE_LABELS[t],
+          sublabel: `#${t}`,
+          isSelected: (parsed.taskType ?? "general") === t,
+          onSelect: () =>
+            updateToken("taskType", t === "general" ? null : `#${t}`),
+        })),
+      };
+    }
+
+    return {
+      testId: "qc-picker-effort",
+      dataKind: "effort",
+      ariaLabel: "Select effort estimate",
+      options: [
+        {
+          key: "eff-none",
+          label: "None",
+          isSelected: !parsed.effortMinutes,
+          onSelect: () => updateToken("effort", null),
+        },
+        ...EFFORT_PRESETS.map((e) => ({
+          key: `eff-${e.minutes}`,
+          label: e.label,
+          sublabel: e.token,
+          isSelected: parsed.effortMinutes === e.minutes,
+          onSelect: () => updateToken("effort", formatEffortToken(e.minutes)),
+        })),
+      ],
+    };
+  }, [
+    autocomplete,
+    activePicker,
+    parsed,
+    localToday,
+    localTomorrow,
+    activeProjects,
+    sortedParentCandidates,
+  ]);
+
   return (
     <>
       {open && (
@@ -533,7 +752,13 @@ export function QuickCaptureFab({
           className="dc-qc-backdrop"
           role="presentation"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) onClose();
+            if (e.target === e.currentTarget) {
+              if (calendarAnchorEl) {
+                setCalendarAnchorEl(null);
+                return;
+              }
+              onClose();
+            }
           }}
         >
           <div
@@ -543,55 +768,79 @@ export function QuickCaptureFab({
             aria-modal="true"
             aria-label="Quick capture task"
             data-testid="quick-capture-popover"
+            onMouseDown={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (!target) return;
+              if (
+                activePicker &&
+                !target.closest(".dc-qc-autocomplete") &&
+                !target.closest(".dc-qc-chips-row")
+              ) {
+                setActivePicker(null);
+              }
+            }}
           >
-            {autocomplete && (
+            {unifiedListbox && (
               <div
                 className="dc-qc-autocomplete"
                 role="listbox"
-                aria-label="Token suggestions"
-                data-testid="quick-capture-autocomplete"
-                data-kind={autocomplete.kind}
+                aria-label={unifiedListbox.ariaLabel}
+                data-testid={unifiedListbox.testId}
+                data-kind={unifiedListbox.dataKind}
               >
-                {autocomplete.options.map((opt, idx) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === acIndex}
-                    className={`dc-qc-autocomplete-item${idx === acIndex ? " is-highlighted" : ""}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyAutocompleteOption(opt);
-                    }}
-                  >
-                    {opt.emoji && (
-                      <span className="dc-project-emoji" aria-hidden="true">
-                        {opt.emoji}
-                      </span>
-                    )}
-                    {opt.colorDot && (
-                      <span
-                        className="dc-task-color-dot"
-                        style={{ background: opt.colorDot }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {opt.stars && (
-                      <span
-                        className={`dc-prio-stars ${opt.starClass ?? ""}`}
-                        aria-hidden="true"
-                      >
-                        {opt.stars}
-                      </span>
-                    )}
-                    {opt.sublabel && (
-                      <span className="dc-mono dc-qc-ac-code">
-                        {opt.sublabel}
-                      </span>
-                    )}
-                    <span className="dc-qc-ac-label">{opt.label}</span>
-                  </button>
-                ))}
+                {unifiedListbox.options.map((opt, idx) => {
+                  const isHighlighted =
+                    Boolean(autocomplete) && idx === acIndex;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      role="option"
+                      aria-selected={Boolean(opt.isSelected || isHighlighted)}
+                      className={`dc-qc-autocomplete-item${isHighlighted ? " is-highlighted" : ""}${opt.isSelected ? " is-selected" : ""}`}
+                      data-testid={opt.testId}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        opt.onSelect();
+                      }}
+                    >
+                      {opt.emoji && (
+                        <span className="dc-project-emoji" aria-hidden="true">
+                          {opt.emoji}
+                        </span>
+                      )}
+                      {opt.colorDot && (
+                        <span
+                          className="dc-task-color-dot"
+                          style={{ background: opt.colorDot }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {opt.stars && (
+                        <span
+                          className={`dc-prio-stars ${opt.starClass ?? ""}`}
+                          aria-hidden="true"
+                        >
+                          {opt.stars}
+                        </span>
+                      )}
+                      {opt.sublabel && (
+                        <span className="dc-mono dc-qc-ac-code">
+                          {opt.sublabel}
+                        </span>
+                      )}
+                      <span className="dc-qc-ac-label">{opt.label}</span>
+                      {opt.isSelected && (
+                        <Icon
+                          name="check"
+                          size={12}
+                          className="dc-qc-ac-check"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -615,6 +864,7 @@ export function QuickCaptureFab({
                     pendingCaretZeroRef.current = false;
                     setRawText(e.target.value);
                     setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                    setActivePicker(null);
                     setAcDismissed(false);
                     if (error) setError(null);
                   }}
@@ -717,9 +967,7 @@ export function QuickCaptureFab({
                   ref={dateChipRef}
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "date" || parsed.doDateCleared || (parsed.doDate && parsed.doDate !== localToday) ? " is-active" : ""}`}
-                  onClick={() =>
-                    setActivePicker((p) => (p === "date" ? null : "date"))
-                  }
+                  onClick={() => toggleChipPicker("date")}
                   data-testid="qc-chip-date"
                 >
                   <span>{dateChipLabel}</span> ▾
@@ -727,9 +975,7 @@ export function QuickCaptureFab({
                 <button
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "project" || effectiveProject ? " is-active" : ""}`}
-                  onClick={() =>
-                    setActivePicker((p) => (p === "project" ? null : "project"))
-                  }
+                  onClick={() => toggleChipPicker("project")}
                   data-testid="qc-chip-project"
                 >
                   <span>{projectChipLabel}</span> ▾
@@ -737,9 +983,7 @@ export function QuickCaptureFab({
                 <button
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "parent" || parsed.parentTaskId ? " is-active" : ""}`}
-                  onClick={() =>
-                    setActivePicker((p) => (p === "parent" ? null : "parent"))
-                  }
+                  onClick={() => toggleChipPicker("parent")}
                   data-testid="qc-chip-parent"
                 >
                   <span>{parentChipLabel}</span> ▾
@@ -747,11 +991,7 @@ export function QuickCaptureFab({
                 <button
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "priority" || (parsed.priority && parsed.priority !== "none") ? " is-active" : ""}`}
-                  onClick={() =>
-                    setActivePicker((p) =>
-                      p === "priority" ? null : "priority",
-                    )
-                  }
+                  onClick={() => toggleChipPicker("priority")}
                   data-testid="qc-chip-priority"
                 >
                   <span
@@ -768,9 +1008,7 @@ export function QuickCaptureFab({
                 <button
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "type" || (parsed.taskType && parsed.taskType !== "general") ? " is-active" : ""}`}
-                  onClick={() =>
-                    setActivePicker((p) => (p === "type" ? null : "type"))
-                  }
+                  onClick={() => toggleChipPicker("type")}
                   data-testid="qc-chip-type"
                 >
                   <span>{typeChipLabel}</span> ▾
@@ -778,200 +1016,12 @@ export function QuickCaptureFab({
                 <button
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "effort" || parsed.effortMinutes ? " is-active" : ""}`}
-                  onClick={() =>
-                    setActivePicker((p) => (p === "effort" ? null : "effort"))
-                  }
+                  onClick={() => toggleChipPicker("effort")}
                   data-testid="qc-chip-effort"
                 >
                   <span>{effortChipLabel}</span> ▾
                 </button>
               </div>
-
-              {activePicker === "date" && (
-                <div
-                  className="dc-qc-picker-tray"
-                  data-testid="qc-picker-date"
-                >
-                  <button
-                    type="button"
-                    className={`dc-chip${!parsed.doDateCleared && parsed.doDate === localToday ? " is-active" : ""}`}
-                    onClick={() => updateToken("doDate", "do:today")}
-                    data-testid="qc-date-today"
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    className={`dc-chip${parsed.doDate === localTomorrow ? " is-active" : ""}`}
-                    onClick={() => updateToken("doDate", "do:tom")}
-                    data-testid="qc-date-tomorrow"
-                  >
-                    Tomorrow
-                  </button>
-                  <button
-                    type="button"
-                    className={`dc-chip${parsed.doDateCleared ? " is-active" : ""}`}
-                    onClick={() => updateToken("doDate", "do:none")}
-                    data-testid="qc-date-clear"
-                  >
-                    Unscheduled
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-chip"
-                    onClick={() => {
-                      setCalendarAnchorEl(dateChipRef.current);
-                    }}
-                    data-testid="qc-date-calendar-open"
-                  >
-                    <Icon name="calendar" size={12} />
-                    <span>Pick date…</span>
-                  </button>
-                </div>
-              )}
-
-              {activePicker === "project" && (
-                <div
-                  className="dc-qc-picker-tray"
-                  data-testid="qc-picker-project"
-                >
-                  <button
-                    type="button"
-                    className={`dc-chip${parsed.projectId === null ? " is-active" : ""}`}
-                    onClick={() => updateToken("project", null)}
-                  >
-                    No Project
-                  </button>
-                  {activeProjects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`dc-chip${parsed.projectId === p.id ? " is-active" : ""}`}
-                      onClick={() =>
-                        updateToken("project", formatProjectToken(p))
-                      }
-                    >
-                      {p.emoji ? (
-                        <span className="dc-project-emoji" aria-hidden="true">
-                          {p.emoji}
-                        </span>
-                      ) : (
-                        <span
-                          className="dc-task-color-dot"
-                          style={{ background: p.colorHex || "#10b981" }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span>{p.code || p.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {activePicker === "parent" && (
-                <div
-                  className="dc-qc-picker-tray"
-                  data-testid="qc-picker-parent"
-                >
-                  <button
-                    type="button"
-                    className={`dc-chip${parsed.parentTaskId === null ? " is-active" : ""}`}
-                    onClick={() => updateToken("parentTask", null)}
-                  >
-                    None (top-level)
-                  </button>
-                  {parentTaskCandidates.slice(0, 12).map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`dc-chip${parsed.parentTaskId === t.id ? " is-active" : ""}`}
-                      onClick={() =>
-                        updateToken("parentTask", formatParentToken(t.title))
-                      }
-                    >
-                      <span>{t.title}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {activePicker === "priority" && (
-                <div
-                  className="dc-qc-picker-tray"
-                  data-testid="qc-picker-priority"
-                >
-                  {TASK_PRIORITIES.map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      className={`dc-chip${(parsed.priority ?? "none") === p ? " is-active" : ""}`}
-                      onClick={() =>
-                        updateToken("priority", p === "none" ? null : `!${p}`)
-                      }
-                    >
-                      {TASK_PRIORITY_ASTERISKS[p] && (
-                        <span
-                          className={`dc-prio-stars is-prio-${p}`}
-                          aria-hidden="true"
-                        >
-                          {TASK_PRIORITY_ASTERISKS[p]}
-                        </span>
-                      )}
-                      <span>{TASK_PRIORITY_LABELS[p]}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {activePicker === "type" && (
-                <div
-                  className="dc-qc-picker-tray"
-                  data-testid="qc-picker-type"
-                >
-                  {TASK_TYPES.map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      className={`dc-chip${(parsed.taskType ?? "general") === t ? " is-active" : ""}`}
-                      onClick={() =>
-                        updateToken(
-                          "taskType",
-                          t === "general" ? null : `#${t}`,
-                        )
-                      }
-                    >
-                      {TASK_TYPE_LABELS[t]}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {activePicker === "effort" && (
-                <div
-                  className="dc-qc-picker-tray"
-                  data-testid="qc-picker-effort"
-                >
-                  <button
-                    type="button"
-                    className={`dc-chip${!parsed.effortMinutes ? " is-active" : ""}`}
-                    onClick={() => updateToken("effort", null)}
-                  >
-                    None
-                  </button>
-                  {EFFORT_PRESETS.map((m) => (
-                    <button
-                      key={m.minutes}
-                      type="button"
-                      className={`dc-chip dc-mono${parsed.effortMinutes === m.minutes ? " is-active" : ""}`}
-                      onClick={() =>
-                        updateToken("effort", formatEffortToken(m.minutes))
-                      }
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              )}
 
               {readOnly && (
                 <div className="dc-qc-readonly-note">

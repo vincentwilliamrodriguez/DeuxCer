@@ -17,6 +17,9 @@ export interface DropdownOption {
   label: string;
   disabled?: boolean;
   dotColor?: string;
+  emoji?: string;
+  stars?: string;
+  starClass?: string;
   meta?: string;
 }
 
@@ -37,6 +40,8 @@ export interface DropdownSelectProps {
   className?: string;
   compact?: boolean;
   fullWidth?: boolean;
+  preferDirection?: "auto" | "down";
+  searchable?: boolean;
   testId?: string;
 }
 
@@ -100,10 +105,13 @@ export function DropdownSelect({
   className = "",
   compact = false,
   fullWidth = false,
+  preferDirection = "auto",
+  searchable = false,
   testId,
 }: DropdownSelectProps) {
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [searchQuery, setSearchQuery] = useState("");
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
 
   const generatedId = useId();
@@ -111,6 +119,7 @@ export function DropdownSelect({
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const typeAheadRef = useRef<{ buffer: string; timer: number | null }>({
     buffer: "",
     timer: null,
@@ -131,7 +140,7 @@ export function DropdownSelect({
     return out;
   }, [options, groups]);
 
-  const flatOptions = useMemo<FlatOption[]>(() => {
+  const allFlatOptions = useMemo<FlatOption[]>(() => {
     const flat: FlatOption[] = [];
     for (const sec of sections) {
       for (const opt of sec.options) {
@@ -141,12 +150,41 @@ export function DropdownSelect({
     return flat;
   }, [sections]);
 
+  const showSearch = searchable && allFlatOptions.length > 8;
+
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!showSearch || !q) return sections;
+    return sections
+      .map((sec) => ({
+        ...sec,
+        options: sec.options.filter(
+          (opt) =>
+            opt.label.toLowerCase().includes(q) ||
+            (opt.meta && opt.meta.toLowerCase().includes(q)),
+        ),
+      }))
+      .filter((sec) => sec.options.length > 0);
+  }, [sections, showSearch, searchQuery]);
+
+  const flatOptions = useMemo<FlatOption[]>(() => {
+    const flat: FlatOption[] = [];
+    for (const sec of filteredSections) {
+      for (const opt of sec.options) {
+        flat.push({ ...opt, groupLabel: sec.label });
+      }
+    }
+    return flat;
+  }, [filteredSections]);
+
+  const selectedOption = useMemo(
+    () => allFlatOptions.find((opt) => opt.value === value) ?? null,
+    [allFlatOptions, value],
+  );
   const selectedIndex = useMemo(
     () => flatOptions.findIndex((opt) => opt.value === value),
     [flatOptions, value],
   );
-
-  const selectedOption = selectedIndex >= 0 ? flatOptions[selectedIndex] : null;
   const selectedLabel = selectedOption ? selectedOption.label : placeholder;
 
   const computeMenuStyle = useCallback((): CSSProperties | null => {
@@ -160,7 +198,10 @@ export function DropdownSelect({
     const margin = 8;
     const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
     const spaceAbove = rect.top - gap - margin;
-    const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const openAbove =
+      preferDirection === "down"
+        ? spaceBelow < 80 && spaceAbove > spaceBelow
+        : spaceBelow < 180 && spaceAbove > spaceBelow;
     const availableHeight = Math.max(0, openAbove ? spaceAbove : spaceBelow);
     const maxHeight = Math.max(48, Math.min(280, Math.floor(availableHeight)));
 
@@ -168,7 +209,10 @@ export function DropdownSelect({
       fullWidth ? Math.max(320, rect.width) : 320,
       window.innerWidth - margin * 2,
     );
-    const minMenuWidth = Math.min(Math.max(rect.width, 140), maxMenuWidth);
+    const minMenuWidth = Math.min(
+      fullWidth ? rect.width : Math.max(rect.width, 140),
+      maxMenuWidth,
+    );
     const measuredWidth = menuRef.current
       ? Math.min(
           maxMenuWidth,
@@ -198,7 +242,7 @@ export function DropdownSelect({
       maxWidth: maxMenuWidth,
       maxHeight,
     };
-  }, [fullWidth]);
+  }, [fullWidth, preferDirection]);
 
   const updatePosition = useCallback(() => {
     const next = computeMenuStyle();
@@ -286,7 +330,8 @@ export function DropdownSelect({
   }
 
   function openMenu(initialIndex?: number) {
-    if (disabled || flatOptions.length === 0) return;
+    if (disabled || allFlatOptions.length === 0) return;
+    setSearchQuery("");
     const initialStyle = computeMenuStyle();
     if (!initialStyle) return;
     const fallback =
@@ -296,6 +341,11 @@ export function DropdownSelect({
     setMenuStyle(initialStyle);
     setHighlightedIndex(initialIndex ?? fallback);
     setOpen(true);
+    if (showSearch) {
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    }
   }
 
   function commitSelection(index: number) {
@@ -404,17 +454,32 @@ export function DropdownSelect({
         <span
           className="dc-dropdown-value"
           style={
-            selectedOption?.dotColor
+            selectedOption?.dotColor ||
+            selectedOption?.emoji ||
+            selectedOption?.stars
               ? { display: "inline-flex", alignItems: "center", gap: 6 }
               : undefined
           }
         >
-          {selectedOption?.dotColor && (
+          {selectedOption?.emoji && (
+            <span className="dc-project-emoji" aria-hidden="true">
+              {selectedOption.emoji}
+            </span>
+          )}
+          {!selectedOption?.emoji && selectedOption?.dotColor && (
             <span
               className="dc-dropdown-option-dot"
               style={{ backgroundColor: selectedOption.dotColor }}
               aria-hidden="true"
             />
+          )}
+          {selectedOption?.stars && (
+            <span
+              className={`dc-prio-stars ${selectedOption.starClass ?? ""}`}
+              aria-hidden="true"
+            >
+              {selectedOption.stars}
+            </span>
           )}
           <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
             {selectedLabel}
@@ -438,92 +503,149 @@ export function DropdownSelect({
             style={menuStyle}
             data-testid={testId ? `${testId}-menu` : undefined}
           >
-            {sections.map((section, secIdx) => (
-              <div
-                key={section.label ?? `section-${secIdx}`}
-                className="dc-dropdown-section"
-                role={section.label ? "group" : undefined}
-                aria-label={section.label}
-              >
-                {section.label && (
-                  <div className="dc-dropdown-group-label" aria-hidden="true">
-                    {section.label}
-                  </div>
-                )}
-                {section.options.map((opt) => {
-                  const idx = runningIndex++;
-                  const isSelected = opt.value === value;
-                  const isHighlighted = idx === highlightedIndex;
-                  return (
-                    <button
-                      key={`${section.label ?? ""}-${opt.value}-${idx}`}
-                      id={`${listboxId}-opt-${idx}`}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      disabled={opt.disabled}
-                      className={`dc-dropdown-option ${isSelected ? "is-selected" : ""} ${isHighlighted ? "is-highlighted" : ""}`}
-                      data-option-index={idx}
-                      data-value={opt.value}
-                      onMouseEnter={() => setHighlightedIndex(idx)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => commitSelection(idx)}
-                    >
-                      <span
-                        className="dc-dropdown-option-label"
-                        style={
-                          opt.dotColor
-                            ? {
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 7,
-                              }
-                            : undefined
-                        }
+            {showSearch && (
+              <div className="dc-dropdown-search-wrap">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="dc-dropdown-search"
+                  placeholder="Filter…"
+                  aria-label={`Filter ${ariaLabel}`}
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setHighlightedIndex(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setHighlightedIndex((prev) => findNextEnabledIndex(prev, 1));
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setHighlightedIndex((prev) =>
+                        findNextEnabledIndex(prev < 0 ? 0 : prev, -1),
+                      );
+                    } else if (e.key === "Enter" && highlightedIndex >= 0) {
+                      e.preventDefault();
+                      commitSelection(highlightedIndex);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setOpen(false);
+                      triggerRef.current?.focus();
+                    }
+                  }}
+                  data-testid={testId ? `${testId}-search` : undefined}
+                />
+              </div>
+            )}
+            {filteredSections.length === 0 ? (
+              <div className="dc-dropdown-empty">No matching options</div>
+            ) : (
+              filteredSections.map((section, secIdx) => (
+                <div
+                  key={section.label ?? `section-${secIdx}`}
+                  className="dc-dropdown-section"
+                  role={section.label ? "group" : undefined}
+                  aria-label={section.label}
+                >
+                  {section.label && (
+                    <div className="dc-dropdown-group-label" aria-hidden="true">
+                      {section.label}
+                    </div>
+                  )}
+                  {section.options.map((opt) => {
+                    const idx = runningIndex++;
+                    const isSelected = opt.value === value;
+                    const isHighlighted = idx === highlightedIndex;
+                    return (
+                      <button
+                        key={`${section.label ?? ""}-${opt.value}-${idx}`}
+                        id={`${listboxId}-opt-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={opt.disabled}
+                        className={`dc-dropdown-option ${isSelected ? "is-selected" : ""} ${isHighlighted ? "is-highlighted" : ""}`}
+                        data-option-index={idx}
+                        data-value={opt.value}
+                        onMouseEnter={() => setHighlightedIndex(idx)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => commitSelection(idx)}
                       >
-                        {opt.dotColor && (
-                          <span
-                            className="dc-dropdown-option-dot"
-                            style={{ backgroundColor: opt.dotColor }}
-                            aria-hidden="true"
-                          />
-                        )}
                         <span
-                          style={{
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                          }}
+                          className="dc-dropdown-option-label"
+                          style={
+                            opt.dotColor || opt.emoji || opt.stars
+                              ? {
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 7,
+                                }
+                              : undefined
+                          }
                         >
-                          {opt.label}
-                        </span>
-                      </span>
-                      <span className="dc-dropdown-option-meta">
-                        {opt.meta && (
+                          {opt.emoji && (
+                            <span
+                              className="dc-project-emoji"
+                              aria-hidden="true"
+                            >
+                              {opt.emoji}
+                            </span>
+                          )}
+                          {!opt.emoji && opt.dotColor && (
+                            <span
+                              className="dc-dropdown-option-dot"
+                              style={{ backgroundColor: opt.dotColor }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {opt.stars && (
+                            <span
+                              className={`dc-prio-stars ${opt.starClass ?? ""}`}
+                              aria-hidden="true"
+                            >
+                              {opt.stars}
+                            </span>
+                          )}
                           <span
-                            className="dc-mono"
                             style={{
-                              fontSize: 11,
-                              color: "var(--dc-text-muted)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
                             }}
                           >
-                            {opt.meta}
+                            {opt.label}
                           </span>
-                        )}
-                        {isSelected && (
-                          <Icon
-                            name="check"
-                            size={13}
-                            className="dc-dropdown-check"
-                          />
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+                        </span>
+                        <span className="dc-dropdown-option-meta">
+                          {opt.meta && (
+                            <span
+                              className="dc-mono"
+                              style={{
+                                fontSize: 11,
+                                color: "var(--dc-text-muted)",
+                              }}
+                            >
+                              {opt.meta}
+                            </span>
+                          )}
+                          {isSelected && (
+                            <Icon
+                              name="check"
+                              size={13}
+                              className="dc-dropdown-check"
+                            />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))
+            )}
           </div>,
-          document.body,
+          (document.querySelector(".dc-root") as HTMLElement | null) ??
+            document.body,
         )}
     </>
   );

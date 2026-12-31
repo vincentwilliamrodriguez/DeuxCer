@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
@@ -10,6 +11,7 @@ import type {
   UpdateTaskRequest,
 } from "../../../shared/types.js";
 import {
+  formatTaskDateLabel,
   formatTaskGroupHeading,
   formatTimeFromIso,
 } from "../../utils/taskDates.js";
@@ -36,6 +38,20 @@ export interface TasksTodayViewProps {
   onOpenQuickCapture: () => void;
 }
 
+type DoneGroup =
+  | {
+      kind: "parent_completion";
+      key: string;
+      completion: TaskCompletionRecord;
+      subtasks: TaskCompletionRecord[];
+    }
+  | {
+      kind: "context_parent";
+      key: string;
+      parentTask: TaskRecord;
+      subtasks: TaskCompletionRecord[];
+    };
+
 export function TasksTodayView({
   localToday,
   activeTasks,
@@ -57,6 +73,88 @@ export function TasksTodayView({
 }: TasksTodayViewProps) {
   const activeCount = activeTasks.length + overdueTasks.length;
   const doneCount = doneCompletions.length;
+
+  // Group Completed today chronologically (earliest -> latest) so completed
+  // subtasks ALWAYS render nested under their real parent task row.
+  const doneGroups = useMemo<DoneGroup[]>(() => {
+    const groups: DoneGroup[] = [];
+    const parentCompGroupByTaskId = new Map<
+      number,
+      Extract<DoneGroup, { kind: "parent_completion" }>
+    >();
+    const contextGroupByParentId = new Map<
+      number,
+      Extract<DoneGroup, { kind: "context_parent" }>
+    >();
+
+    // Pre-register top-level parent completions so subtasks completed earlier
+    // still nest under the parent's completion row rather than duplicating.
+    for (const comp of doneCompletions) {
+      if (!comp.parentTaskId && comp.taskId !== null) {
+        if (!parentCompGroupByTaskId.has(comp.taskId)) {
+          const grp: Extract<DoneGroup, { kind: "parent_completion" }> = {
+            kind: "parent_completion",
+            key: `comp-${comp.id}`,
+            completion: comp,
+            subtasks: [],
+          };
+          parentCompGroupByTaskId.set(comp.taskId, grp);
+        }
+      }
+    }
+
+    const pushedParentIds = new Set<number>();
+
+    for (const comp of doneCompletions) {
+      if (comp.parentTaskId) {
+        const parentCompGrp = parentCompGroupByTaskId.get(comp.parentTaskId);
+        if (parentCompGrp) {
+          parentCompGrp.subtasks.push(comp);
+          if (!pushedParentIds.has(comp.parentTaskId)) {
+            pushedParentIds.add(comp.parentTaskId);
+            groups.push(parentCompGrp);
+          }
+          continue;
+        }
+        if (comp.parentTask) {
+          const existingCtx = contextGroupByParentId.get(comp.parentTaskId);
+          if (existingCtx) {
+            existingCtx.subtasks.push(comp);
+          } else {
+            const ctxGrp: Extract<DoneGroup, { kind: "context_parent" }> = {
+              kind: "context_parent",
+              key: `ctx-parent-${comp.parentTaskId}`,
+              parentTask: comp.parentTask,
+              subtasks: [comp],
+            };
+            contextGroupByParentId.set(comp.parentTaskId, ctxGrp);
+            groups.push(ctxGrp);
+          }
+          continue;
+        }
+      }
+
+      if (!comp.parentTaskId && comp.taskId !== null) {
+        const registered = parentCompGroupByTaskId.get(comp.taskId);
+        if (registered && registered.completion.id === comp.id) {
+          if (!pushedParentIds.has(comp.taskId)) {
+            pushedParentIds.add(comp.taskId);
+            groups.push(registered);
+          }
+          continue;
+        }
+      }
+
+      groups.push({
+        kind: "parent_completion",
+        key: `comp-${comp.id}`,
+        completion: comp,
+        subtasks: [],
+      });
+    }
+
+    return groups;
+  }, [doneCompletions]);
 
   return (
     <section
@@ -89,36 +187,29 @@ export function TasksTodayView({
               {upcomingAssessments.length}
             </span>
           </div>
-          <div className="dc-assessments-cards">
+          <div className="dc-assessments-list">
             {upcomingAssessments.map((item) => {
-              const countdown =
-                item.daysRemaining === 0
-                  ? "Due today"
-                  : item.daysRemaining === 1
-                    ? "1d left"
-                    : `${item.daysRemaining}d left`;
+              const countdown = `${item.daysRemaining}d`;
               const projLabel = item.projectCode || item.projectName;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  className={`dc-assessment-card${item.daysRemaining <= 2 ? " is-urgent" : ""}`}
+                  className={`dc-assessment-row${item.daysRemaining <= 2 ? " is-urgent" : ""}`}
                   onClick={() => onOpenAssessmentById(item.id)}
                   data-testid={`assessment-card-${item.id}`}
                 >
-                  <div className="dc-assessment-card-top">
-                    <span className="dc-assessment-countdown dc-mono">
-                      {countdown}
+                  <span className="dc-assessment-row-title">{item.title}</span>
+                  {item.subtaskCount > 0 && (
+                    <span className="dc-assessment-row-progress dc-mono">
+                      {item.subtaskCompletedCount}/{item.subtaskCount}
                     </span>
-                    {item.subtaskCount > 0 && (
-                      <span className="dc-assessment-progress dc-mono">
-                        {item.subtaskCompletedCount}/{item.subtaskCount}
-                      </span>
-                    )}
-                  </div>
-                  <div className="dc-assessment-title">{item.title}</div>
+                  )}
+                  <span className="dc-assessment-row-days dc-mono">
+                    {countdown}
+                  </span>
                   {projLabel && (
-                    <div className="dc-assessment-project">
+                    <span className="dc-assessment-row-project">
                       {item.projectEmoji ? (
                         <span className="dc-project-emoji" aria-hidden="true">
                           {item.projectEmoji}
@@ -133,7 +224,7 @@ export function TasksTodayView({
                         />
                       )}
                       <span>{projLabel}</span>
-                    </div>
+                    </span>
                   )}
                 </button>
               );
@@ -268,13 +359,161 @@ export function TasksTodayView({
             </div>
 
             <div className="dc-task-list">
-              {doneCompletions.map((comp) => {
+              {doneGroups.map((group) => {
+                const renderDoneSubtasks = (subs: TaskCompletionRecord[]) => (
+                  <div className="dc-task-subtasks-list">
+                    {subs.map((subComp) => {
+                      const subStars =
+                        TASK_PRIORITY_ASTERISKS[subComp.snapshotPriority];
+                      return (
+                        <div
+                          key={subComp.id}
+                          className="dc-task-subtask-row is-done"
+                          data-testid={`done-completion-${subComp.id}`}
+                        >
+                          <button
+                            type="button"
+                            className="dc-task-check is-sm is-checked"
+                            aria-label={`Restore "${subComp.taskTitleSnapshot}" to active`}
+                            disabled={readOnly || subComp.taskId === null}
+                            onClick={() => onUndoCompletion(subComp)}
+                            data-testid={`undo-completion-${subComp.id}`}
+                            title={
+                              readOnly
+                                ? "Completed"
+                                : "Click to mark incomplete and return to Active"
+                            }
+                          >
+                            <Icon name="check" size={10} />
+                          </button>
+                          <span className="dc-task-subtask-title is-static">
+                            {subComp.taskTitleSnapshot}
+                          </span>
+                          {subStars && (
+                            <span
+                              className={`dc-prio-stars is-prio-${subComp.snapshotPriority}`}
+                              title={`${TASK_PRIORITY_LABELS[subComp.snapshotPriority]} priority`}
+                            >
+                              {subStars}
+                            </span>
+                          )}
+                          <span className="dc-task-meta-item dc-mono">
+                            {formatTimeFromIso(subComp.completedAt)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+
+                if (group.kind === "context_parent") {
+                  const parent = group.parentTask;
+                  const parentDone = parent.status === "done";
+                  const parentStars = TASK_PRIORITY_ASTERISKS[parent.priority];
+                  const parentProjLabel =
+                    parent.projectCode || parent.projectName;
+                  const parentDoLabel = formatTaskDateLabel(
+                    parent.doDate,
+                    localToday,
+                  );
+                  return (
+                    <div
+                      key={group.key}
+                      className={`dc-task-item is-context-parent${parentDone ? " is-done" : ""}`}
+                      data-testid={`done-parent-wrapper-${parent.id}`}
+                    >
+                      <div className="dc-task-row">
+                        <button
+                          type="button"
+                          className={`dc-task-check is-prio-${parent.priority}${parentDone ? " is-checked" : ""}`}
+                          aria-label={
+                            parentDone
+                              ? `Mark "${parent.title}" incomplete`
+                              : `Complete "${parent.title}"`
+                          }
+                          disabled={readOnly}
+                          onClick={() => {
+                            if (readOnly) return;
+                            if (parentDone) onUncompleteTask(parent);
+                            else onCompleteTask(parent);
+                          }}
+                          data-testid={`done-parent-check-${parent.id}`}
+                        >
+                          {parentDone && <Icon name="check" size={11} />}
+                        </button>
+                        <div className="dc-task-main">
+                          <div className="dc-task-title-line">
+                            <button
+                              type="button"
+                              className="dc-task-title-btn"
+                              onClick={() => onOpenTaskDetail(parent)}
+                            >
+                              {parent.title}
+                            </button>
+                            {parentStars && (
+                              <span
+                                className={`dc-prio-stars is-prio-${parent.priority}`}
+                                title={`${TASK_PRIORITY_LABELS[parent.priority]} priority`}
+                              >
+                                {parentStars}
+                              </span>
+                            )}
+                          </div>
+                          {parentProjLabel && (
+                            <div className="dc-task-meta-inline">
+                              <span className="dc-task-meta-item dc-task-meta-project">
+                                {parent.projectEmoji ? (
+                                  <span
+                                    className="dc-project-emoji"
+                                    aria-hidden="true"
+                                  >
+                                    {parent.projectEmoji}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="dc-task-color-dot"
+                                    style={{
+                                      background:
+                                        parent.projectColorHex ?? "#10b981",
+                                    }}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>{parentProjLabel}</span>
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        {parentDoLabel && (
+                          <div className="dc-task-right">
+                            <span
+                              className={`dc-task-meta-item dc-mono${
+                                !parentDone &&
+                                parent.doDate &&
+                                parent.doDate < localToday
+                                  ? " is-overdue"
+                                  : parent.doDate === localToday
+                                    ? " is-today"
+                                    : ""
+                              }`}
+                            >
+                              Do {parentDoLabel}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      {renderDoneSubtasks(group.subtasks)}
+                    </div>
+                  );
+                }
+
+                const comp = group.completion;
                 const prioStars = TASK_PRIORITY_ASTERISKS[comp.snapshotPriority];
                 const projLabel =
                   comp.snapshotProjectCode || comp.snapshotProjectName;
                 return (
                   <div
-                    key={comp.id}
+                    key={group.key}
                     className="dc-task-item is-done"
                     data-testid={`done-completion-${comp.id}`}
                   >
@@ -341,6 +580,8 @@ export function TasksTodayView({
                         </span>
                       </div>
                     </div>
+                    {group.subtasks.length > 0 &&
+                      renderDoneSubtasks(group.subtasks)}
                   </div>
                 );
               })}

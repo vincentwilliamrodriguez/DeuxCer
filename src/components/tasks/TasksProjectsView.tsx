@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  PROJECT_EMOJI_PRESETS,
-  TASK_PROJECT_STATUSES,
-} from "../../../shared/constants.js";
+import { TASK_PROJECT_STATUSES } from "../../../shared/constants.js";
 import type {
   CreateTaskProjectRequest,
   CreateTaskTermRequest,
@@ -18,6 +15,7 @@ import type {
 import { formatTaskDateLabel } from "../../utils/taskDates.js";
 import { DropdownSelect } from "../DropdownSelect.js";
 import { Icon } from "../Icon.js";
+import { EmojiPickerPopover } from "./EmojiPickerPopover.js";
 import { TaskRow } from "./TaskRow.js";
 
 export type SelectedProjectKey = number | "none" | null;
@@ -127,6 +125,7 @@ export function TasksProjectsView({
   const [projColor, setProjColor] = useState("#10b981");
   const [projNotes, setProjNotes] = useState("");
   const [projSaveState, setProjSaveState] = useState<SaveState>("idle");
+  const [emojiAnchorEl, setEmojiAnchorEl] = useState<HTMLElement | null>(null);
   const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<
     number | null
   >(null);
@@ -808,68 +807,41 @@ export function TasksProjectsView({
           <div className="dc-project-appearance-row">
             <div className="dc-field">
               <span className="dc-field-label">Emoji</span>
-              <div className="dc-emoji-picker-row">
-                <input
-                  type="text"
-                  className="dc-input dc-emoji-input"
-                  placeholder="😀"
-                  aria-label="Project emoji"
+              <div className="dc-emoji-trigger-wrap">
+                <button
+                  type="button"
+                  className="dc-emoji-trigger-btn"
+                  aria-label="Choose project emoji"
+                  aria-expanded={Boolean(emojiAnchorEl)}
+                  onClick={(e) => {
+                    const btn = e.currentTarget;
+                    setEmojiAnchorEl((prev) => (prev ? null : btn));
+                  }}
+                  data-testid="project-emoji-trigger"
+                >
+                  {projEmoji ? (
+                    <span className="dc-project-emoji is-lg" aria-hidden="true">
+                      {projEmoji}
+                    </span>
+                  ) : (
+                    <Icon name="plus" size={14} />
+                  )}
+                </button>
+                <EmojiPickerPopover
+                  anchorEl={emojiAnchorEl}
                   value={projEmoji}
-                  onChange={(e) => {
-                    const val = e.target.value.slice(0, 16);
-                    setProjEmoji(val);
+                  onSelect={(nextEmoji) => {
+                    setProjEmoji(nextEmoji);
                     if (editingProjectId !== null) {
                       scheduleProjectAutoSave(
                         editingProjectId,
-                        { emoji: val.trim() },
+                        { emoji: nextEmoji },
                         true,
                       );
                     }
                   }}
-                  data-testid="project-emoji-input"
+                  onClose={() => setEmojiAnchorEl(null)}
                 />
-                {projEmoji && (
-                  <button
-                    type="button"
-                    className="dc-icon-btn"
-                    aria-label="Clear emoji"
-                    onClick={() => {
-                      setProjEmoji("");
-                      if (editingProjectId !== null) {
-                        scheduleProjectAutoSave(
-                          editingProjectId,
-                          { emoji: "" },
-                          true,
-                        );
-                      }
-                    }}
-                  >
-                    <Icon name="x" size={12} />
-                  </button>
-                )}
-                <div className="dc-emoji-presets">
-                  {PROJECT_EMOJI_PRESETS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      className={`dc-emoji-preset-btn${projEmoji === em ? " is-active" : ""}`}
-                      aria-label={`Set emoji ${em}`}
-                      aria-pressed={projEmoji === em}
-                      onClick={() => {
-                        setProjEmoji(em);
-                        if (editingProjectId !== null) {
-                          scheduleProjectAutoSave(
-                            editingProjectId,
-                            { emoji: em },
-                            true,
-                          );
-                        }
-                      }}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
 

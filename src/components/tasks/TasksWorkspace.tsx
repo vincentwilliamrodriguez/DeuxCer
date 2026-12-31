@@ -238,6 +238,7 @@ export function TasksWorkspace({
               id: t.id,
               title: t.title,
               projectId: t.effectiveProjectId,
+              updatedAt: t.updatedAt,
             })),
         );
         setProjectsLoaded(true);
@@ -800,6 +801,7 @@ export function TasksWorkspace({
       <TaskDetailDrawer
         task={editingTask}
         projects={projects}
+        parentTaskCandidates={parentTaskCandidates}
         localToday={localToday}
         readOnly={readOnly}
         quickCaptureOpen={quickCaptureOpen}

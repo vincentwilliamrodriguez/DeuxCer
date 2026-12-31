@@ -194,6 +194,11 @@ function mapCompletionRow(row: Record<string, unknown>): TaskCompletionRecord {
     snapshotTaskType: (row.snapshot_task_type as TaskType) ?? "general",
     snapshotIsRecurring: Number(row.snapshot_is_recurring) === 1,
     snapshotIsSubtask: Number(row.snapshot_is_subtask) === 1,
+    parentTaskId:
+      row.parent_task_id === null || row.parent_task_id === undefined
+        ? null
+        : Number(row.parent_task_id),
+    parentTask: null,
     createdAt: String(row.created_at),
   };
 }
@@ -334,6 +339,65 @@ function attachSubtasks(db: SqlDb, tasks: TaskRecord[]): TaskRecord[] {
   return tasks.map((t) =>
     byParent.has(t.id) ? { ...t, subtasks: byParent.get(t.id) } : t,
   );
+}
+
+/**
+ * Ensures subtasks NEVER stand alone in any date-based list section.
+ * - Direct top-level matches keep all of their subtasks attached.
+ * - Matched subtasks whose parent is NOT already in this section are wrapped
+ *   inside their real parent task (`isContextParent: true`), showing ONLY the
+ *   subtasks that matched this section.
+ */
+function resolveNeverStandaloneTasks(
+  db: SqlDb,
+  matchedTasks: TaskRecord[],
+): TaskRecord[] {
+  if (matchedTasks.length === 0) return matchedTasks;
+
+  const directParents: TaskRecord[] = [];
+  const directParentIds = new Set<number>();
+  const orphanSubtasksByParent = new Map<number, TaskRecord[]>();
+
+  for (const t of matchedTasks) {
+    if (t.parentTaskId === null) {
+      directParents.push(t);
+      directParentIds.add(t.id);
+    }
+  }
+
+  for (const t of matchedTasks) {
+    if (t.parentTaskId !== null && !directParentIds.has(t.parentTaskId)) {
+      const list = orphanSubtasksByParent.get(t.parentTaskId) ?? [];
+      list.push(t);
+      orphanSubtasksByParent.set(t.parentTaskId, list);
+    }
+  }
+
+  const withDirectSubs = attachSubtasks(db, directParents);
+  if (orphanSubtasksByParent.size === 0) {
+    return withDirectSubs;
+  }
+
+  const parentIds = Array.from(orphanSubtasksByParent.keys());
+  const placeholders = parentIds.map(() => "?").join(",");
+  const parentRows = db
+    .prepare(`${TASK_SELECT_SQL} WHERE t.id IN (${placeholders})`)
+    .all(...parentIds);
+
+  const contextParents: TaskRecord[] = [];
+  for (const pr of parentRows) {
+    const parent = mapTaskRow(pr);
+    const matchingSubs = (orphanSubtasksByParent.get(parent.id) ?? []).sort(
+      (a, b) => (a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.id - b.id),
+    );
+    contextParents.push({
+      ...parent,
+      isContextParent: true,
+      subtasks: matchingSubs,
+    });
+  }
+
+  return [...withDirectSubs, ...contextParents];
 }
 
 function compareTasksByUrgency(a: TaskRecord, b: TaskRecord): number {
@@ -927,7 +991,10 @@ export function listTasks(
          ])}`,
       )
       .all(localToday, localToday, localToday, ...filterParams);
-    rawTasks = attachSubtasks(db, rows.map(mapTaskRow).sort(compareTasksByUrgency));
+    rawTasks = resolveNeverStandaloneTasks(
+      db,
+      rows.map(mapTaskRow).sort(compareTasksByUrgency),
+    ).sort(compareTasksByUrgency);
   } else if (view === "tomorrow") {
     const rows = db
       .prepare(
@@ -938,7 +1005,10 @@ export function listTasks(
          ])}`,
       )
       .all(localTomorrow, localTomorrow, ...filterParams);
-    rawTasks = attachSubtasks(db, rows.map(mapTaskRow).sort(compareTasksByUrgency));
+    rawTasks = resolveNeverStandaloneTasks(
+      db,
+      rows.map(mapTaskRow).sort(compareTasksByUrgency),
+    ).sort(compareTasksByUrgency);
   } else if (view === "upcoming") {
     const extra: string[] = ["t.status != 'done'"];
     const extraParams: SqlInputValue[] = [];
@@ -959,15 +1029,28 @@ export function listTasks(
     const getUpcomingAnchor = (t: TaskRecord): string => {
       if (t.doDate && t.doDate > localToday) return t.doDate;
       if (t.dueDate && t.dueDate > localToday) return t.dueDate;
+      if (t.isContextParent && t.subtasks && t.subtasks.length > 0) {
+        let earliest = "9999-12-31";
+        for (const sub of t.subtasks) {
+          const sd =
+            sub.doDate && sub.doDate > localToday
+              ? sub.doDate
+              : sub.dueDate && sub.dueDate > localToday
+                ? sub.dueDate
+                : null;
+          if (sd && sd < earliest) earliest = sd;
+        }
+        if (earliest !== "9999-12-31") return earliest;
+      }
       return t.doDate ?? t.dueDate ?? "9999-12-31";
     };
-    const mapped = rows.map(mapTaskRow).sort((a, b) => {
+    const resolved = resolveNeverStandaloneTasks(db, rows.map(mapTaskRow));
+    rawTasks = resolved.sort((a, b) => {
       const aDate = getUpcomingAnchor(a);
       const bDate = getUpcomingAnchor(b);
       if (aDate !== bDate) return aDate < bDate ? -1 : 1;
       return compareTasksByUrgency(a, b);
     });
-    rawTasks = attachSubtasks(db, mapped);
   } else if (view === "project") {
     // Show top-level tasks inside the project with nested subtasks attached
     const extra = ["t.parent_task_id IS NULL"];
@@ -998,35 +1081,13 @@ export function listTasks(
          )`,
     )
     .all(localToday, localToday);
-  const overdueTasks = attachSubtasks(
+  const overdueTasks = resolveNeverStandaloneTasks(
     db,
     overdueRows.map(mapTaskRow).sort(compareTasksByUrgency),
-  );
+  ).sort(compareTasksByUrgency);
 
-  // Deduplicate subtasks whose parent is already visible in the same date view
-  // so expanded-by-default subtasks never appear twice (nested AND standalone).
-  let dedupedTasks = rawTasks;
-  let dedupedOverdueTasks = overdueTasks;
-  if (view === "today") {
-    const visibleParentIds = new Set<number>();
-    for (const t of [...rawTasks, ...overdueTasks]) {
-      if (t.parentTaskId === null) visibleParentIds.add(t.id);
-    }
-    dedupedTasks = rawTasks.filter(
-      (t) => t.parentTaskId === null || !visibleParentIds.has(t.parentTaskId),
-    );
-    dedupedOverdueTasks = overdueTasks.filter(
-      (t) => t.parentTaskId === null || !visibleParentIds.has(t.parentTaskId),
-    );
-  } else if (view === "tomorrow" || view === "upcoming") {
-    const visibleParentIds = new Set<number>();
-    for (const t of rawTasks) {
-      if (t.parentTaskId === null) visibleParentIds.add(t.id);
-    }
-    dedupedTasks = rawTasks.filter(
-      (t) => t.parentTaskId === null || !visibleParentIds.has(t.parentTaskId),
-    );
-  }
+  const dedupedTasks = rawTasks;
+  const dedupedOverdueTasks = overdueTasks;
 
   // Unscheduled open tasks (for Upcoming -> Unscheduled section)
   const unschedExtra = [
@@ -1043,17 +1104,45 @@ export function listTasks(
     unschedRows.map(mapTaskRow).sort(compareTasksByUrgency),
   );
 
-  // Today -> Done completions
+  // Today -> Done completions (earliest to latest), including live parentTask
+  // for completed subtasks so subtasks never stand alone in Completed today.
   const compRows = db
     .prepare(
-      `SELECT tc.*, p.code AS snapshot_project_code, p.emoji AS snapshot_project_emoji
+      `SELECT tc.*,
+              p.code AS snapshot_project_code,
+              p.emoji AS snapshot_project_emoji,
+              t.parent_task_id AS parent_task_id
        FROM task_completions tc
        LEFT JOIN task_projects p ON p.id = tc.snapshot_project_id
+       LEFT JOIN tasks t ON t.id = tc.task_id
        WHERE tc.completed_date = ?
-       ORDER BY tc.completed_at DESC, tc.id DESC`,
+       ORDER BY tc.completed_at ASC, tc.id ASC`,
     )
     .all(localToday);
-  const todayDoneCompletions = compRows.map(mapCompletionRow);
+  const mappedCompletions = compRows.map(mapCompletionRow);
+  const parentIdsForCompletions = Array.from(
+    new Set(
+      mappedCompletions
+        .map((c) => c.parentTaskId)
+        .filter((pid): pid is number => typeof pid === "number" && pid > 0),
+    ),
+  );
+  const completionParentMap = new Map<number, TaskRecord>();
+  if (parentIdsForCompletions.length > 0) {
+    const placeholders = parentIdsForCompletions.map(() => "?").join(",");
+    const pRows = db
+      .prepare(`${TASK_SELECT_SQL} WHERE t.id IN (${placeholders})`)
+      .all(...parentIdsForCompletions);
+    for (const pr of pRows) {
+      const parentRec = mapTaskRow(pr);
+      completionParentMap.set(parentRec.id, parentRec);
+    }
+  }
+  const todayDoneCompletions = mappedCompletions.map((c) =>
+    c.parentTaskId && completionParentMap.has(c.parentTaskId)
+      ? { ...c, parentTask: completionParentMap.get(c.parentTaskId) ?? null }
+      : c,
+  );
 
   // Upcoming Assessments countdown strip
   const assessRows = db
