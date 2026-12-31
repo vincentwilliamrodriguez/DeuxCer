@@ -946,24 +946,31 @@ Header (Default Launch = Tasks -> Today):
  [Notch] DeuxCer · <-> [Tasks|Journal] [⚙] [Account/Sign in];
  Bottom bar swaps cleanly between Tasks (4 tabs in P6-7, +Analytics in P8) & Journal (5 tabs).)
 
-Phase 6 — Tasks -> Today:
+Phase 6 — Tasks -> Today (Unified Active + Done, /unslop Quiet Rows):
 +-----------------------------------------------------------------------------+
-| [Active (5) | Done (3)]      [Select]  [Batch Import Relay]                 |
+| Today · Thu, Dec 31                                      5 active · 2 done  |
 +-----------------------------------------------------------------------------+
-| [!] 2 Overdue tasks                          [Move overdue Do Dates->Today] |
+| [!] 2 overdue tasks                                      [Move to Today]    |
 | Upcoming Assessments: [AppDev Finals · 4d (3/5)] [DisMath Quiz · 2d (1/2)]  |
 +-----------------------------------------------------------------------------+
-| ( ) Finish Lab 4       [AppDev] [!High] [Assessment] [~1h]  Due Fri         |
-| ( ) Review Flashcards  [DisMath] [Study] [↻ Daily]          Do Today        |
-|     └─ ( ) Chapter 5 deck                                                   |
+| Scheduled for today                                                     3   |
+| ( ) Finish Lab 4                                    Do Today   Due Fri      |
+|     💻 AppDev   ***   Assessment   ~1h                                      |
+| ( ) Review Flashcards                               Do Today                |
+|     📚 DisMath   Study   ↻ Daily                                            |
+|     └─ ( ) Chapter 5 deck                                       Do Today    |
+|     └─ [+ Add Task]                                                         |
+| [+ Add Task]                                                                |
++-----------------------------------------------------------------------------+
+| Completed today                                                         2   |
+| (✓) Morning run (no strikethrough, click check -> restore)       07:15 AM   |
 +-----------------------------------------------------------------------------+
 Bottom-right FAB (Tasks workspace only, mirrors Ask in Journal):         [(+)]
 
-Expanded Quick Capture Popover (auto-focused on click/tap, defaults Do=Today):
+Expanded Quick Capture Popover (upward @ / ! / # / ~ / sub: autocomplete):
 +-----------------------------------------------------------------------------+
-| [ Finish Lab 4 @AppDev !high #assessment ~1h due:fri                 ][Add] |
-| Pills: [Do: Today ×] [Due: Fri] [@AppDev] [!High] [#Assessment] [~1h]       |
-| Chips: [Today] [Tomorrow] [Clear Date] [Project v] [Priority v] [Type v]    |
+| [Finish Lab 4 @AppDev !high #assessment ~1h due:1/8 every day        ][Add] |
+| [Date ▾] [Project ▾] [Parent ▾] [Priority ▾] [General ▾] [Effort ▾]         |
 +-----------------------------------------------------------------------------+
 
 Phase 7 — Toggleable Task Batch Edit Bar (Today / Tomorrow / Upcoming / Project):
@@ -1032,10 +1039,10 @@ Phase 8 — Tasks -> Analytics (100% Offline SqlDb):
 - [x] Universal `SqlDb` core adapter, browser SQLite-WASM (`opfs-sahpool`) Web Worker, offline cold-launch auth cache, clock-skew-normalized LWW sync with 1-copy rolling safety snapshot (`prev.db` / `deuxcer-backup-prev.db.gz`) & **Recover Previous Snapshot**, online heavy-action bridge, installable PWA shell (`manifest.webmanifest`, SW precache, maskable icons), offline/sync pill, online-only feature gating, and mobile bottom tab bar (`<= 768px`) implemented and verified (`115/115` Vitest + `14/14` Playwright E2E including `390×844` offline cold reload and `768×1024` LWW recovery).
 - [x] **QoL Polish (`2026-12-30`):** Compact mobile `.dc-topbar` (`<= 768px` hides verbose subtitle + shows `.dc-show-mobile-only` status dot + tighter padding/buttons; `<= 480px` hides `.dc-hide-xs` secondary Sign-in/Sync labels); multi-line auto-resizing `AskRagModal` question `<textarea>` (`Shift+Enter` newline, `Enter` to plan); Day Reader entity/alias highlight context (`DayReaderHighlightContext`, dismissible badge, `buildEntityHighlightSegments` passed into `JournalRefText` for bullets & plain-note fallback when opened from Entities mentions or daily heatmap); removed `.dc-chart-wrap { min-height: 240px }` → `min-height: 0` so `TrendChart` has zero bottom gap on narrow viewports.
 
-### Phase 6 — DeuxCer Tasks MVP (Completed)
-- [x] Additive migration `007_tasks_module` (`task_terms`, `task_projects`, `tasks`, `task_completions`, `task_import_batches`) runs cleanly on both Node `DatabaseSync` and browser SQLite-WASM (`opfs-sahpool`).
+### Phase 6 — DeuxCer Tasks MVP & UX Overhaul (Completed)
+- [x] Additive migrations `007_tasks_module` + `007b_task_project_emoji` (`task_terms`, `task_projects` with `emoji`, `tasks`, `task_completions`, `task_import_batches`) run cleanly on both Node `DatabaseSync` and browser SQLite-WASM (`opfs-sahpool`).
 - [x] Top-level `Tasks | Journal` switcher defaults to `Tasks → Today` on launch, moves `Demo | Live` into the Account menu on mobile (`<= 768px`) so the mobile top bar adds zero extra controls, swaps mobile bottom-bar tabs cleanly (4 Tasks tabs in Phases 6–7 vs. 5 Journal tabs), and keeps `Journal` uncluttered.
-- [x] `Today` (`Active | Done`, overdue quick-reschedule, upcoming Assessment countdown), `Tomorrow`, `Upcoming` (list + Unscheduled + filters), `Projects` (Courses/Projects/Areas, Terms + 1-click Archive Semester, subtasks), circular bottom-right Quick Capture FAB (`do_date` defaults to Today), fixed-schedule recurrence + completion log + Undo, and synthetic Demo dataset verified.
+- [x] `/unslop` task rows with quiet inline metadata, coloured priority asterisks (`*`–`****`), project emojis & unified `"Project"` naming (Kind removed from UI), unified `Today` (`Overdue`, `Scheduled for today`, `Completed today` w/ checkbox undo & no strikethrough), subtasks expanded by default & deduplicated on date views, inline clickable `Do`/`Due` calendar popover (`TaskDatePopover`) on tasks & subtasks, single-row Quick Capture with two-way sync, `do:tom` / `M/D` / `sub:` tokens, upward autocomplete (`@`, `!`, `#`, `~`, `sub:`), contextual `+ Add Task` buttons (cursor before pre-filled tokens), and Notion-style auto-save on edits.
 - [x] **Offline-First Verified:** All Phase 6 reads/writes/recurrence/Quick Capture run 100% offline in browser SQLite-WASM OPFS (`0 ms`) and sync cleanly via Phase 5B LWW on reconnect.
 
 ### Phase 7 — Tasks Power Workflows & Imports (Planned)

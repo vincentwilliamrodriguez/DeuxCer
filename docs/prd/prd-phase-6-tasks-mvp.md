@@ -3,8 +3,8 @@
 | Field | Value |
 | --- | --- |
 | **Phase** | Phase 6 — DeuxCer Tasks MVP |
-| **Status** | **Implemented & Verified** (SRS `v2.1` · Migration `007_tasks_module`) |
-| **Version** | `1.0` |
+| **Status** | **Implemented & Verified** (SRS `v2.1` · Migrations `007_tasks_module` + `007b_task_project_emoji`) |
+| **Version** | `1.1` |
 | **Date** | 2026-12-30 |
 | **Reference Specs** | [SRS.md](../SRS.md) · [DESIGN.md](../DESIGN.md) |
 
@@ -117,6 +117,25 @@ Users currently track tasks separately in Notion's **Ultimate Tasks 3.0** templa
 - [x] All task/project/term mutations mark local OPFS dirty and trigger Phase 5B's existing ~15s debounced / online / foreground LWW Google Drive `appDataFolder` sync.
 - [x] Playwright offline emulation test (`context.setOffline(true)` → Quick Capture task → check off recurring task → reload offline → verify persistence → `setOffline(false)`) passes.
 - [x] Verify in browser (`390×844` mobile offline emulation).
+
+---
+
+### US-P6-09: Phase 6 UX Overhaul & `/unslop` Redesign (`v1.1`)
+**Description:** As a daily user on desktop and Android, I want quiet, scannable task lists, instant Notion-style auto-save, contextual `+ Add Task` triggers, two-way Quick Capture sync with upward autocomplete, project emojis, and inline calendar date pickers.
+
+**Acceptance Criteria:**
+- [ ] Additive migration `007b_task_project_emoji` adds `emoji TEXT NOT NULL DEFAULT ''` to `task_projects`; demo projects include curated emojis.
+- [ ] `Kind` selector and `Course` / `Area` badges are removed from the UI (everything is called **Project**; DB `kind` defaults to `'project'`).
+- [ ] Custom emoji picker sits next to color swatches in Project form; project emoji prepends code/name across cards, headers, dropdowns, and task rows.
+- [ ] `/unslop` task rows replace high-contrast bordered pills with quiet inline metadata, coloured priority asterisks (`*`–`****`), sentence-case headings, wider `Do`/`Due` spacing, and FAB bottom clearance.
+- [ ] All subtasks are expanded by default, deduplicated when their parent is visible in the same date view (`Today` / `Tomorrow` / `Upcoming`), and show clickable `Do` dates.
+- [ ] Clicking any `Do` or `Due` date on a task or subtask opens a floating calendar popover (`TaskDatePopover`) saving immediately on click.
+- [ ] Task-row `Today`/`Tmr`, `Edit`, and inline quick-edit bar are removed.
+- [ ] `Today` unifies Active and Done into one page (`Overdue` with compact right-aligned `Move to Today` button on mobile, `Scheduled for today`, `Completed today`); completed items have no strikethrough and clicking a Done checkbox restores them to Active immediately.
+- [ ] Quick Capture supports `do:tom`/`due:tom`, numeric dates (`do:1/8`, `due:1/8`, `due:1/8/2027`), `sub:` parent tasks, single-row toolbar (`Date ▾`, `Project ▾`, `Parent ▾`, `Priority ▾`, `General ▾`, `Effort ▾`) with two-way sync to `rawText`, and upward floating autocomplete (`position: absolute`) for `@`, `!`, `#`, `~`, and `sub:`.
+- [ ] Contextual `+ Add Task` buttons (centered when empty, low-contrast wide bottom button when populated) across Today, Tomorrow, Upcoming, Unscheduled, Projects, expanded Subtasks, and Drawer open Quick Capture with tokens pre-filled and cursor placed before the first token.
+- [ ] Notion-style auto-save applies edits immediately on existing Tasks, Projects, and Terms (zero `"Save Changes"` / `"Save Term"` buttons; `"Create"` kept only for brand-new items).
+- [ ] Mobile bottom-nav tab switching avoids stale-tab flashes, Term edit grid and Drawer mobile layouts align cleanly, description textarea has balanced padding, and rollover Undo toast never wraps awkwardly.
 
 ---
 

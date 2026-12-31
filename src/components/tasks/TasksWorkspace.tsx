@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { QuickCaptureParentTaskCandidate } from "../../../shared/taskQuickCapture.js";
 import type {
   CompleteTaskUndoPayload,
   CreateTaskProjectRequest,
@@ -11,7 +12,6 @@ import type {
   TaskRecord,
   TasksListResponse,
   TaskTermRecord,
-  TodaySubtab,
   UpdateTaskProjectRequest,
   UpdateTaskRequest,
   UpdateTaskTermRequest,
@@ -19,7 +19,6 @@ import type {
 import {
   archiveTaskTermApi,
   completeTaskApi,
-  createTaskApi,
   createTaskProjectApi,
   createTaskTermApi,
   deleteTaskApi,
@@ -42,7 +41,10 @@ import {
 } from "../../utils/taskDates.js";
 import type { TasksViewTab } from "../HeaderBar.js";
 import { Icon } from "../Icon.js";
-import { QuickCaptureFab } from "./QuickCaptureFab.js";
+import {
+  QuickCaptureFab,
+  type QuickCaptureLaunchPreset,
+} from "./QuickCaptureFab.js";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.js";
 import {
   TasksProjectsView,
@@ -109,7 +111,6 @@ export function TasksWorkspace({
     };
   }, []);
 
-  const [todaySubtab, setTodaySubtab] = useState<TodaySubtab>("active");
   const [includeArchived, setIncludeArchived] = useState(false);
   const [selectedProjectKey, setSelectedProjectKey] =
     useState<SelectedProjectKey>(null);
@@ -129,10 +130,10 @@ export function TasksWorkspace({
     return () => window.clearTimeout(timer);
   }, [upcomingFilters.q]);
 
-  // Core data state
-  const [tasksResponse, setTasksResponse] = useState<TasksListResponse | null>(
-    null,
-  );
+  // Per-tab response cache so switching tabs never flashes stale rows from the previous tab
+  const [tasksByTab, setTasksByTab] = useState<
+    Partial<Record<TasksViewTab, TasksListResponse>>
+  >({});
   const [tasksLoading, setTasksLoading] = useState(true);
   const [tasksError, setTasksError] = useState<string | null>(null);
 
@@ -141,14 +142,16 @@ export function TasksWorkspace({
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [noProjectCounts, setNoProjectCounts] =
     useState<TaskNoProjectCounts>(EMPTY_NO_PROJECT);
+  const [parentTaskCandidates, setParentTaskCandidates] = useState<
+    QuickCaptureParentTaskCandidate[]
+  >([]);
   const [projectTasks, setProjectTasks] = useState<TaskRecord[]>([]);
   const [projectTasksLoading, setProjectTasksLoading] = useState(false);
 
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
-  const [quickCaptureInitialDoDate, setQuickCaptureInitialDoDate] = useState<
-    string | null | undefined
-  >(undefined);
+  const [quickCapturePreset, setQuickCapturePreset] =
+    useState<QuickCaptureLaunchPreset | null>(null);
   const [reschedulingOverdue, setReschedulingOverdue] = useState(false);
   const [undoToast, setUndoToast] = useState<TaskUndoToastState | null>(null);
 
@@ -169,11 +172,33 @@ export function TasksWorkspace({
   useEffect(() => {
     setEditingTask(null);
     setQuickCaptureOpen(false);
+    setQuickCapturePreset(null);
     setUndoToast(null);
     setSelectedProjectKey(null);
     setProjectsLoaded(false);
+    setTasksByTab({});
+    setParentTaskCandidates([]);
     undoMapRef.current.clear();
   }, [mode]);
+
+  const currentTabResponse = tasksByTab[activeTab] ?? null;
+
+  const openQuickCapture = useCallback(
+    (preset?: QuickCaptureLaunchPreset | null) => {
+      setQuickCapturePreset(preset ?? null);
+      setQuickCaptureOpen(true);
+    },
+    [],
+  );
+
+  const handleOpenSubtaskQuickCapture = useCallback(
+    (parentTask: TaskRecord) => {
+      openQuickCapture({
+        parentTask: { id: parentTask.id, title: parentTask.title },
+      });
+    },
+    [openQuickCapture],
+  );
 
   const refreshEditingTaskById = useCallback(
     async (taskId: number) => {
@@ -193,18 +218,28 @@ export function TasksWorkspace({
     [localToday, mode],
   );
 
-  // Fetch Terms & Projects catalog (needed for Projects tab, Upcoming filter, Drawer, Quick Capture @Project)
+  // Fetch Terms, Projects & Parent-task candidates (for Projects tab, filters, Drawer, Quick Capture)
   useEffect(() => {
     const seq = ++metaSeqRef.current;
     Promise.all([
       fetchTaskTerms({ includeArchived, mode }),
       fetchTaskProjects({ includeArchived, localToday, mode }),
+      fetchTasks({ view: "all", localToday, mode }),
     ])
-      .then(([termsRes, projectsRes]) => {
+      .then(([termsRes, projectsRes, allRes]) => {
         if (metaSeqRef.current !== seq) return;
         setTerms(termsRes.terms);
         setProjects(projectsRes.projects);
         setNoProjectCounts(projectsRes.noProjectCounts);
+        setParentTaskCandidates(
+          allRes.tasks
+            .filter((t) => t.parentTaskId === null && t.status !== "done")
+            .map((t) => ({
+              id: t.id,
+              title: t.title,
+              projectId: t.effectiveProjectId,
+            })),
+        );
         setProjectsLoaded(true);
       })
       .catch((err: unknown) => {
@@ -235,7 +270,6 @@ export function TasksWorkspace({
     fetchTasks(
       {
         view: activeTab,
-        todaySubtab: activeTab === "today" ? todaySubtab : undefined,
         projectId: parsedProjectId,
         priority:
           isUpcoming && upcomingFilters.priority
@@ -256,8 +290,7 @@ export function TasksWorkspace({
     )
       .then((res) => {
         if (tasksSeqRef.current !== seq) return;
-        setTasksResponse(res);
-        // Keep editingTask synced if drawer is currently open
+        setTasksByTab((prev) => ({ ...prev, [activeTab]: res }));
         setEditingTask((prev) => {
           if (!prev) return null;
           const all = [
@@ -296,7 +329,6 @@ export function TasksWorkspace({
     return () => controller.abort();
   }, [
     activeTab,
-    todaySubtab,
     upcomingFilters.projectId,
     upcomingFilters.priority,
     upcomingFilters.taskType,
@@ -378,9 +410,10 @@ export function TasksWorkspace({
       try {
         const res = await completeTaskApi(task.id, localToday);
         undoMapRef.current.set(res.completion.id, res.undoPayload);
-        const subtitle = task.isRecurring && res.task.doDate
-          ? `Rolled forward to ${formatTaskDateLabel(res.task.doDate, localToday)}`
-          : "Logged in Today → Done";
+        const subtitle =
+          task.isRecurring && res.task.doDate
+            ? `Rolled forward to ${formatTaskDateLabel(res.task.doDate, localToday)}`
+            : "Moved to Completed today";
         showUndoToast({
           taskId: task.id,
           title: `Completed "${task.title}"`,
@@ -388,7 +421,10 @@ export function TasksWorkspace({
           undoPayload: res.undoPayload,
         });
         bumpTasks();
-        if (editingTask && (editingTask.id === task.id || editingTask.id === task.parentTaskId)) {
+        if (
+          editingTask &&
+          (editingTask.id === task.id || editingTask.id === task.parentTaskId)
+        ) {
           void refreshEditingTaskById(editingTask.id);
         }
       } catch (err) {
@@ -397,7 +433,14 @@ export function TasksWorkspace({
         );
       }
     },
-    [readOnly, localToday, showUndoToast, bumpTasks, editingTask, refreshEditingTaskById],
+    [
+      readOnly,
+      localToday,
+      showUndoToast,
+      bumpTasks,
+      editingTask,
+      refreshEditingTaskById,
+    ],
   );
 
   const handleUncompleteTask = useCallback(
@@ -406,7 +449,10 @@ export function TasksWorkspace({
       try {
         await uncompleteTaskApi(task.id, {});
         bumpTasks();
-        if (editingTask && (editingTask.id === task.id || editingTask.id === task.parentTaskId)) {
+        if (
+          editingTask &&
+          (editingTask.id === task.id || editingTask.id === task.parentTaskId)
+        ) {
           void refreshEditingTaskById(editingTask.id);
         }
       } catch (err) {
@@ -514,15 +560,13 @@ export function TasksWorkspace({
         prev.status === "done";
 
       if (becomingDone) {
-        // Persist field edits first while keeping prior status, then run completeTask
-        // so task_completions & fixed-schedule recurrence stay 100% consistent.
         await updateTaskApi(id, { ...body, status: prev.status });
         const res = await completeTaskApi(id, localToday);
         undoMapRef.current.set(res.completion.id, res.undoPayload);
         const subtitle =
           res.task.isRecurring && res.task.doDate
             ? `Rolled forward to ${formatTaskDateLabel(res.task.doDate, localToday)}`
-            : "Logged in Today → Done";
+            : "Moved to Completed today";
         showUndoToast({
           taskId: id,
           title: `Completed "${res.task.title}"`,
@@ -548,22 +592,6 @@ export function TasksWorkspace({
     [bumpTasks],
   );
 
-  const handleAddSubtask = useCallback(
-    async (parentTask: TaskRecord, title: string) => {
-      if (readOnly) return;
-      await createTaskApi({
-        title,
-        parentTaskId: parentTask.id,
-        // Omit projectId so repository inherits parentTask's project cleanly
-      });
-      bumpTasks();
-      if (editingTask && editingTask.id === parentTask.id) {
-        await refreshEditingTaskById(parentTask.id);
-      }
-    },
-    [readOnly, bumpTasks, editingTask, refreshEditingTaskById],
-  );
-
   const handleQuickCaptureSubmit = useCallback(
     async (rawText: string, overrides: Partial<CreateTaskRequest>) => {
       await quickCaptureTaskApi({
@@ -572,17 +600,20 @@ export function TasksWorkspace({
         overrides,
       });
       bumpTasks();
+      if (editingTask) {
+        void refreshEditingTaskById(editingTask.id);
+      }
     },
-    [localToday, bumpTasks],
+    [localToday, bumpTasks, editingTask, refreshEditingTaskById],
   );
 
   const handleOpenAssessmentById = useCallback(
     async (taskId: number) => {
-      // Check current loaded lists first
+      const todayRes = tasksByTab.today;
       const pool = [
-        ...(tasksResponse?.tasks ?? []),
-        ...(tasksResponse?.overdueTasks ?? []),
-        ...(tasksResponse?.unscheduledTasks ?? []),
+        ...(todayRes?.tasks ?? []),
+        ...(todayRes?.overdueTasks ?? []),
+        ...(todayRes?.unscheduledTasks ?? []),
       ];
       const found = pool.find((t) => t.id === taskId);
       if (found) {
@@ -597,7 +628,7 @@ export function TasksWorkspace({
         // Non-fatal
       }
     },
-    [tasksResponse, localToday, mode],
+    [tasksByTab.today, localToday, mode],
   );
 
   const handleCreateTerm = useCallback(
@@ -663,18 +694,6 @@ export function TasksWorkspace({
     [bumpTasks],
   );
 
-  const handleProjectQuickAdd = useCallback(
-    async (title: string, projectId: number | null) => {
-      await createTaskApi({
-        title,
-        projectId,
-        doDate: localToday,
-      });
-      bumpTasks();
-    },
-    [localToday, bumpTasks],
-  );
-
   return (
     <div className="dc-tasks-workspace" data-testid="tasks-workspace">
       {tasksError && (
@@ -696,13 +715,11 @@ export function TasksWorkspace({
       {activeTab === "today" ? (
         <TasksTodayView
           localToday={localToday}
-          subtab={todaySubtab}
-          onSubtabChange={setTodaySubtab}
-          activeTasks={tasksResponse?.tasks ?? []}
-          overdueTasks={tasksResponse?.overdueTasks ?? []}
-          doneCompletions={tasksResponse?.todayDoneCompletions ?? []}
-          upcomingAssessments={tasksResponse?.upcomingAssessments ?? []}
-          loading={tasksLoading}
+          activeTasks={currentTabResponse?.tasks ?? []}
+          overdueTasks={currentTabResponse?.overdueTasks ?? []}
+          doneCompletions={currentTabResponse?.todayDoneCompletions ?? []}
+          upcomingAssessments={currentTabResponse?.upcomingAssessments ?? []}
+          loading={tasksLoading && !currentTabResponse}
           readOnly={readOnly}
           reschedulingOverdue={reschedulingOverdue}
           onRescheduleOverdue={() => void handleRescheduleOverdue()}
@@ -712,45 +729,41 @@ export function TasksWorkspace({
           onOpenTaskDetail={setEditingTask}
           onOpenAssessmentById={(id) => void handleOpenAssessmentById(id)}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
-          onAddSubtask={handleAddSubtask}
-          onOpenQuickCapture={() => {
-            setQuickCaptureInitialDoDate(undefined);
-            setQuickCaptureOpen(true);
-          }}
+          onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
+          onOpenQuickCapture={() => openQuickCapture(null)}
         />
       ) : activeTab === "tomorrow" ? (
         <TasksTomorrowView
           localToday={localToday}
           localTomorrow={localTomorrow}
-          tasks={tasksResponse?.tasks ?? []}
-          projects={projects}
-          loading={tasksLoading}
+          tasks={currentTabResponse?.tasks ?? []}
+          loading={tasksLoading && !currentTabResponse}
           readOnly={readOnly}
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
-          onAddSubtask={handleAddSubtask}
-          onOpenQuickCaptureForTomorrow={() => {
-            setQuickCaptureInitialDoDate(localTomorrow);
-            setQuickCaptureOpen(true);
-          }}
+          onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
+          onOpenQuickCaptureForTomorrow={() =>
+            openQuickCapture({ doDate: localTomorrow })
+          }
         />
       ) : activeTab === "upcoming" ? (
         <TasksUpcomingView
           localToday={localToday}
-          tasks={tasksResponse?.tasks ?? []}
-          unscheduledTasks={tasksResponse?.unscheduledTasks ?? []}
+          tasks={currentTabResponse?.tasks ?? []}
+          unscheduledTasks={currentTabResponse?.unscheduledTasks ?? []}
           projects={projects}
           filters={upcomingFilters}
           onFiltersChange={setUpcomingFilters}
-          loading={tasksLoading}
+          loading={tasksLoading && !currentTabResponse}
           readOnly={readOnly}
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
-          onAddSubtask={handleAddSubtask}
+          onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
+          onOpenQuickCaptureWithPreset={(preset) => openQuickCapture(preset)}
         />
       ) : (
         <TasksProjectsView
@@ -773,12 +786,14 @@ export function TasksWorkspace({
           onCreateProject={handleCreateProject}
           onUpdateProject={handleUpdateProject}
           onDeleteProject={handleDeleteProject}
-          onQuickAddTask={handleProjectQuickAdd}
+          onOpenQuickCaptureForProject={(projectId) =>
+            openQuickCapture(projectId ? { projectId } : null)
+          }
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
-          onAddSubtask={handleAddSubtask}
+          onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
         />
       )}
 
@@ -787,25 +802,24 @@ export function TasksWorkspace({
         projects={projects}
         localToday={localToday}
         readOnly={readOnly}
+        quickCaptureOpen={quickCaptureOpen}
         onClose={() => setEditingTask(null)}
         onSave={handleSaveTask}
         onDelete={handleDeleteTask}
         onComplete={(t) => void handleCompleteTask(t)}
         onUncomplete={(t) => void handleUncompleteTask(t)}
-        onAddSubtask={handleAddSubtask}
+        onOpenQuickCaptureForSubtask={handleOpenSubtaskQuickCapture}
         onSelectSubtask={setEditingTask}
       />
 
       <QuickCaptureFab
         open={quickCaptureOpen}
-        initialDoDate={quickCaptureInitialDoDate}
+        initialPreset={quickCapturePreset}
         localToday={localToday}
         projects={projects}
+        parentTaskCandidates={parentTaskCandidates}
         readOnly={readOnly}
-        onOpen={() => {
-          setQuickCaptureInitialDoDate(undefined);
-          setQuickCaptureOpen(true);
-        }}
+        onOpen={() => openQuickCapture(null)}
         onClose={() => setQuickCaptureOpen(false)}
         onSubmit={handleQuickCaptureSubmit}
       />

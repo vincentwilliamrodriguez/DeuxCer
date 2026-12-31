@@ -1,38 +1,29 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
-  TASK_PRIORITIES,
+  TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
   TASK_TYPE_LABELS,
 } from "../../../shared/constants.js";
 import { formatRecurrenceSummary } from "../../../shared/taskRecurrence.js";
-import type {
-  TaskPriority,
-  TaskProjectSummaryRecord,
-  TaskRecord,
-  UpdateTaskRequest,
-} from "../../../shared/types.js";
+import type { TaskRecord, UpdateTaskRequest } from "../../../shared/types.js";
 import {
   formatEffortMinutes,
   formatTaskDateLabel,
   isTaskOverdue,
 } from "../../utils/taskDates.js";
-import { DropdownSelect } from "../DropdownSelect.js";
 import { Icon } from "../Icon.js";
+import { TaskDatePopover } from "./TaskDatePopover.js";
 
 export interface TaskRowProps {
   task: TaskRecord;
   localToday: string;
   readOnly: boolean;
   showProject?: boolean;
-  showQuickToday?: boolean;
-  showQuickTomorrow?: boolean;
-  showInlineQuickEdit?: boolean;
-  projects?: readonly TaskProjectSummaryRecord[];
   onComplete: (task: TaskRecord) => void;
   onUncomplete?: (task: TaskRecord) => void;
   onOpenDetail: (task: TaskRecord) => void;
   onQuickUpdate?: (task: TaskRecord, patch: UpdateTaskRequest) => void;
-  onAddSubtask?: (parentTask: TaskRecord, title: string) => Promise<void>;
+  onAddSubtaskQuickCapture?: (parentTask: TaskRecord) => void;
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -40,51 +31,25 @@ const STATUS_LABELS: Record<string, string> = {
   waiting: "Waiting",
 };
 
+interface DatePickerState {
+  targetTask: TaskRecord;
+  field: "doDate" | "dueDate";
+  anchorEl: HTMLElement;
+}
+
 export function TaskRow({
   task,
   localToday,
   readOnly,
   showProject = true,
-  showQuickToday = false,
-  showQuickTomorrow = false,
-  showInlineQuickEdit = false,
-  projects = [],
   onComplete,
   onUncomplete,
   onOpenDetail,
   onQuickUpdate,
-  onAddSubtask,
+  onAddSubtaskQuickCapture,
 }: TaskRowProps) {
-  const [expanded, setExpanded] = useState(false);
-  const [inlineEditOpen, setInlineEditOpen] = useState(false);
-  const [subtaskDraft, setSubtaskDraft] = useState("");
-  const [addingSubtask, setAddingSubtask] = useState(false);
-
-  const priorityOptions = useMemo(
-    () =>
-      TASK_PRIORITIES.map((p) => ({
-        value: p,
-        label: TASK_PRIORITY_LABELS[p],
-      })),
-    [],
-  );
-
-  const projectOptions = useMemo(
-    () => [
-      { value: "", label: "No Project" },
-      ...projects
-        .filter(
-          (p) =>
-            p.status !== "archived" ||
-            (task.effectiveProjectId && p.id === task.effectiveProjectId),
-        )
-        .map((p) => ({
-          value: String(p.id),
-          label: p.code ? `${p.code} · ${p.name}` : p.name,
-        })),
-    ],
-    [projects, task.effectiveProjectId],
-  );
+  const [expanded, setExpanded] = useState(true);
+  const [datePicker, setDatePicker] = useState<DatePickerState | null>(null);
 
   const isDone = task.status === "done";
   const overdue = isTaskOverdue(task, localToday);
@@ -98,6 +63,16 @@ export function TaskRow({
   const dueLabel = formatTaskDateLabel(task.dueDate, localToday);
   const hasSubtasks = task.subtaskCount > 0;
   const subtasks = task.subtasks ?? [];
+  const priorityStars = TASK_PRIORITY_ASTERISKS[task.priority];
+  const projectDisplay = task.projectCode || task.projectName;
+
+  const hasMeta =
+    (showProject && Boolean(projectDisplay)) ||
+    Boolean(priorityStars) ||
+    task.taskType !== "general" ||
+    Boolean(STATUS_LABELS[task.status]) ||
+    Boolean(effortLabel) ||
+    Boolean(recurSummary);
 
   const handleCheckClick = () => {
     if (readOnly) return;
@@ -108,17 +83,21 @@ export function TaskRow({
     }
   };
 
-  const handleSubtaskSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = subtaskDraft.trim();
-    if (!title || !onAddSubtask || readOnly) return;
-    setAddingSubtask(true);
-    try {
-      await onAddSubtask(task, title);
-      setSubtaskDraft("");
-    } finally {
-      setAddingSubtask(false);
-    }
+  const openDatePicker = (
+    targetTask: TaskRecord,
+    field: "doDate" | "dueDate",
+    e: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    if (readOnly || !onQuickUpdate) return;
+    e.stopPropagation();
+    const btn = e.currentTarget;
+    setDatePicker((prev) =>
+      prev &&
+      prev.targetTask.id === targetTask.id &&
+      prev.field === field
+        ? null
+        : { targetTask, field, anchorEl: btn },
+    );
   };
 
   return (
@@ -152,6 +131,16 @@ export function TaskRow({
             >
               {task.title}
             </button>
+            {priorityStars && (
+              <span
+                className={`dc-prio-stars is-prio-${task.priority}`}
+                title={`${TASK_PRIORITY_LABELS[task.priority]} priority`}
+                aria-label={`${TASK_PRIORITY_LABELS[task.priority]} priority`}
+                data-testid={`task-priority-${task.id}`}
+              >
+                {priorityStars}
+              </span>
+            )}
             {hasSubtasks && (
               <button
                 type="button"
@@ -159,7 +148,7 @@ export function TaskRow({
                 aria-expanded={expanded}
                 onClick={() => setExpanded((v) => !v)}
                 data-testid={`task-subtasks-toggle-${task.id}`}
-                title="Toggle subtasks"
+                title={expanded ? "Collapse subtasks" : "Expand subtasks"}
               >
                 <Icon
                   name={expanded ? "chevronDown" : "chevronRight"}
@@ -172,192 +161,105 @@ export function TaskRow({
             )}
           </div>
 
-          <div className="dc-task-meta-row">
-            {showProject && task.projectName && (
-              <span className="dc-task-pill is-project">
+          {hasMeta && (
+            <div className="dc-task-meta-inline">
+              {showProject && projectDisplay && (
+                <span className="dc-task-meta-item dc-task-meta-project">
+                  {task.projectEmoji ? (
+                    <span className="dc-project-emoji" aria-hidden="true">
+                      {task.projectEmoji}
+                    </span>
+                  ) : (
+                    <span
+                      className="dc-task-color-dot"
+                      style={{ background: task.projectColorHex ?? "#10b981" }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{projectDisplay}</span>
+                </span>
+              )}
+
+              {task.taskType !== "general" && (
+                <span className="dc-task-meta-item">
+                  {TASK_TYPE_LABELS[task.taskType]}
+                </span>
+              )}
+
+              {STATUS_LABELS[task.status] && (
+                <span className="dc-task-meta-item is-status">
+                  {STATUS_LABELS[task.status]}
+                </span>
+              )}
+
+              {effortLabel && (
+                <span className="dc-task-meta-item dc-mono">
+                  ~{effortLabel}
+                </span>
+              )}
+
+              {recurSummary && (
                 <span
-                  className="dc-task-color-dot"
-                  style={{ background: task.projectColorHex ?? "#10b981" }}
-                  aria-hidden="true"
-                />
-                <span>{task.projectName}</span>
-              </span>
-            )}
-
-            {task.priority !== "none" && (
-              <span className={`dc-task-pill is-prio-${task.priority}`}>
-                {TASK_PRIORITY_LABELS[task.priority]}
-              </span>
-            )}
-
-            {task.taskType !== "general" && (
-              <span className={`dc-task-pill is-type-${task.taskType}`}>
-                {TASK_TYPE_LABELS[task.taskType]}
-              </span>
-            )}
-
-            {STATUS_LABELS[task.status] && (
-              <span className="dc-task-pill is-status">
-                {STATUS_LABELS[task.status]}
-              </span>
-            )}
-
-            {effortLabel && (
-              <span className="dc-task-pill dc-mono is-muted">
-                ~{effortLabel}
-              </span>
-            )}
-
-            {recurSummary && (
-              <span
-                className="dc-task-pill is-recur"
-                title={`Fixed recurrence: ${recurSummary}`}
-              >
-                <Icon name="repeat" size={11} />
-                <span>{recurSummary}</span>
-              </span>
-            )}
-          </div>
+                  className="dc-task-meta-item"
+                  title={`Fixed recurrence: ${recurSummary}`}
+                >
+                  <Icon name="repeat" size={11} />
+                  <span>{recurSummary}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="dc-task-right">
           {doLabel && (
-            <span
-              className={`dc-task-date-tag dc-mono${
+            <button
+              type="button"
+              className={`dc-task-date-btn dc-mono${
                 !isDone && task.doDate && task.doDate < localToday
                   ? " is-overdue"
                   : task.doDate === localToday
                     ? " is-today"
                     : ""
               }`}
-              title={`Do Date: ${task.doDate}`}
+              disabled={readOnly}
+              onClick={(e) => openDatePicker(task, "doDate", e)}
+              title={readOnly ? `Do date: ${task.doDate}` : "Change Do date"}
+              data-testid={`task-do-date-${task.id}`}
             >
               Do {doLabel}
-            </span>
+            </button>
           )}
           {dueLabel && (
-            <span
-              className={`dc-task-date-tag dc-mono is-due${
+            <button
+              type="button"
+              className={`dc-task-date-btn dc-mono is-due${
                 !isDone && task.dueDate && task.dueDate < localToday
                   ? " is-overdue"
                   : task.dueDate === localToday
                     ? " is-today"
                     : ""
               }`}
-              title={`Hard Due Date: ${task.dueDate}`}
+              disabled={readOnly}
+              onClick={(e) => openDatePicker(task, "dueDate", e)}
+              title={readOnly ? `Due date: ${task.dueDate}` : "Change Due date"}
+              data-testid={`task-due-date-${task.id}`}
             >
               Due {dueLabel}
-            </span>
-          )}
-
-          {!readOnly && onQuickUpdate && showQuickToday && (
-            <button
-              type="button"
-              className="dc-btn dc-btn-quiet dc-btn-xs dc-task-quick-action"
-              onClick={() => onQuickUpdate(task, { doDate: localToday })}
-              title="Move Do Date to Today"
-              data-testid={`task-move-today-${task.id}`}
-            >
-              Today
-            </button>
-          )}
-          {!readOnly && onQuickUpdate && showQuickTomorrow && (
-            <button
-              type="button"
-              className="dc-btn dc-btn-quiet dc-btn-xs dc-task-quick-action"
-              onClick={() => {
-                const dt = new Date(`${localToday}T00:00:00Z`);
-                dt.setUTCDate(dt.getUTCDate() + 1);
-                const tmr = dt.toISOString().slice(0, 10);
-                onQuickUpdate(task, { doDate: tmr });
-              }}
-              title="Move Do Date to Tomorrow"
-              data-testid={`task-move-tmr-${task.id}`}
-            >
-              Tmr
-            </button>
-          )}
-          {!readOnly && onQuickUpdate && showInlineQuickEdit && (
-            <button
-              type="button"
-              className={`dc-btn dc-btn-quiet dc-btn-xs dc-task-quick-action${inlineEditOpen ? " is-active" : ""}`}
-              aria-expanded={inlineEditOpen}
-              onClick={() => setInlineEditOpen((v) => !v)}
-              title="Inline quick-edit dates, priority, or project"
-              data-testid={`task-inline-edit-toggle-${task.id}`}
-            >
-              <Icon name="edit" size={11} />
-              Edit
             </button>
           )}
         </div>
       </div>
 
-      {!readOnly && onQuickUpdate && showInlineQuickEdit && inlineEditOpen && (
-        <div
-          className="dc-task-inline-edit"
-          data-testid={`task-inline-edit-bar-${task.id}`}
-        >
-          <label className="dc-task-inline-field">
-            <span>Do</span>
-            <input
-              type="date"
-              className="dc-input dc-input-sm dc-mono"
-              aria-label={`Do date for ${task.title}`}
-              value={task.doDate ?? ""}
-              onChange={(e) =>
-                onQuickUpdate(task, { doDate: e.target.value || null })
-              }
-              data-testid={`inline-edit-do-${task.id}`}
-            />
-          </label>
-          <label className="dc-task-inline-field">
-            <span>Due</span>
-            <input
-              type="date"
-              className="dc-input dc-input-sm dc-mono"
-              aria-label={`Due date for ${task.title}`}
-              value={task.dueDate ?? ""}
-              onChange={(e) =>
-                onQuickUpdate(task, { dueDate: e.target.value || null })
-              }
-              data-testid={`inline-edit-due-${task.id}`}
-            />
-          </label>
-          <div className="dc-task-inline-field">
-            <span>Priority</span>
-            <DropdownSelect
-              value={task.priority}
-              options={priorityOptions}
-              ariaLabel={`Priority for ${task.title}`}
-              onChange={(val) =>
-                onQuickUpdate(task, { priority: val as TaskPriority })
-              }
-              testId={`inline-edit-priority-${task.id}`}
-            />
-          </div>
-          <div className="dc-task-inline-field">
-            <span>Project</span>
-            <DropdownSelect
-              value={task.effectiveProjectId ? String(task.effectiveProjectId) : ""}
-              options={projectOptions}
-              ariaLabel={`Project for ${task.title}`}
-              onChange={(val) =>
-                onQuickUpdate(task, { projectId: val ? Number(val) : null })
-              }
-              testId={`inline-edit-project-${task.id}`}
-            />
-          </div>
-        </div>
-      )}
-
-      {expanded && (
+      {hasSubtasks && expanded && (
         <div
           className="dc-task-subtasks-list"
           data-testid={`task-subtasks-list-${task.id}`}
         >
           {subtasks.map((sub) => {
             const subDone = sub.status === "done";
+            const subDoLabel = formatTaskDateLabel(sub.doDate, localToday);
+            const subStars = TASK_PRIORITY_ASTERISKS[sub.priority];
             return (
               <div
                 key={sub.id}
@@ -393,41 +295,90 @@ export function TaskRow({
                 >
                   {sub.title}
                 </button>
+                {subStars && (
+                  <span
+                    className={`dc-prio-stars is-prio-${sub.priority}`}
+                    title={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
+                    aria-label={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
+                  >
+                    {subStars}
+                  </span>
+                )}
                 {sub.effortMinutes && (
-                  <span className="dc-task-pill dc-mono is-muted">
+                  <span className="dc-task-meta-item dc-mono">
                     ~{formatEffortMinutes(sub.effortMinutes)}
                   </span>
+                )}
+                {(subDoLabel || (!readOnly && onQuickUpdate)) && (
+                  <button
+                    type="button"
+                    className={`dc-task-date-btn is-sm dc-mono${
+                      !subDone && sub.doDate && sub.doDate < localToday
+                        ? " is-overdue"
+                        : sub.doDate === localToday
+                          ? " is-today"
+                          : !sub.doDate
+                            ? " is-empty-date"
+                            : ""
+                    }`}
+                    disabled={readOnly}
+                    onClick={(e) => openDatePicker(sub, "doDate", e)}
+                    title={
+                      sub.doDate
+                        ? readOnly
+                          ? `Do date: ${sub.doDate}`
+                          : "Change subtask Do date"
+                        : "Set subtask Do date"
+                    }
+                    data-testid={`subtask-do-date-${sub.id}`}
+                  >
+                    {subDoLabel ? (
+                      <>Do {subDoLabel}</>
+                    ) : (
+                      <Icon name="calendar" size={12} />
+                    )}
+                  </button>
                 )}
               </div>
             );
           })}
 
-          {!readOnly && onAddSubtask && (
-            <form
-              className="dc-task-subtask-add"
-              onSubmit={(e) => void handleSubtaskSubmit(e)}
+          {!readOnly && onAddSubtaskQuickCapture && (
+            <button
+              type="button"
+              className="dc-task-add-wide-btn is-subtask"
+              onClick={() => onAddSubtaskQuickCapture(task)}
+              data-testid={`subtask-add-trigger-${task.id}`}
             >
-              <input
-                type="text"
-                className="dc-input dc-input-sm"
-                placeholder="Add subtask..."
-                value={subtaskDraft}
-                disabled={addingSubtask}
-                onChange={(e) => setSubtaskDraft(e.target.value)}
-                data-testid={`subtask-add-input-${task.id}`}
-              />
-              <button
-                type="submit"
-                className="dc-btn dc-btn-secondary dc-btn-xs"
-                disabled={addingSubtask || !subtaskDraft.trim()}
-                data-testid={`subtask-add-submit-${task.id}`}
-              >
-                Add
-              </button>
-            </form>
+              <Icon name="plus" size={12} />
+              <span>Add Task</span>
+            </button>
           )}
         </div>
       )}
+
+      <TaskDatePopover
+        anchorEl={datePicker?.anchorEl ?? null}
+        value={
+          datePicker
+            ? datePicker.field === "doDate"
+              ? datePicker.targetTask.doDate
+              : datePicker.targetTask.dueDate
+            : null
+        }
+        localToday={localToday}
+        label={datePicker?.field === "dueDate" ? "Due date" : "Do date"}
+        onSelect={(nextIso) => {
+          if (!datePicker || !onQuickUpdate) return;
+          onQuickUpdate(
+            datePicker.targetTask,
+            datePicker.field === "dueDate"
+              ? { dueDate: nextIso }
+              : { doDate: nextIso },
+          );
+        }}
+        onClose={() => setDatePicker(null)}
+      />
     </div>
   );
 }

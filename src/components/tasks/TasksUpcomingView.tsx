@@ -11,6 +11,7 @@ import type {
   TaskProjectSummaryRecord,
   TaskRecord,
   TaskType,
+  UpdateTaskRequest,
 } from "../../../shared/types.js";
 import { formatTaskGroupHeading } from "../../utils/taskDates.js";
 import { DropdownSelect } from "../DropdownSelect.js";
@@ -36,11 +37,14 @@ export interface TasksUpcomingViewProps {
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
-  onQuickUpdateTask: (
-    task: TaskRecord,
-    patch: { doDate?: string | null; dueDate?: string | null },
-  ) => void;
-  onAddSubtask: (parentTask: TaskRecord, title: string) => Promise<void>;
+  onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
+  onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
+  onOpenQuickCaptureWithPreset: (preset: {
+    doDate?: string | null;
+    projectId?: number | null;
+    priority?: TaskPriority;
+    taskType?: TaskType;
+  }) => void;
 }
 
 export function TasksUpcomingView({
@@ -56,7 +60,8 @@ export function TasksUpcomingView({
   onUncompleteTask,
   onOpenTaskDetail,
   onQuickUpdateTask,
-  onAddSubtask,
+  onAddSubtaskQuickCapture,
+  onOpenQuickCaptureWithPreset,
 }: TasksUpcomingViewProps) {
   const [unscheduledOpen, setUnscheduledOpen] = useState(true);
 
@@ -108,7 +113,7 @@ export function TasksUpcomingView({
         .filter((p) => p.status !== "archived")
         .map((p) => ({
           value: String(p.id),
-          label: p.code ? `${p.code} · ${p.name}` : p.name,
+          label: `${p.emoji ? `${p.emoji} ` : ""}${p.code ? `${p.code} · ${p.name}` : p.name}`,
         })),
     ],
     [projects],
@@ -136,6 +141,20 @@ export function TasksUpcomingView({
     [],
   );
 
+  const activeFilterPreset = useMemo(
+    () => ({
+      projectId:
+        filters.projectId && filters.projectId !== "none"
+          ? Number(filters.projectId)
+          : undefined,
+      priority: filters.priority || undefined,
+      taskType: filters.taskType || undefined,
+    }),
+    [filters.projectId, filters.priority, filters.taskType],
+  );
+
+  const hasDatedTasks = nearGroups.length > 0 || laterTasks.length > 0;
+
   return (
     <section
       className="dc-tasks-view"
@@ -144,7 +163,7 @@ export function TasksUpcomingView({
     >
       <div className="dc-tasks-view-header">
         <h2 className="dc-tasks-view-title">Upcoming</h2>
-        <span className="dc-badge dc-mono">
+        <span className="dc-tasks-count-meta dc-mono">
           {tasks.length} scheduled · {unscheduledTasks.length} unscheduled
         </span>
       </div>
@@ -155,7 +174,7 @@ export function TasksUpcomingView({
           <input
             type="search"
             className="dc-input dc-tasks-search-input"
-            placeholder="Search upcoming & unscheduled..."
+            placeholder="Search"
             aria-label="Search upcoming tasks"
             value={filters.q}
             onChange={(e) =>
@@ -247,12 +266,11 @@ export function TasksUpcomingView({
                   task={task}
                   localToday={localToday}
                   readOnly={readOnly}
-                  showQuickToday
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
                   onQuickUpdate={onQuickUpdateTask}
-                  onAddSubtask={onAddSubtask}
+                  onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                 />
               ))}
             </div>
@@ -272,30 +290,50 @@ export function TasksUpcomingView({
                   task={task}
                   localToday={localToday}
                   readOnly={readOnly}
-                  showQuickToday
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
                   onQuickUpdate={onQuickUpdateTask}
-                  onAddSubtask={onAddSubtask}
+                  onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                 />
               ))}
             </div>
           </div>
         )}
 
-        {nearGroups.length === 0 &&
-          laterTasks.length === 0 &&
-          !loading && (
-            <div className="dc-tasks-empty" data-testid="upcoming-dated-empty">
-              <Icon name="calendar" size={20} />
-              <div className="dc-tasks-empty-title">
-                {hasActiveFilters
-                  ? "No scheduled tasks match these filters"
-                  : "No future dated tasks yet"}
-              </div>
+        {hasDatedTasks && !readOnly && (
+          <button
+            type="button"
+            className="dc-task-add-wide-btn"
+            onClick={() => onOpenQuickCaptureWithPreset(activeFilterPreset)}
+            data-testid="upcoming-add-task-btn"
+          >
+            <Icon name="plus" size={13} />
+            <span>Add Task</span>
+          </button>
+        )}
+
+        {!hasDatedTasks && !loading && (
+          <div className="dc-tasks-empty" data-testid="upcoming-dated-empty">
+            <Icon name="calendar" size={20} />
+            <div className="dc-tasks-empty-title">
+              {hasActiveFilters
+                ? "No scheduled tasks match these filters"
+                : "No future dated tasks yet"}
             </div>
-          )}
+            {!readOnly && (
+              <button
+                type="button"
+                className="dc-btn dc-btn-primary dc-btn-sm"
+                onClick={() => onOpenQuickCaptureWithPreset(activeFilterPreset)}
+                data-testid="upcoming-add-task-btn"
+              >
+                <Icon name="plus" size={14} />
+                Add Task
+              </button>
+            )}
+          </div>
+        )}
 
         <div
           className="dc-tasks-group dc-unscheduled-section"
@@ -316,35 +354,70 @@ export function TasksUpcomingView({
               <Icon name="inbox" size={14} />
               <span>Unscheduled</span>
             </span>
-            <span className="dc-badge dc-mono">
+            <span className="dc-tasks-count-meta dc-mono">
               {unscheduledTasks.length}
             </span>
           </button>
 
           {unscheduledOpen &&
             (unscheduledTasks.length > 0 ? (
-              <div
-                className="dc-task-list"
-                data-testid="upcoming-unscheduled-list"
-              >
-                {unscheduledTasks.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    localToday={localToday}
-                    readOnly={readOnly}
-                    showQuickToday
-                    onComplete={onCompleteTask}
-                    onUncomplete={onUncompleteTask}
-                    onOpenDetail={onOpenTaskDetail}
-                    onQuickUpdate={onQuickUpdateTask}
-                    onAddSubtask={onAddSubtask}
-                  />
-                ))}
-              </div>
+              <>
+                <div
+                  className="dc-task-list"
+                  data-testid="upcoming-unscheduled-list"
+                >
+                  {unscheduledTasks.map((task) => (
+                    <TaskRow
+                      key={task.id}
+                      task={task}
+                      localToday={localToday}
+                      readOnly={readOnly}
+                      onComplete={onCompleteTask}
+                      onUncomplete={onUncompleteTask}
+                      onOpenDetail={onOpenTaskDetail}
+                      onQuickUpdate={onQuickUpdateTask}
+                      onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
+                    />
+                  ))}
+                </div>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="dc-task-add-wide-btn"
+                    onClick={() =>
+                      onOpenQuickCaptureWithPreset({
+                        ...activeFilterPreset,
+                        doDate: null,
+                      })
+                    }
+                    data-testid="unscheduled-add-task-btn"
+                  >
+                    <Icon name="plus" size={13} />
+                    <span>Add Task</span>
+                  </button>
+                )}
+              </>
             ) : (
-              <div className="dc-tasks-unsched-empty">
-                No unscheduled tasks.
+              <div className="dc-tasks-empty">
+                <div className="dc-tasks-empty-title">
+                  No unscheduled tasks
+                </div>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-secondary dc-btn-sm"
+                    onClick={() =>
+                      onOpenQuickCaptureWithPreset({
+                        ...activeFilterPreset,
+                        doDate: null,
+                      })
+                    }
+                    data-testid="unscheduled-add-task-btn"
+                  >
+                    <Icon name="plus" size={13} />
+                    Add Task
+                  </button>
+                )}
               </div>
             ))}
         </div>

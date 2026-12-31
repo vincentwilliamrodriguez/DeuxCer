@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TASK_PRIORITIES,
+  TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
   TASK_RECUR_UNITS,
   TASK_STATUSES,
@@ -32,12 +33,13 @@ export interface TaskDetailDrawerProps {
   projects: TaskProjectSummaryRecord[];
   localToday: string;
   readOnly: boolean;
+  quickCaptureOpen?: boolean;
   onClose: () => void;
   onSave: (id: number, body: UpdateTaskRequest) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
   onComplete: (task: TaskRecord) => void;
   onUncomplete: (task: TaskRecord) => void;
-  onAddSubtask: (parentTask: TaskRecord, title: string) => Promise<void>;
+  onOpenQuickCaptureForSubtask: (parentTask: TaskRecord) => void;
   onSelectSubtask: (subtask: TaskRecord) => void;
 }
 
@@ -50,17 +52,20 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
 
 const EFFORT_PRESETS = [15, 30, 60, 120] as const;
 
+type SaveState = "idle" | "saving" | "saved";
+
 export function TaskDetailDrawer({
   task,
   projects,
   localToday,
   readOnly,
+  quickCaptureOpen = false,
   onClose,
   onSave,
   onDelete,
   onComplete,
   onUncomplete,
-  onAddSubtask,
+  onOpenQuickCaptureForSubtask,
   onSelectSubtask,
 }: TaskDetailDrawerProps) {
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -79,42 +84,142 @@ export function TaskDetailDrawer({
   const [recurUnit, setRecurUnit] = useState<TaskRecurUnit>("day");
   const [recurDays, setRecurDays] = useState<TaskWeekday[]>([]);
 
-  const [subtaskTitle, setSubtaskTitle] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadedTaskIdRef = useRef<number | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<{
+    id: number;
+    patch: UpdateTaskRequest;
+  } | null>(null);
+  const dirtyTextFieldsRef = useRef<Set<string>>(new Set());
 
+  const flushAutoSave = useCallback(async () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = pendingPatchRef.current;
+    pendingPatchRef.current = null;
+    if (!pending || readOnly) return;
+
+    setSaveState("saving");
+    setError(null);
+    try {
+      await onSave(pending.id, pending.patch);
+      dirtyTextFieldsRef.current.clear();
+      setSaveState("saved");
+    } catch (err) {
+      setSaveState("idle");
+      setError(err instanceof Error ? err.message : "Could not save task.");
+    }
+  }, [onSave, readOnly]);
+
+  const scheduleAutoSave = useCallback(
+    (id: number, patch: UpdateTaskRequest, immediate = false) => {
+      if (readOnly) return;
+      const merged =
+        pendingPatchRef.current && pendingPatchRef.current.id === id
+          ? { ...pendingPatchRef.current.patch, ...patch }
+          : { ...patch };
+      pendingPatchRef.current = { id, patch: merged };
+
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+
+      if (immediate) {
+        void flushAutoSave();
+      } else {
+        setSaveState("saving");
+        debounceTimerRef.current = window.setTimeout(() => {
+          void flushAutoSave();
+        }, 400);
+      }
+    },
+    [flushAutoSave, readOnly],
+  );
+
+  // Sync incoming task into local inputs; never clobber active typing in dirty text fields
   useEffect(() => {
     if (!task) {
       loadedTaskIdRef.current = null;
+      pendingPatchRef.current = null;
+      dirtyTextFieldsRef.current.clear();
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
       return;
     }
-    if (loadedTaskIdRef.current === task.id) {
+
+    if (loadedTaskIdRef.current !== task.id) {
+      // Flush previous task edits before loading new task
+      if (loadedTaskIdRef.current !== null && pendingPatchRef.current) {
+        void flushAutoSave();
+      }
+      loadedTaskIdRef.current = task.id;
+      dirtyTextFieldsRef.current.clear();
+      setTitle(task.title);
+      setStatus(task.status);
+      setPriority(task.priority);
+      setTaskType(task.taskType);
+      setProjectId(
+        task.effectiveProjectId ? String(task.effectiveProjectId) : "",
+      );
+      setDoDate(task.doDate ?? "");
+      setDueDate(task.dueDate ?? "");
+      setEffortMinutes(task.effortMinutes ? String(task.effortMinutes) : "");
+      setDescription(task.description ?? "");
+      setRecurEnabled(task.isRecurring);
+      setRecurInterval(String(task.recurInterval ?? 1));
+      setRecurUnit(task.recurUnit ?? "day");
+      setRecurDays(task.recurDays ?? []);
+      setConfirmDelete(false);
+      setError(null);
+      setSaveState("idle");
       return;
     }
-    loadedTaskIdRef.current = task.id;
-    setTitle(task.title);
+
+    // Same task updated externally (e.g., subtask toggle or date update)
+    const dirty = dirtyTextFieldsRef.current;
+    if (!dirty.has("title")) setTitle(task.title);
+    if (!dirty.has("description")) setDescription(task.description ?? "");
+    if (!dirty.has("effortMinutes"))
+      setEffortMinutes(task.effortMinutes ? String(task.effortMinutes) : "");
+    if (!dirty.has("recurInterval"))
+      setRecurInterval(String(task.recurInterval ?? 1));
     setStatus(task.status);
     setPriority(task.priority);
     setTaskType(task.taskType);
     setProjectId(task.effectiveProjectId ? String(task.effectiveProjectId) : "");
     setDoDate(task.doDate ?? "");
     setDueDate(task.dueDate ?? "");
-    setEffortMinutes(task.effortMinutes ? String(task.effortMinutes) : "");
-    setDescription(task.description ?? "");
     setRecurEnabled(task.isRecurring);
-    setRecurInterval(String(task.recurInterval ?? 1));
     setRecurUnit(task.recurUnit ?? "day");
     setRecurDays(task.recurDays ?? []);
-    setSubtaskTitle("");
-    setConfirmDelete(false);
-    setError(null);
-  }, [task]);
+  }, [task, flushAutoSave]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    void flushAutoSave();
+    onClose();
+  }, [flushAutoSave, onClose]);
 
   useModalFocusTrap(Boolean(task), drawerRef, {
-    onEscape: onClose,
+    enabled: !quickCaptureOpen,
+    onEscape: handleClose,
   });
 
   const projectOptions = useMemo(
@@ -128,7 +233,7 @@ export function TaskDetailDrawer({
         )
         .map((p) => ({
           value: String(p.id),
-          label: p.code ? `${p.code} · ${p.name}` : p.name,
+          label: `${p.emoji ? `${p.emoji} ` : ""}${p.code ? `${p.code} · ${p.name}` : p.name}`,
         })),
     ],
     [projects, task?.effectiveProjectId],
@@ -143,7 +248,9 @@ export function TaskDetailDrawer({
     () =>
       TASK_PRIORITIES.map((p) => ({
         value: p,
-        label: TASK_PRIORITY_LABELS[p],
+        label: TASK_PRIORITY_ASTERISKS[p]
+          ? `${TASK_PRIORITY_ASTERISKS[p]} ${TASK_PRIORITY_LABELS[p]}`
+          : TASK_PRIORITY_LABELS[p],
       })),
     [],
   );
@@ -177,6 +284,21 @@ export function TaskDetailDrawer({
 
   const localTomorrow = addDaysIso(localToday, 1);
 
+  const buildRecurrence = (
+    enabled: boolean,
+    intervalStr: string,
+    unit: TaskRecurUnit,
+    days: TaskWeekday[],
+  ): TaskRecurrenceRule | null => {
+    if (!enabled) return null;
+    const parsedInt = Math.max(1, Math.trunc(Number(intervalStr) || 1));
+    return {
+      interval: parsedInt,
+      unit,
+      days: unit === "week" ? days : [],
+    };
+  };
+
   const recurPreview = recurEnabled
     ? formatRecurrenceSummary(
         Math.max(1, Number(recurInterval) || 1),
@@ -186,64 +308,22 @@ export function TaskDetailDrawer({
     : null;
 
   const toggleWeekday = (day: TaskWeekday) => {
-    setRecurDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day],
+    const nextDays = recurDays.includes(day)
+      ? recurDays.filter((d) => d !== day)
+      : [...recurDays, day];
+    setRecurDays(nextDays);
+    scheduleAutoSave(
+      task.id,
+      {
+        recurrence: buildRecurrence(
+          recurEnabled,
+          recurInterval,
+          recurUnit,
+          nextDays,
+        ),
+      },
+      true,
     );
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (readOnly || !title.trim()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      let recurrence: TaskRecurrenceRule | null = null;
-      if (recurEnabled) {
-        const parsedInt = Math.max(1, Math.trunc(Number(recurInterval) || 1));
-        recurrence = {
-          interval: parsedInt,
-          unit: recurUnit,
-          days: recurUnit === "week" ? recurDays : [],
-        };
-      }
-      const parsedEff =
-        effortMinutes.trim() === ""
-          ? null
-          : Math.max(1, Math.round(Number(effortMinutes)));
-
-      await onSave(task.id, {
-        title: title.trim(),
-        status,
-        priority,
-        taskType,
-        projectId: projectId ? Number(projectId) : null,
-        doDate: doDate || null,
-        dueDate: dueDate || null,
-        effortMinutes:
-          parsedEff !== null && Number.isFinite(parsedEff) ? parsedEff : null,
-        description,
-        recurrence,
-      });
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save task.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleSubtaskAdd = async () => {
-    const clean = subtaskTitle.trim();
-    if (!clean || readOnly) return;
-    setSaving(true);
-    try {
-      await onAddSubtask(task, clean);
-      setSubtaskTitle("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add subtask.");
-    } finally {
-      setSaving(false);
-    }
   };
 
   return (
@@ -251,7 +331,7 @@ export function TaskDetailDrawer({
       className="dc-drawer-backdrop"
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleClose();
       }}
     >
       <div
@@ -265,17 +345,27 @@ export function TaskDetailDrawer({
         <div className="dc-drawer-header">
           <div className="dc-drawer-title-row">
             <h2 id="dc-task-drawer-title" className="dc-drawer-title">
-              {task.parentTaskId ? "Subtask Details" : "Task Details"}
+              {task.parentTaskId ? "Subtask details" : "Task details"}
             </h2>
-            <button
-              type="button"
-              className="dc-icon-btn"
-              aria-label="Close task details"
-              onClick={onClose}
-              data-testid="task-drawer-close"
-            >
-              <Icon name="x" size={16} />
-            </button>
+            <div className="dc-drawer-header-right">
+              {!readOnly && saveState !== "idle" && (
+                <span
+                  className="dc-autosave-indicator dc-mono"
+                  data-testid="drawer-autosave-status"
+                >
+                  {saveState === "saving" ? "Saving…" : "Saved"}
+                </span>
+              )}
+              <button
+                type="button"
+                className="dc-icon-btn"
+                aria-label="Close task details"
+                onClick={handleClose}
+                data-testid="task-drawer-close"
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
           </div>
           {task.completedAt && (
             <div className="dc-drawer-subtitle dc-mono">
@@ -284,10 +374,7 @@ export function TaskDetailDrawer({
           )}
         </div>
 
-        <form
-          className="dc-drawer-body dc-task-drawer-form"
-          onSubmit={(e) => void handleSave(e)}
-        >
+        <div className="dc-drawer-body dc-task-drawer-form">
           {error && (
             <div className="dc-alert is-error" role="alert">
               <div className="dc-alert-content">
@@ -304,7 +391,17 @@ export function TaskDetailDrawer({
               required
               disabled={readOnly}
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTitle(next);
+                dirtyTextFieldsRef.current.add("title");
+                if (next.trim()) {
+                  scheduleAutoSave(task.id, { title: next.trim() });
+                }
+              }}
+              onBlur={() => {
+                if (title.trim()) void flushAutoSave();
+              }}
               data-testid="drawer-task-title-input"
             />
           </label>
@@ -317,7 +414,11 @@ export function TaskDetailDrawer({
                 options={statusOptions}
                 ariaLabel="Task status"
                 disabled={readOnly}
-                onChange={(v) => setStatus(v as TaskStatus)}
+                onChange={(v) => {
+                  const next = v as TaskStatus;
+                  setStatus(next);
+                  scheduleAutoSave(task.id, { status: next }, true);
+                }}
                 testId="drawer-task-status"
               />
             </div>
@@ -329,31 +430,46 @@ export function TaskDetailDrawer({
                 options={priorityOptions}
                 ariaLabel="Task priority"
                 disabled={readOnly}
-                onChange={(v) => setPriority(v as TaskPriority)}
+                onChange={(v) => {
+                  const next = v as TaskPriority;
+                  setPriority(next);
+                  scheduleAutoSave(task.id, { priority: next }, true);
+                }}
                 testId="drawer-task-priority"
               />
             </div>
 
             <div className="dc-field">
-              <span className="dc-field-label">Task Type</span>
+              <span className="dc-field-label">Task type</span>
               <DropdownSelect
                 value={taskType}
                 options={typeOptions}
                 ariaLabel="Task type"
                 disabled={readOnly}
-                onChange={(v) => setTaskType(v as TaskType)}
+                onChange={(v) => {
+                  const next = v as TaskType;
+                  setTaskType(next);
+                  scheduleAutoSave(task.id, { taskType: next }, true);
+                }}
                 testId="drawer-task-type"
               />
             </div>
 
             <div className="dc-field">
-              <span className="dc-field-label">Project / Course</span>
+              <span className="dc-field-label">Project</span>
               <DropdownSelect
                 value={projectId}
                 options={projectOptions}
                 ariaLabel="Task project"
                 disabled={readOnly}
-                onChange={setProjectId}
+                onChange={(val) => {
+                  setProjectId(val);
+                  scheduleAutoSave(
+                    task.id,
+                    { projectId: val ? Number(val) : null },
+                    true,
+                  );
+                }}
                 testId="drawer-task-project"
               />
             </div>
@@ -361,13 +477,17 @@ export function TaskDetailDrawer({
 
           <div className="dc-task-drawer-grid">
             <div className="dc-field">
-              <span className="dc-field-label">Do Date (Scheduled)</span>
+              <span className="dc-field-label">Do date</span>
               <input
                 type="date"
                 className="dc-input dc-mono"
                 disabled={readOnly}
                 value={doDate}
-                onChange={(e) => setDoDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDoDate(val);
+                  scheduleAutoSave(task.id, { doDate: val || null }, true);
+                }}
                 data-testid="drawer-task-do-date"
               />
               {!readOnly && (
@@ -375,21 +495,38 @@ export function TaskDetailDrawer({
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => setDoDate(localToday)}
+                    onClick={() => {
+                      setDoDate(localToday);
+                      scheduleAutoSave(
+                        task.id,
+                        { doDate: localToday },
+                        true,
+                      );
+                    }}
                   >
                     Today
                   </button>
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => setDoDate(localTomorrow)}
+                    onClick={() => {
+                      setDoDate(localTomorrow);
+                      scheduleAutoSave(
+                        task.id,
+                        { doDate: localTomorrow },
+                        true,
+                      );
+                    }}
                   >
-                    Tmr
+                    Tomorrow
                   </button>
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => setDoDate("")}
+                    onClick={() => {
+                      setDoDate("");
+                      scheduleAutoSave(task.id, { doDate: null }, true);
+                    }}
                   >
                     Clear
                   </button>
@@ -398,13 +535,17 @@ export function TaskDetailDrawer({
             </div>
 
             <div className="dc-field">
-              <span className="dc-field-label">Due Date (Hard Deadline)</span>
+              <span className="dc-field-label">Due date</span>
               <input
                 type="date"
                 className="dc-input dc-mono"
                 disabled={readOnly}
                 value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDueDate(val);
+                  scheduleAutoSave(task.id, { dueDate: val || null }, true);
+                }}
                 data-testid="drawer-task-due-date"
               />
               {!readOnly && (
@@ -412,21 +553,38 @@ export function TaskDetailDrawer({
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => setDueDate(localToday)}
+                    onClick={() => {
+                      setDueDate(localToday);
+                      scheduleAutoSave(
+                        task.id,
+                        { dueDate: localToday },
+                        true,
+                      );
+                    }}
                   >
                     Today
                   </button>
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => setDueDate(localTomorrow)}
+                    onClick={() => {
+                      setDueDate(localTomorrow);
+                      scheduleAutoSave(
+                        task.id,
+                        { dueDate: localTomorrow },
+                        true,
+                      );
+                    }}
                   >
-                    Tmr
+                    Tomorrow
                   </button>
                   <button
                     type="button"
                     className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => setDueDate("")}
+                    onClick={() => {
+                      setDueDate("");
+                      scheduleAutoSave(task.id, { dueDate: null }, true);
+                    }}
                   >
                     Clear
                   </button>
@@ -436,18 +594,32 @@ export function TaskDetailDrawer({
           </div>
 
           <div className="dc-field">
-            <span className="dc-field-label">Effort Estimate (minutes)</span>
+            <span className="dc-field-label">Effort estimate (minutes)</span>
             <div className="dc-effort-editor">
               <input
                 type="number"
                 min={1}
                 step={1}
-                className="dc-input dc-mono"
-                style={{ width: 92 }}
+                className="dc-input dc-mono dc-effort-input"
                 placeholder="min"
                 disabled={readOnly}
                 value={effortMinutes}
-                onChange={(e) => setEffortMinutes(e.target.value)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setEffortMinutes(raw);
+                  dirtyTextFieldsRef.current.add("effortMinutes");
+                  const parsed =
+                    raw.trim() === ""
+                      ? null
+                      : Math.max(1, Math.round(Number(raw)));
+                  if (
+                    parsed === null ||
+                    (Number.isFinite(parsed) && parsed > 0)
+                  ) {
+                    scheduleAutoSave(task.id, { effortMinutes: parsed });
+                  }
+                }}
+                onBlur={() => void flushAutoSave()}
                 data-testid="drawer-task-effort"
               />
               <div className="dc-chip-row">
@@ -457,9 +629,16 @@ export function TaskDetailDrawer({
                     type="button"
                     disabled={readOnly}
                     className={`dc-chip${effortMinutes === String(m) ? " is-active" : ""}`}
-                    onClick={() =>
-                      setEffortMinutes(effortMinutes === String(m) ? "" : String(m))
-                    }
+                    onClick={() => {
+                      const next = effortMinutes === String(m) ? "" : String(m);
+                      setEffortMinutes(next);
+                      dirtyTextFieldsRef.current.delete("effortMinutes");
+                      scheduleAutoSave(
+                        task.id,
+                        { effortMinutes: next ? m : null },
+                        true,
+                      );
+                    }}
                   >
                     {m >= 60 ? `${m / 60}h` : `${m}m`}
                   </button>
@@ -475,13 +654,30 @@ export function TaskDetailDrawer({
                   type="checkbox"
                   checked={recurEnabled}
                   disabled={readOnly}
-                  onChange={(e) => setRecurEnabled(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRecurEnabled(checked);
+                    scheduleAutoSave(
+                      task.id,
+                      {
+                        recurrence: buildRecurrence(
+                          checked,
+                          recurInterval,
+                          recurUnit,
+                          recurDays,
+                        ),
+                      },
+                      true,
+                    );
+                  }}
                   data-testid="drawer-recur-toggle"
                 />
-                <span>Fixed-Schedule Recurrence</span>
+                <span>Fixed-schedule recurrence</span>
               </label>
               {recurPreview && (
-                <span className="dc-badge dc-mono">{recurPreview}</span>
+                <span className="dc-tasks-count-meta dc-mono">
+                  {recurPreview}
+                </span>
               )}
             </div>
             {recurEnabled && (
@@ -492,11 +688,23 @@ export function TaskDetailDrawer({
                     type="number"
                     min={1}
                     max={365}
-                    className="dc-input dc-mono"
-                    style={{ width: 68 }}
+                    className="dc-input dc-mono dc-recur-num-input"
                     disabled={readOnly}
                     value={recurInterval}
-                    onChange={(e) => setRecurInterval(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRecurInterval(val);
+                      dirtyTextFieldsRef.current.add("recurInterval");
+                      scheduleAutoSave(task.id, {
+                        recurrence: buildRecurrence(
+                          recurEnabled,
+                          val,
+                          recurUnit,
+                          recurDays,
+                        ),
+                      });
+                    }}
+                    onBlur={() => void flushAutoSave()}
                     data-testid="drawer-recur-interval"
                   />
                   <DropdownSelect
@@ -504,7 +712,22 @@ export function TaskDetailDrawer({
                     options={recurUnitOptions}
                     ariaLabel="Recurrence unit"
                     disabled={readOnly}
-                    onChange={(v) => setRecurUnit(v as TaskRecurUnit)}
+                    onChange={(v) => {
+                      const nextUnit = v as TaskRecurUnit;
+                      setRecurUnit(nextUnit);
+                      scheduleAutoSave(
+                        task.id,
+                        {
+                          recurrence: buildRecurrence(
+                            recurEnabled,
+                            recurInterval,
+                            nextUnit,
+                            recurDays,
+                          ),
+                        },
+                        true,
+                      );
+                    }}
                     testId="drawer-recur-unit"
                   />
                 </div>
@@ -537,14 +760,20 @@ export function TaskDetailDrawer({
           </div>
 
           <label className="dc-field">
-            <span className="dc-field-label">Description (Markdown)</span>
+            <span className="dc-field-label">Description</span>
             <textarea
-              className="dc-input"
+              className="dc-input dc-textarea"
               rows={4}
-              placeholder="Notes, links, acceptance criteria..."
+              placeholder="Notes, links, acceptance criteria"
               disabled={readOnly}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDescription(val);
+                dirtyTextFieldsRef.current.add("description");
+                scheduleAutoSave(task.id, { description: val });
+              }}
+              onBlur={() => void flushAutoSave()}
               data-testid="drawer-task-description"
             />
           </label>
@@ -553,7 +782,7 @@ export function TaskDetailDrawer({
             <div className="dc-field dc-drawer-subtasks">
               <div className="dc-drawer-subtasks-head">
                 <span className="dc-field-label">
-                  Sub-Tasks ({task.subtaskCompletedCount}/{task.subtaskCount})
+                  Subtasks ({task.subtaskCompletedCount}/{task.subtaskCount})
                 </span>
               </div>
               {(task.subtasks ?? []).length > 0 && (
@@ -596,31 +825,15 @@ export function TaskDetailDrawer({
               )}
 
               {!readOnly && (
-                <div className="dc-task-subtask-add">
-                  <input
-                    type="text"
-                    className="dc-input dc-input-sm"
-                    placeholder="Add subtask (inherits project)..."
-                    value={subtaskTitle}
-                    onChange={(e) => setSubtaskTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void handleSubtaskAdd();
-                      }
-                    }}
-                    data-testid="drawer-add-subtask-input"
-                  />
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary dc-btn-sm"
-                    disabled={saving || !subtaskTitle.trim()}
-                    onClick={() => void handleSubtaskAdd()}
-                    data-testid="drawer-add-subtask-btn"
-                  >
-                    Add
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="dc-task-add-wide-btn is-subtask"
+                  onClick={() => onOpenQuickCaptureForSubtask(task)}
+                  data-testid="drawer-add-subtask-trigger"
+                >
+                  <Icon name="plus" size={12} />
+                  <span>Add Task</span>
+                </button>
               )}
             </div>
           )}
@@ -650,14 +863,14 @@ export function TaskDetailDrawer({
                 <button
                   type="button"
                   className="dc-btn dc-btn-danger dc-btn-sm"
-                  disabled={saving}
+                  disabled={deleting}
                   onClick={async () => {
-                    setSaving(true);
+                    setDeleting(true);
                     try {
                       await onDelete(task.id);
                       onClose();
                     } finally {
-                      setSaving(false);
+                      setDeleting(false);
                     }
                   }}
                   data-testid="drawer-confirm-delete-btn"
@@ -668,8 +881,8 @@ export function TaskDetailDrawer({
             </div>
           )}
 
-          <div className="dc-task-drawer-footer">
-            {!readOnly && (
+          {!readOnly && (
+            <div className="dc-task-drawer-footer">
               <button
                 type="button"
                 className="dc-btn dc-btn-quiet dc-btn-sm"
@@ -680,29 +893,9 @@ export function TaskDetailDrawer({
                 <Icon name="trash" size={13} />
                 Delete
               </button>
-            )}
-
-            <div className="dc-task-drawer-footer-right">
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary dc-btn-sm"
-                onClick={onClose}
-              >
-                {readOnly ? "Close" : "Cancel"}
-              </button>
-              {!readOnly && (
-                <button
-                  type="submit"
-                  className="dc-btn dc-btn-primary dc-btn-sm"
-                  disabled={saving || !title.trim()}
-                  data-testid="drawer-save-task-btn"
-                >
-                  {saving ? "Saving…" : "Save Changes"}
-                </button>
-              )}
             </div>
-          </div>
-        </form>
+          )}
+        </div>
       </div>
     </div>
   );

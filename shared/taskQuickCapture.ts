@@ -27,9 +27,16 @@ export interface QuickCaptureProjectCandidate {
   status?: string;
 }
 
+export interface QuickCaptureParentTaskCandidate {
+  id: number;
+  title: string;
+  projectId?: number | null;
+}
+
 export interface QuickCaptureOptions {
   localToday: string;
   projects?: readonly QuickCaptureProjectCandidate[];
+  parentTasks?: readonly QuickCaptureParentTaskCandidate[];
   defaultToToday?: boolean;
 }
 
@@ -128,11 +135,35 @@ function resolveDateExpr(rawExpr: string, localToday: string): string | "clear" 
   if (clean === "today" || clean === "tod") {
     return localToday;
   }
-  if (clean === "tmr" || clean === "tmrw" || clean === "tomorrow") {
+  if (clean === "tom" || clean === "tmr" || clean === "tmrw" || clean === "tomorrow") {
     return addDaysIso(localToday, 1);
   }
   if (isValidIsoDate(clean)) {
     return clean;
+  }
+
+  // Numeric slash dates: M/D, M/D/YY, M/D/YYYY (e.g., 1/8, 12/25/2027)
+  const slashMatch = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/.exec(clean);
+  if (slashMatch) {
+    const month = Number(slashMatch[1]);
+    const day = Number(slashMatch[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const todayYear = Number(localToday.slice(0, 4));
+      const explicitYearStr = slashMatch[3];
+      const explicitYear = explicitYearStr
+        ? explicitYearStr.length === 2
+          ? 2000 + Number(explicitYearStr)
+          : Number(explicitYearStr)
+        : null;
+      const year = explicitYear ?? todayYear;
+      let candidate = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      if (!isValidIsoDate(candidate)) return null;
+      if (explicitYear === null && candidate < localToday) {
+        candidate = `${String(year + 1).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+      if (isValidIsoDate(candidate)) return candidate;
+    }
+    return null;
   }
 
   // Weekday: next occurrence >= localToday (if today is Mon and user types mon -> today;
@@ -207,6 +238,35 @@ function matchProject(
   return sub ?? null;
 }
 
+function matchParentTask(
+  query: string,
+  parentTasks: readonly QuickCaptureParentTaskCandidate[],
+): QuickCaptureParentTaskCandidate | null {
+  if (parentTasks.length === 0) return null;
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+
+  const exact = parentTasks.find((t) => t.title.toLowerCase() === q);
+  if (exact) return exact;
+
+  const normQ = q.replace(/[^a-z0-9]/g, "");
+  if (normQ) {
+    const prefix = parentTasks.find((t) =>
+      t.title.toLowerCase().replace(/[^a-z0-9]/g, "").startsWith(normQ),
+    );
+    if (prefix) return prefix;
+
+    const sub = parentTasks.find(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.title.toLowerCase().replace(/[^a-z0-9]/g, "").includes(normQ),
+    );
+    return sub ?? null;
+  }
+
+  return parentTasks.find((t) => t.title.toLowerCase().includes(q)) ?? null;
+}
+
 function parseEffortToken(raw: string): number | null {
   const match = /^~(\d+(?:\.\d+)?)(m|min|mins|h|hr|hrs)$/i.exec(raw.trim());
   if (!match) return null;
@@ -262,6 +322,7 @@ export function parseQuickCapture(
     ? options.localToday
     : new Date().toISOString().slice(0, 10);
   const projects = options.projects ?? [];
+  const parentTasks = options.parentTasks ?? [];
   const defaultToToday = options.defaultToToday !== false;
 
   const text = rawText;
@@ -270,6 +331,8 @@ export function parseQuickCapture(
 
   let projectId: number | null = null;
   let projectName: string | null = null;
+  let parentTaskId: number | null = null;
+  let parentTaskTitle: string | null = null;
   let priority: TaskPriority | null = null;
   let taskType: TaskType | null = null;
   let effortMinutes: number | null = null;
@@ -426,6 +489,23 @@ export function parseQuickCapture(
     tokens.push({ kind: "project", raw: pm[0], label: matched.name });
   }
 
+  // 3b. sub:<parent> (supports sub:"Quoted Title" or sub:Token)
+  const subRe = /(?:^|(?<=\s))sub:(?:"([^"]+)"|'([^']+)'|([^\s,]+))/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = subRe.exec(text)) !== null) {
+    if (parentTaskId !== null) break;
+    const start = sm.index;
+    const end = start + sm[0].length;
+    if (overlaps(consumed, start, end)) continue;
+    const rawQuery = sm[1] ?? sm[2] ?? sm[3] ?? "";
+    const matched = matchParentTask(rawQuery, parentTasks);
+    if (!matched) continue;
+    parentTaskId = matched.id;
+    parentTaskTitle = matched.title;
+    consumed.push({ start, end });
+    tokens.push({ kind: "parentTask", raw: sm[0], label: matched.title });
+  }
+
   // 4. !priority
   const prioRe = /(?:^|(?<=\s))!([a-z0-9]+)\b/gi;
   let prm: RegExpExecArray | null;
@@ -505,6 +585,8 @@ export function parseQuickCapture(
     title,
     projectId,
     projectName,
+    parentTaskId,
+    parentTaskTitle,
     priority,
     taskType,
     effortMinutes,
@@ -514,4 +596,34 @@ export function parseQuickCapture(
     recurrence,
     tokens,
   };
+}
+
+/**
+ * Pure two-way sync helper: removes any existing tokens of `kind` from `rawText`
+ * and optionally appends `replacementToken` cleanly separated by a single space.
+ */
+export function upsertQuickCaptureToken(
+  rawText: string,
+  kind: QuickCaptureToken["kind"],
+  replacementToken: string | null,
+  options: QuickCaptureOptions,
+): string {
+  const parsed = parseQuickCapture(rawText, options);
+  const matching = parsed.tokens.filter((t) => t.kind === kind);
+  let next = rawText;
+
+  for (const tok of matching) {
+    const idx = next.indexOf(tok.raw);
+    if (idx >= 0) {
+      next = `${next.slice(0, idx)} ${next.slice(idx + tok.raw.length)}`;
+    }
+  }
+
+  next = next.replace(/\s{2,}/g, " ").trim();
+
+  if (replacementToken && replacementToken.trim()) {
+    next = next ? `${next} ${replacementToken.trim()}` : ` ${replacementToken.trim()}`;
+  }
+
+  return next;
 }

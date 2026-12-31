@@ -27,6 +27,7 @@ import {
   SCHEMA_VERSION_PHASE3B_EVENT_ALIASES,
   SCHEMA_VERSION_PHASE4_RAG,
   SCHEMA_VERSION_PHASE6_TASKS,
+  SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
   SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
 } from "../../shared/constants.js";
 import type {
@@ -123,12 +124,20 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
       seedBuiltinDefaults(db);
 
       const applied = applyMigrations(db, fixedNow);
-      expect(applied).toEqual([SCHEMA_VERSION_PHASE6_TASKS]);
+      expect(applied).toEqual([
+        SCHEMA_VERSION_PHASE6_TASKS,
+        SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+      ]);
       expect(applyMigrations(db, fixedNow)).toEqual([]);
 
       const taskCols = (
         db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>
       ).map((r) => r.name);
+
+      const projCols = (
+        db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>
+      ).map((r) => r.name);
+      expect(projCols).toContain("emoji");
 
       expect(taskCols).toContain("do_date");
       expect(taskCols).toContain("due_date");
@@ -184,15 +193,17 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
         method: "POST",
         body: JSON.stringify({
           name: "Software Engineering",
-          kind: "course",
+          kind: "project",
           termId,
           code: "CS301",
+          emoji: "⚙️",
         }),
       },
     );
     expect(proj1Res.status).toBe(201);
     if (!proj1Res.body.ok) return;
     const proj1Id = proj1Res.body.data.id;
+    expect(proj1Res.body.data.emoji).toBe("⚙️");
 
     const proj2Res = await apiJson<TaskProjectSummaryRecord>(
       baseUrl,
@@ -238,6 +249,37 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
     if (!subRes.body.ok) return;
     expect(subRes.body.data.projectId).toBe(proj1Id);
     expect(subRes.body.data.effectiveProjectId).toBe(proj1Id);
+    expect(subRes.body.data.projectEmoji).toBe("⚙️");
+
+    // Quick Capture with sub: resolves parent task & inherits project
+    const qcSubRes = await apiJson<QuickCaptureTaskResponse>(
+      baseUrl,
+      "/api/deuxcer/tasks/quick-capture",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          rawText: 'Verify foreign keys sub:"Design database schema" do:tom',
+          localToday,
+        }),
+      },
+    );
+    expect(qcSubRes.status).toBe(201);
+    if (qcSubRes.body.ok) {
+      expect(qcSubRes.body.data.task.parentTaskId).toBe(parentId);
+      expect(qcSubRes.body.data.task.effectiveProjectId).toBe(proj1Id);
+      expect(qcSubRes.body.data.task.doDate).toBe("2027-01-01");
+    }
+
+    // Today deduplicates subtask when parent is also on today
+    const todayCheck = await apiJson<TasksListResponse>(
+      baseUrl,
+      `/api/deuxcer/tasks?view=today&localToday=${localToday}`,
+    );
+    expect(todayCheck.status).toBe(200);
+    if (todayCheck.body.ok) {
+      expect(todayCheck.body.data.tasks.some((t) => t.id === parentId)).toBe(true);
+      expect(todayCheck.body.data.tasks.some((t) => t.id === subRes.body.data!.id)).toBe(false);
+    }
 
     // Self-parenting must return 400
     const cycleRes = await apiJson<TaskRecord>(baseUrl, `/api/deuxcer/tasks/${parentId}`, {
@@ -277,7 +319,7 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
     if (!listProj.body.ok) return;
     expect(listProj.body.data.noProjectCounts.openTasks).toBe(1);
     const cs301 = listProj.body.data.projects.find((p) => p.id === proj1Id);
-    expect(cs301?.totalTasks).toBe(2);
+    expect(cs301?.totalTasks).toBe(3);
 
     // Archive Semester archives term and CS301
     const archRes = await apiJson<ArchiveTaskTermResponse>(

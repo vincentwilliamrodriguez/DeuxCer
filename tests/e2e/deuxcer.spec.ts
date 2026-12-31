@@ -1792,18 +1792,16 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.getByTestId("mode-demo").click();
     await expect(page.getByTestId("overdue-banner")).toBeVisible();
     await expect(page.getByTestId("assessments-countdown-strip")).toBeVisible();
-    await expect(page.getByTestId("today-subtab-active")).toContainText(/\(\d+\)/);
-    await expect(page.getByTestId("today-subtab-done")).toContainText(/\(\d+\)/);
-
-    // Expand subtasks on Today
+    // Unified Today shows Completed today directly below Active (no Active/Done subtab)
+    await expect(page.getByTestId("today-done-list")).toBeVisible();
+    // Subtasks are expanded by default on Today
+    await expect(page.locator('[data-testid^="task-subtasks-list-"]').first()).toBeVisible();
+    // Toggle subtasks closed then open again
     const firstSubToggle = page.locator('[data-testid^="task-subtasks-toggle-"]').first();
-    await expect(firstSubToggle).toBeVisible();
+    await firstSubToggle.click();
+    await expect(page.locator('[data-testid^="task-subtasks-list-"]')).toHaveCount(0);
     await firstSubToggle.click();
     await expect(page.locator('[data-testid^="task-subtasks-list-"]').first()).toBeVisible();
-
-    // Check Today -> Done subtab
-    await page.getByTestId("today-subtab-done").click();
-    await expect(page.getByTestId("today-done-list")).toBeVisible();
 
     // Check Tomorrow tab
     await page.getByTestId("tab-tomorrow").click();
@@ -1876,12 +1874,20 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.getByTestId("new-project-btn").click();
     await page.getByTestId("project-name-input").fill("Operating Systems");
     await page.getByTestId("project-code-input").fill("CS301");
-    await page.getByTestId("project-kind-select").click();
-    await page.getByRole("option", { name: "Course" }).click();
+    await page.getByTestId("project-emoji-input").fill("💻");
     await page.getByTestId("project-term-select").click();
     await page.getByRole("option", { name: "Spring 2027" }).click();
     await page.getByTestId("project-submit-btn").click();
     await expect(page.getByTestId("project-detail-pane")).toContainText("Operating Systems");
+    await expect(page.getByTestId("project-detail-pane")).toContainText("💻");
+
+    // 1b. Contextual "+ Add Task" inside Project opens Quick Capture pre-filled with @CS301 and cursor before @
+    await page.getByTestId("project-add-task-btn").click();
+    const projQcInput = page.getByTestId("quick-capture-input");
+    await expect(projQcInput).toHaveValue(" @CS301");
+    const caretPos = await projQcInput.evaluate((el) => (el as HTMLInputElement).selectionStart);
+    expect(caretPos).toBe(0);
+    await page.keyboard.press("Escape");
 
     // 2. Return to Today and capture a recurring Assessment via circular + Quick Capture FAB
     await page.getByTestId("tab-today").click();
@@ -1889,7 +1895,8 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     const qcInput = page.getByTestId("quick-capture-input");
     await expect(qcInput).toBeVisible();
     await expect(qcInput).toBeFocused();
-    await expect(page.getByTestId("qc-pill-do-date")).toContainText("Do: Today");
+    await expect(page.getByTestId("qc-chip-date")).toContainText("Today");
+    await expect(page.getByTestId("qc-chip-type")).toContainText("General");
 
     const futureDue = (() => {
       const dt = new Date();
@@ -1903,10 +1910,10 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await qcInput.fill(
       `Kernel lab checkpoint @CS301 !high #assessment ~1h due:${futureDue} every day`,
     );
-    await expect(page.getByTestId("qc-pill-project")).toContainText("Operating Systems");
-    await expect(page.getByTestId("qc-pill-priority")).toContainText("High");
-    await expect(page.getByTestId("qc-pill-type")).toContainText("Assessment");
-    await expect(page.getByTestId("qc-pill-effort")).toContainText("~1h");
+    await expect(page.getByTestId("qc-chip-project")).toContainText("CS301");
+    await expect(page.getByTestId("qc-chip-priority")).toContainText("***");
+    await expect(page.getByTestId("qc-chip-type")).toContainText("Assessment");
+    await expect(page.getByTestId("qc-chip-effort")).toContainText("~1h");
     await expect(page.getByTestId("qc-pill-recurrence")).toContainText("Daily");
     await page.getByTestId("quick-capture-submit").click();
 
@@ -1916,14 +1923,15 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
       "Kernel lab checkpoint",
     );
 
-    // 3. Quick Capture edge cases: `every 2w`, `do:tmr 3 chapters`, `@` Tab autocomplete, and Clear Date overriding typed `do:tmr`
+    // 3. Quick Capture: `every 2w`, `do:tom`, numeric `due:1/8`, unified Date chip Unscheduled, and upward autocomplete
     await page.getByTestId("tasks-quick-capture-fab").click();
-    await page.getByTestId("quick-capture-input").fill("Read do:tmr 3 chapters every 2w");
-    await expect(page.getByTestId("qc-pill-do-date")).toContainText("Do: Tomorrow");
+    await page.getByTestId("quick-capture-input").fill("Read do:tom 3 chapters every 2w");
+    await expect(page.getByTestId("qc-chip-date")).toContainText("Tomorrow");
     await expect(page.getByTestId("qc-pill-recurrence")).toContainText("Every 2 weeks");
-    await page.getByTestId("qc-chip-clear-date").click();
-    await expect(page.getByTestId("qc-pill-unscheduled")).toBeVisible();
-    await page.getByTestId("quick-capture-input").fill("Organize study desk cables");
+    await page.getByTestId("qc-chip-date").click();
+    await page.getByTestId("qc-date-clear").click();
+    await expect(page.getByTestId("qc-chip-date")).toContainText("Unscheduled");
+    await page.getByTestId("quick-capture-input").fill("Organize study desk cables do:none");
     await page.getByTestId("quick-capture-submit").click();
 
     await page.getByTestId("tab-upcoming").click();
@@ -1931,21 +1939,29 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
       "Organize study desk cables",
     );
 
-    // 3b. Tomorrow inline quick-edit for priority/project/date (US-P6-05)
+    // 3b. Tomorrow contextual + Add Task, upward @ / ! / # / ~ autocomplete
     await page.getByTestId("tab-tomorrow").click();
-    await page.getByTestId("tomorrow-plan-btn").click();
-    await page.getByTestId("quick-capture-input").fill("Draft lab notes @CS");
+    await page.getByTestId("tomorrow-add-task-btn").click();
+    await expect(page.getByTestId("quick-capture-input")).toHaveValue(" do:tom");
+    await page.getByTestId("quick-capture-input").fill("Draft lab notes do:tom @CS");
     await expect(page.getByTestId("quick-capture-autocomplete")).toBeVisible();
     await page.getByTestId("quick-capture-input").press("Tab");
-    await expect(page.getByTestId("qc-pill-project")).toContainText("Operating Systems");
+    await expect(page.getByTestId("qc-chip-project")).toContainText("CS301");
+    await page.getByTestId("quick-capture-input").type("!");
+    await expect(page.getByTestId("quick-capture-autocomplete")).toHaveAttribute("data-kind", "priority");
+    await page.getByTestId("quick-capture-input").type("u");
+    await page.getByTestId("quick-capture-input").press("Enter");
+    await page.getByTestId("quick-capture-input").type("#s");
+    await expect(page.getByTestId("quick-capture-autocomplete")).toHaveAttribute("data-kind", "type");
+    await page.getByTestId("quick-capture-input").press("Enter");
+    await page.getByTestId("quick-capture-input").type("~3");
+    await expect(page.getByTestId("quick-capture-autocomplete")).toHaveAttribute("data-kind", "effort");
+    await page.getByTestId("quick-capture-input").press("Enter");
     await page.getByTestId("quick-capture-submit").click();
     await expect(page.getByTestId("tomorrow-task-list")).toContainText("Draft lab notes");
-    await page.locator('[data-testid^="task-inline-edit-toggle-"]').first().click();
-    await page.locator('[data-testid^="inline-edit-priority-"]').first().click();
-    await page.getByRole("option", { name: "Urgent" }).click();
-    await expect(page.getByTestId("tomorrow-task-list")).toContainText("Urgent");
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("****");
 
-    // 4. Check off recurring task on Today -> reload -> Undo from Today -> Done restores prior Today date!
+    // 4. Check off recurring task on Today -> reload -> click green checkbox in Completed today restores prior Today date!
     await page.getByTestId("tab-today").click();
     await page
       .getByRole("button", { name: 'Complete "Kernel lab checkpoint"' })
@@ -1955,27 +1971,30 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
       "Kernel lab checkpoint",
     );
 
-    // Full page reload BEFORE Undo to verify persisted completion rollback!
     await page.reload();
-    await page.getByTestId("today-subtab-done").click();
     await expect(page.getByTestId("today-done-list")).toContainText("Kernel lab checkpoint");
     await expect(page.getByTestId("today-done-list")).toContainText("Recurring");
     await page.locator('[data-testid^="undo-completion-"]').first().click();
-    await page.getByTestId("today-subtab-active").click();
     await expect(page.getByTestId("today-active-list")).toContainText("Kernel lab checkpoint");
 
-    // 5. Task Detail Drawer: add subtask (inherits parent project) & create an overdue date -> reschedule banner
+    // 5. Task Detail Drawer auto-save (no Save Changes button) + subtask via Quick Capture sub:
     await page
       .getByRole("button", { name: "Kernel lab checkpoint", exact: true })
       .click();
     await expect(page.getByTestId("task-detail-drawer")).toBeVisible();
-    await page.getByTestId("drawer-add-subtask-input").fill("Write page table unit test");
-    await page.getByTestId("drawer-add-subtask-btn").click();
+    await expect(page.getByTestId("drawer-save-task-btn")).toHaveCount(0);
+    await page.getByTestId("drawer-add-subtask-trigger").click();
+    await expect(page.getByTestId("quick-capture-input")).toHaveValue(
+      ' sub:"Kernel lab checkpoint"',
+    );
+    await page.getByTestId("quick-capture-input").press("Home");
+    await page.keyboard.type("Write page table unit test");
+    await page.getByTestId("quick-capture-submit").click();
     await expect(page.getByTestId("task-detail-drawer")).toContainText(
       "Write page table unit test",
     );
 
-    // Move Do Date to yesterday so Overdue banner triggers
+    // Move Do Date to yesterday via auto-save so Overdue banner triggers
     const yesterday = (() => {
       const dt = new Date();
       dt.setDate(dt.getDate() - 1);
@@ -1985,34 +2004,40 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
       return `${y}-${m}-${d}`;
     })();
     await page.getByTestId("drawer-task-do-date").fill(yesterday);
-    await page.getByTestId("drawer-save-task-btn").click();
+    await expect(page.getByTestId("drawer-autosave-status")).toContainText("Saved");
+    await page.getByTestId("task-drawer-close").click();
 
     await expect(page.getByTestId("overdue-banner")).toBeVisible();
     await page.getByTestId("reschedule-overdue-btn").click();
     await expect(page.getByTestId("overdue-banner")).toHaveCount(0);
     await expect(page.getByTestId("today-active-list")).toContainText("Kernel lab checkpoint");
 
-    // Verify subtask inherited parent project ("CS301 · Operating Systems")
-    await page.locator('[data-testid^="task-subtasks-toggle-"]').first().click();
+    // Subtask is already expanded by default & inherited parent project
     await page
       .getByRole("button", { name: "Write page table unit test", exact: true })
       .click();
     await expect(page.getByTestId("drawer-task-project")).toContainText("Operating Systems");
     await page.getByTestId("task-drawer-close").click();
 
-    // 6. Complete Tomorrow task via TaskDetailDrawer Status = Done -> logs in Today -> Done!
+    // 6. Complete Tomorrow task via TaskDetailDrawer Status = Done auto-save -> logs in Completed today!
     await page.getByTestId("tab-tomorrow").click();
     await page
       .getByRole("button", { name: "Draft lab notes", exact: true })
       .click();
     await page.getByTestId("drawer-task-status").click();
     await page.getByRole("option", { name: "Done" }).click();
-    await page.getByTestId("drawer-save-task-btn").click();
+    await expect(page.getByTestId("drawer-autosave-status")).toContainText("Saved");
+    await page.getByTestId("task-drawer-close").click();
     await page.getByTestId("tab-today").click();
-    await page.getByTestId("today-subtab-done").click();
     await expect(page.getByTestId("today-done-list")).toContainText("Draft lab notes");
 
-    // 7. Delete Unscheduled task via Task Detail Drawer inline confirmation banner
+    // 7. Inline calendar popover on Today task date
+    await page.locator('[data-testid^="task-do-date-"]').first().click();
+    await expect(page.getByTestId("task-date-popover")).toBeVisible();
+    await page.getByTestId("date-popover-tomorrow").click();
+    await expect(page.getByTestId("task-date-popover")).toHaveCount(0);
+
+    // 8. Delete Unscheduled task via Task Detail Drawer inline confirmation banner
     await page.getByTestId("tab-upcoming").click();
     await page
       .getByRole("button", { name: "Organize study desk cables", exact: true })
@@ -2024,7 +2049,7 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
       "Organize study desk cables",
     );
 
-    // 8. 1-click Archive Semester on Projects tab with inline confirmation
+    // 9. 1-click Archive Semester on Projects tab with inline confirmation
     await page.getByTestId("tab-projects").click();
     await page.locator('[data-testid^="archive-term-btn-"]').first().click();
     await page.locator('[data-testid^="confirm-archive-term-btn-"]').first().click();
@@ -2226,7 +2251,7 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
     await page.getByTestId("qc-chip-priority").click();
     await page
       .getByTestId("qc-picker-priority")
-      .getByRole("button", { name: "High" })
+      .getByRole("button", { name: /High/i })
       .click();
     await page.getByTestId("qc-chip-effort").click();
     await page
@@ -2235,14 +2260,14 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
       .click();
     await page
       .getByTestId("quick-capture-input")
-      .fill("Offline flashcards review every day");
+      .fill("Offline flashcards review !high ~30m every day");
     await page.getByTestId("quick-capture-submit").click();
 
     await expect(page.getByTestId("today-active-list")).toContainText(
       "Offline flashcards review",
     );
 
-    // 5. Check off recurring task offline -> rolls forward to Tomorrow & logs in Today -> Done
+    // 5. Check off recurring task offline -> rolls forward to Tomorrow & logs in Completed today
     await page
       .getByRole("button", { name: 'Complete "Offline flashcards review"' })
       .click();
@@ -2250,10 +2275,9 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
       "Offline flashcards review",
     );
 
-    // 6. FULL OFFLINE COLD RELOAD -> verify persistence in OPFS + post-reload Undo!
+    // 6. FULL OFFLINE COLD RELOAD -> verify persistence in OPFS + unified Completed today section!
     await page.reload();
     await expect(page.getByTestId("tasks-today-view")).toBeVisible();
-    await page.getByTestId("today-subtab-done").click();
     await expect(page.getByTestId("today-done-list")).toContainText(
       "Offline flashcards review",
     );

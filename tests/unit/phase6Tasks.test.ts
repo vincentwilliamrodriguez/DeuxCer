@@ -15,7 +15,10 @@ import {
   updateTask,
 } from "../../server/src/repositories/tasksRepository.js";
 import type { SqlDb, SqlInputValue, SqlStatement } from "../../shared/sqlDb.js";
-import { parseQuickCapture } from "../../shared/taskQuickCapture.js";
+import {
+  parseQuickCapture,
+  upsertQuickCaptureToken,
+} from "../../shared/taskQuickCapture.js";
 import {
   addMonthsClampedIso,
   addYearsClampedIso,
@@ -138,6 +141,57 @@ describe("Phase 6 — taskQuickCapture (unit)", () => {
     expect(followedByDigits.title).toBe("Read 3 chapters 5pm");
     expect(followedByDigits.doDate).toBe("2027-01-01");
     expect(followedByDigits.dueDate).toBe("2026-12-31");
+  });
+
+  it("supports do:tom/due:tom, numeric M/D and M/D/YYYY dates, invalid date rejection, sub: parent tokens, and upsertQuickCaptureToken", () => {
+    const tom = parseQuickCapture("Draft slides do:tom due:1/8", {
+      localToday,
+      projects,
+    });
+    expect(tom.title).toBe("Draft slides");
+    expect(tom.doDate).toBe("2027-01-01");
+    expect(tom.dueDate).toBe("2027-01-08");
+
+    const explicitYear = parseQuickCapture("Tax form due:12/25/2027 do:1/5/27", {
+      localToday,
+      projects,
+    });
+    expect(explicitYear.dueDate).toBe("2027-12-25");
+    expect(explicitYear.doDate).toBe("2027-01-05");
+
+    const invalidDate = parseQuickCapture("Bad date due:2/30", {
+      localToday,
+      projects,
+    });
+    expect(invalidDate.dueDate).toBeNull();
+    expect(invalidDate.title).toBe("Bad date due:2/30");
+
+    const parentTasks = [
+      { id: 9, title: "Review graph traversal lecture notes", projectId: 1 },
+    ];
+    const subParsed = parseQuickCapture(
+      'Trace Bellman-Ford sub:"Review graph traversal lecture notes" !high',
+      { localToday, projects, parentTasks },
+    );
+    expect(subParsed.title).toBe("Trace Bellman-Ford");
+    expect(subParsed.parentTaskId).toBe(9);
+    expect(subParsed.parentTaskTitle).toBe("Review graph traversal lecture notes");
+    expect(subParsed.priority).toBe("high");
+
+    const updated = upsertQuickCaptureToken(
+      "Study chapter 4 !low @CS201",
+      "priority",
+      "!urgent",
+      { localToday, projects, parentTasks },
+    );
+    expect(updated).toBe("Study chapter 4 @CS201 !urgent");
+    const removed = upsertQuickCaptureToken(
+      updated,
+      "project",
+      null,
+      { localToday, projects, parentTasks },
+    );
+    expect(removed).toBe("Study chapter 4 !urgent");
   });
 });
 
@@ -305,7 +359,7 @@ describe("Phase 6 — Universal SqlDb Proxy Parity (unit)", () => {
         ),
       ).toThrow(/earlier than start date/i);
 
-      // Reschedule overdue subtask preserves dueDate
+      // Reschedule overdue subtask preserves dueDate; parent is also on today so subtask deduplicates cleanly
       updateTask(proxyDb, sub.id, { dueDate: "2026-12-30" }, fixedNow);
       const resched = rescheduleOverdueTasks(
         proxyDb,
@@ -314,9 +368,12 @@ describe("Phase 6 — Universal SqlDb Proxy Parity (unit)", () => {
       );
       expect(resched.taskIds).toContain(sub.id);
       const todayView = listTasks(proxyDb, { view: "today", localToday: "2026-12-31" }, fixedNow);
-      const subAfter = todayView.tasks.find((t) => t.id === sub.id);
-      expect(subAfter?.doDate).toBe("2026-12-31");
-      expect(subAfter?.dueDate).toBe("2026-12-30");
+      // Subtask is deduplicated out of flat top-level rows and appears nested inside parent
+      expect(todayView.tasks.some((t) => t.id === sub.id)).toBe(false);
+      const parentOnToday = todayView.tasks.find((t) => t.id === qc.task.id);
+      const subNested = parentOnToday?.subtasks?.find((t) => t.id === sub.id);
+      expect(subNested?.doDate).toBe("2026-12-31");
+      expect(subNested?.dueDate).toBe("2026-12-30");
 
       // 1-click Archive Semester archives term and assigned course
       const archived = archiveTaskTerm(proxyDb, term.id, { archiveProjects: true }, fixedNow);

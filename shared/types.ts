@@ -1828,6 +1828,7 @@ export interface TaskProjectSummaryRecord {
   termName: string | null;
   status: TaskProjectStatus;
   code: string;
+  emoji: string;
   colorHex: string;
   notes: string;
   sortOrder: number;
@@ -1859,6 +1860,7 @@ export interface CreateTaskProjectRequest {
   termId?: number | null;
   status?: TaskProjectStatus;
   code?: string;
+  emoji?: string;
   colorHex?: string;
   notes?: string;
   sortOrder?: number;
@@ -1870,6 +1872,7 @@ export interface UpdateTaskProjectRequest {
   termId?: number | null;
   status?: TaskProjectStatus;
   code?: string;
+  emoji?: string;
   colorHex?: string;
   notes?: string;
   sortOrder?: number;
@@ -1883,6 +1886,8 @@ export interface TaskRecord {
   projectId: number | null;
   effectiveProjectId: number | null;
   projectName: string | null;
+  projectCode?: string | null;
+  projectEmoji?: string | null;
   projectKind: TaskProjectKind | null;
   projectColorHex: string | null;
   parentTaskId: number | null;
@@ -1916,6 +1921,8 @@ export interface TaskCompletionRecord {
   cycleTimeDays: number | null;
   snapshotProjectId: number | null;
   snapshotProjectName: string;
+  snapshotProjectCode?: string | null;
+  snapshotProjectEmoji?: string | null;
   snapshotPriority: TaskPriority;
   snapshotTaskType: TaskType;
   snapshotIsRecurring: boolean;
@@ -1928,6 +1935,8 @@ export interface UpcomingAssessmentRecord {
   title: string;
   projectId: number | null;
   projectName: string | null;
+  projectCode?: string | null;
+  projectEmoji?: string | null;
   projectColorHex: string | null;
   dueDate: string;
   doDate: string | null;
@@ -1992,7 +2001,7 @@ export interface UpdateTaskRequest {
 }
 
 export interface QuickCaptureToken {
-  kind: "project" | "priority" | "taskType" | "effort" | "doDate" | "dueDate" | "recurrence";
+  kind: "project" | "parentTask" | "priority" | "taskType" | "effort" | "doDate" | "dueDate" | "recurrence";
   raw: string;
   label: string;
 }
@@ -2001,6 +2010,8 @@ export interface QuickCaptureParseResult {
   title: string;
   projectId: number | null;
   projectName: string | null;
+  parentTaskId: number | null;
+  parentTaskTitle: string | null;
   priority: TaskPriority | null;
   taskType: TaskType | null;
   effortMinutes: number | null;

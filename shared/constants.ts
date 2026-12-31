@@ -484,6 +484,7 @@ export const RAG_MATCH_REASON_LABELS: Record<
 // ---------------------------------------------------------------------------
 
 export const SCHEMA_VERSION_PHASE6_TASKS = "007_tasks_module";
+export const SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI = "007b_task_project_emoji";
 
 export const TASK_STATUSES = ["todo", "doing", "waiting", "done"] as const;
 
@@ -516,6 +517,32 @@ export const TASK_PRIORITY_LABELS: Record<
   low: "Low",
   none: "None",
 };
+
+export const TASK_PRIORITY_ASTERISKS: Record<
+  (typeof TASK_PRIORITIES)[number],
+  string
+> = {
+  urgent: "****",
+  high: "***",
+  medium: "**",
+  low: "*",
+  none: "",
+};
+
+export const PROJECT_EMOJI_PRESETS = [
+  "💻",
+  "📊",
+  "📚",
+  "🧠",
+  "🧪",
+  "📐",
+  "📝",
+  "🎯",
+  "🏃",
+  "🏠",
+  "⚡",
+  "🎨",
+] as const;
 
 export const TASK_TYPES = ["general", "assessment", "study", "chore"] as const;
 

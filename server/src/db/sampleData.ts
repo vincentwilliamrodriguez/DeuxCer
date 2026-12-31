@@ -1011,16 +1011,17 @@ function seedDemoTasks(db: DatabaseSync, now: Date): void {
 
   // 2. Unified Projects (2 active courses, 1 archived course, 1 project, 1 area)
   const insertProj = db.prepare(`
-    INSERT INTO task_projects (name, kind, term_id, status, code, color_hex, notes, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO task_projects (name, kind, term_id, status, code, emoji, color_hex, notes, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const dsaId = Number(
     insertProj.run(
       "Data Structures & Algorithms",
-      "course",
+      "project",
       activeTermId,
       "doing",
       "CS201",
+      "💻",
       "#10b981",
       "Trees, graphs, dynamic programming, and weekly lab sets.",
       10,
@@ -1031,10 +1032,11 @@ function seedDemoTasks(db: DatabaseSync, now: Date): void {
   const statsId = Number(
     insertProj.run(
       "Applied Statistics",
-      "course",
+      "project",
       activeTermId,
       "doing",
       "STAT210",
+      "📊",
       "#38bdf8",
       "Regression modeling, ANOVA, and R/Python lab notebooks.",
       20,
@@ -1045,10 +1047,11 @@ function seedDemoTasks(db: DatabaseSync, now: Date): void {
   const appDevId = Number(
     insertProj.run(
       "App Development",
-      "course",
+      "project",
       archivedTermId,
       "archived",
       "IT108",
+      "📱",
       "#64748b",
       "Completed last semester.",
       30,
@@ -1063,6 +1066,7 @@ function seedDemoTasks(db: DatabaseSync, now: Date): void {
       null,
       "doing",
       "DC",
+      "🧠",
       "#84cc16",
       "Offline-first personal tasks, journal analytics, and wiki.",
       40,
@@ -1073,10 +1077,11 @@ function seedDemoTasks(db: DatabaseSync, now: Date): void {
   const healthAreaId = Number(
     insertProj.run(
       "Health & Routine",
-      "area",
+      "project",
       null,
       "ongoing",
       "HLTH",
+      "🏃",
       "#f59e0b",
       "Consistent workouts, sleep hygiene, and weekly errands.",
       50,

@@ -10,6 +10,7 @@ import {
   SCHEMA_VERSION_PHASE4_RAG,
   SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
   SCHEMA_VERSION_PHASE6_TASKS,
+  SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
 } from "../../../shared/constants.js";
 import { countWords } from "../../../shared/moodMath.js";
 
@@ -558,6 +559,22 @@ function ensureTaskCompletionUndoColumns(db: SqlDb): void {
   }
 }
 
+function ensureTaskProjectEmojiColumn(db: SqlDb): void {
+  const table = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_projects'",
+    )
+    .get();
+  if (!table) return;
+  const cols = db
+    .prepare("PRAGMA table_info(task_projects)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("emoji")) {
+    db.exec("ALTER TABLE task_projects ADD COLUMN emoji TEXT NOT NULL DEFAULT '';");
+  }
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE1,
@@ -600,6 +617,11 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE6_TASKS,
     sql: MIGRATION_007_TASKS_MODULE,
+  },
+  {
+    version: SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+    sql: "-- Handled idempotently in afterSql so pre-existing columns never fail.",
+    afterSql: ensureTaskProjectEmojiColumn,
   },
 ];
 
@@ -649,9 +671,10 @@ export function applyMigrations(
     }
   }
 
-  // Idempotently ensure task_completions undo snapshot columns exist on DBs
-  // initialized with an earlier build of 007_tasks_module.
+  // Idempotently ensure task_completions undo snapshot columns and
+  // task_projects.emoji exist on DBs initialized with an earlier build.
   ensureTaskCompletionUndoColumns(db);
+  ensureTaskProjectEmojiColumn(db);
 
   return newlyApplied;
 }

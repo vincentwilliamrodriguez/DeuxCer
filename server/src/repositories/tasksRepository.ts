@@ -188,6 +188,8 @@ function mapCompletionRow(row: Record<string, unknown>): TaskCompletionRecord {
         ? null
         : Number(row.snapshot_project_id),
     snapshotProjectName: String(row.snapshot_project_name ?? "No Project"),
+    snapshotProjectCode: row.snapshot_project_code ? String(row.snapshot_project_code) : null,
+    snapshotProjectEmoji: row.snapshot_project_emoji ? String(row.snapshot_project_emoji) : null,
     snapshotPriority: (row.snapshot_priority as TaskPriority) ?? "none",
     snapshotTaskType: (row.snapshot_task_type as TaskType) ?? "general",
     snapshotIsRecurring: Number(row.snapshot_is_recurring) === 1,
@@ -205,6 +207,8 @@ const TASK_SELECT_SQL = `
     t.project_id,
     COALESCE(t.project_id, parent.project_id) AS effective_project_id,
     p.name AS project_name,
+    p.code AS project_code,
+    p.emoji AS project_emoji,
     p.kind AS project_kind,
     p.color_hex AS project_color_hex,
     t.parent_task_id,
@@ -255,6 +259,8 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
         ? null
         : Number(row.effective_project_id),
     projectName: row.project_name ? String(row.project_name) : null,
+    projectCode: row.project_code ? String(row.project_code) : null,
+    projectEmoji: row.project_emoji ? String(row.project_emoji) : null,
     projectKind: row.project_kind ? (String(row.project_kind) as TaskProjectKind) : null,
     projectColorHex: row.project_color_hex ? String(row.project_color_hex) : null,
     parentTaskId:
@@ -654,6 +660,7 @@ function buildProjectSummaryRow(
     termName: projectRow.term_name ? String(projectRow.term_name) : null,
     status: String(projectRow.status) as TaskProjectStatus,
     code: String(projectRow.code ?? ""),
+    emoji: String(projectRow.emoji ?? ""),
     colorHex: String(projectRow.color_hex ?? "#10b981"),
     notes: String(projectRow.notes ?? ""),
     sortOrder: Number(projectRow.sort_order ?? 0),
@@ -763,6 +770,7 @@ export function createTaskProject(
   if (termId !== null) assertTermExists(db, termId);
 
   const code = (input.code ?? "").trim();
+  const emoji = (input.emoji ?? "").trim().slice(0, 16);
   const colorHex = (input.colorHex ?? "#10b981").trim() || "#10b981";
   const notes = (input.notes ?? "").trim();
   const sortOrder = Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0;
@@ -770,10 +778,10 @@ export function createTaskProject(
 
   const res = db
     .prepare(
-      `INSERT INTO task_projects (name, kind, term_id, status, code, color_hex, notes, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO task_projects (name, kind, term_id, status, code, emoji, color_hex, notes, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(name, kind, termId, status, code, colorHex, notes, sortOrder, nowIso, nowIso);
+    .run(name, kind, termId, status, code, emoji, colorHex, notes, sortOrder, nowIso, nowIso);
 
   const row = db
     .prepare(
@@ -822,6 +830,10 @@ export function updateTaskProject(
   if (termId !== null) assertTermExists(db, termId);
 
   const code = input.code !== undefined ? input.code.trim() : String(existing.code ?? "");
+  const emoji =
+    input.emoji !== undefined
+      ? input.emoji.trim().slice(0, 16)
+      : String(existing.emoji ?? "");
   const colorHex =
     input.colorHex !== undefined
       ? input.colorHex.trim() || "#10b981"
@@ -833,9 +845,9 @@ export function updateTaskProject(
 
   db.prepare(
     `UPDATE task_projects
-     SET name = ?, kind = ?, term_id = ?, status = ?, code = ?, color_hex = ?, notes = ?, sort_order = ?, updated_at = ?
+     SET name = ?, kind = ?, term_id = ?, status = ?, code = ?, emoji = ?, color_hex = ?, notes = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
-  ).run(name, kind, termId, status, code, colorHex, notes, sortOrder, nowIso, id);
+  ).run(name, kind, termId, status, code, emoji, colorHex, notes, sortOrder, nowIso, id);
 
   const row = db
     .prepare(
@@ -991,6 +1003,31 @@ export function listTasks(
     overdueRows.map(mapTaskRow).sort(compareTasksByUrgency),
   );
 
+  // Deduplicate subtasks whose parent is already visible in the same date view
+  // so expanded-by-default subtasks never appear twice (nested AND standalone).
+  let dedupedTasks = rawTasks;
+  let dedupedOverdueTasks = overdueTasks;
+  if (view === "today") {
+    const visibleParentIds = new Set<number>();
+    for (const t of [...rawTasks, ...overdueTasks]) {
+      if (t.parentTaskId === null) visibleParentIds.add(t.id);
+    }
+    dedupedTasks = rawTasks.filter(
+      (t) => t.parentTaskId === null || !visibleParentIds.has(t.parentTaskId),
+    );
+    dedupedOverdueTasks = overdueTasks.filter(
+      (t) => t.parentTaskId === null || !visibleParentIds.has(t.parentTaskId),
+    );
+  } else if (view === "tomorrow" || view === "upcoming") {
+    const visibleParentIds = new Set<number>();
+    for (const t of rawTasks) {
+      if (t.parentTaskId === null) visibleParentIds.add(t.id);
+    }
+    dedupedTasks = rawTasks.filter(
+      (t) => t.parentTaskId === null || !visibleParentIds.has(t.parentTaskId),
+    );
+  }
+
   // Unscheduled open tasks (for Upcoming -> Unscheduled section)
   const unschedExtra = [
     "t.status != 'done'",
@@ -1009,9 +1046,11 @@ export function listTasks(
   // Today -> Done completions
   const compRows = db
     .prepare(
-      `SELECT * FROM task_completions
-       WHERE completed_date = ?
-       ORDER BY completed_at DESC, id DESC`,
+      `SELECT tc.*, p.code AS snapshot_project_code, p.emoji AS snapshot_project_emoji
+       FROM task_completions tc
+       LEFT JOIN task_projects p ON p.id = tc.snapshot_project_id
+       WHERE tc.completed_date = ?
+       ORDER BY tc.completed_at DESC, tc.id DESC`,
     )
     .all(localToday);
   const todayDoneCompletions = compRows.map(mapCompletionRow);
@@ -1035,6 +1074,8 @@ export function listTasks(
       title: task.title,
       projectId: task.effectiveProjectId,
       projectName: task.projectName,
+      projectCode: task.projectCode ?? null,
+      projectEmoji: task.projectEmoji ?? null,
       projectColorHex: task.projectColorHex,
       dueDate: task.dueDate!,
       doDate: task.doDate,
@@ -1048,8 +1089,8 @@ export function listTasks(
   return {
     localToday,
     localTomorrow,
-    tasks: rawTasks,
-    overdueTasks,
+    tasks: dedupedTasks,
+    overdueTasks: dedupedOverdueTasks,
     unscheduledTasks,
     todayDoneCompletions,
     upcomingAssessments,
@@ -1169,10 +1210,14 @@ export function quickCaptureTask(
   const projectRows = db
     .prepare("SELECT id, name, code, status FROM task_projects WHERE status != 'archived'")
     .all() as Array<{ id: number; name: string; code: string; status: string }>;
+  const parentRows = db
+    .prepare("SELECT id, title, project_id AS projectId FROM tasks WHERE parent_task_id IS NULL AND status != 'done'")
+    .all() as Array<{ id: number; title: string; projectId: number | null }>;
 
   const parsed = parseQuickCapture(input.rawText ?? "", {
     localToday,
     projects: projectRows,
+    parentTasks: parentRows,
     defaultToToday: input.overrides?.doDate === undefined,
   });
 
@@ -1187,14 +1232,19 @@ export function quickCaptureTask(
     );
   }
 
+  const resolvedParentTaskId =
+    ov.parentTaskId !== undefined ? ov.parentTaskId : parsed.parentTaskId;
+  const resolvedProjectId =
+    ov.projectId !== undefined ? ov.projectId : parsed.projectId;
+
   const task = createTask(
     db,
     {
       title: finalTitle,
       status: ov.status ?? "todo",
       priority: ov.priority ?? parsed.priority ?? "none",
-      projectId: ov.projectId !== undefined ? ov.projectId : parsed.projectId,
-      parentTaskId: ov.parentTaskId ?? null,
+      projectId: resolvedProjectId,
+      parentTaskId: resolvedParentTaskId,
       doDate: ov.doDate !== undefined ? ov.doDate : parsed.doDate,
       dueDate: ov.dueDate !== undefined ? ov.dueDate : parsed.dueDate,
       taskType: ov.taskType ?? parsed.taskType ?? "general",

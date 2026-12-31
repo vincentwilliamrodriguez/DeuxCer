@@ -26,6 +26,7 @@ export function createWasmSqlDb(
 ): SqlDb {
   return {
     exec(sql: string): void {
+      if (!sql.trim()) return;
       oo1Db.exec(sql);
     },
 

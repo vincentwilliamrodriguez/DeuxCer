@@ -1,8 +1,4 @@
-import type {
-  TaskProjectSummaryRecord,
-  TaskRecord,
-  UpdateTaskRequest,
-} from "../../../shared/types.js";
+import type { TaskRecord, UpdateTaskRequest } from "../../../shared/types.js";
 import { formatTaskGroupHeading } from "../../utils/taskDates.js";
 import { Icon } from "../Icon.js";
 import { TaskRow } from "./TaskRow.js";
@@ -11,14 +7,13 @@ export interface TasksTomorrowViewProps {
   localToday: string;
   localTomorrow: string;
   tasks: TaskRecord[];
-  projects: readonly TaskProjectSummaryRecord[];
   loading: boolean;
   readOnly: boolean;
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
   onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
-  onAddSubtask: (parentTask: TaskRecord, title: string) => Promise<void>;
+  onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
   onOpenQuickCaptureForTomorrow: () => void;
 }
 
@@ -26,14 +21,13 @@ export function TasksTomorrowView({
   localToday,
   localTomorrow,
   tasks,
-  projects,
   loading,
   readOnly,
   onCompleteTask,
   onUncompleteTask,
   onOpenTaskDetail,
   onQuickUpdateTask,
-  onAddSubtask,
+  onAddSubtaskQuickCapture,
   onOpenQuickCaptureForTomorrow,
 }: TasksTomorrowViewProps) {
   return (
@@ -46,46 +40,43 @@ export function TasksTomorrowView({
         <h2 className="dc-tasks-view-title">
           {formatTaskGroupHeading(localTomorrow, localToday)}
         </h2>
-        <div className="dc-tasks-header-right">
-          <span className="dc-badge dc-mono">
-            {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
-          </span>
-          {!readOnly && (
-            <button
-              type="button"
-              className="dc-btn dc-btn-secondary dc-btn-sm"
-              onClick={onOpenQuickCaptureForTomorrow}
-              data-testid="tomorrow-plan-btn"
-            >
-              <Icon name="plus" size={13} />
-              Plan for Tomorrow
-            </button>
-          )}
-        </div>
+        <span className="dc-tasks-count-meta dc-mono">
+          {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
+        </span>
       </div>
 
       {tasks.length > 0 ? (
-        <div className="dc-task-list" data-testid="tomorrow-task-list">
-          {tasks.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              localToday={localToday}
-              readOnly={readOnly}
-              showQuickToday
-              showInlineQuickEdit
-              projects={projects}
-              onComplete={onCompleteTask}
-              onUncomplete={onUncompleteTask}
-              onOpenDetail={onOpenTaskDetail}
-              onQuickUpdate={onQuickUpdateTask}
-              onAddSubtask={onAddSubtask}
-            />
-          ))}
+        <div className="dc-tasks-group">
+          <div className="dc-task-list" data-testid="tomorrow-task-list">
+            {tasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                localToday={localToday}
+                readOnly={readOnly}
+                onComplete={onCompleteTask}
+                onUncomplete={onUncompleteTask}
+                onOpenDetail={onOpenTaskDetail}
+                onQuickUpdate={onQuickUpdateTask}
+                onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
+              />
+            ))}
+          </div>
+          {!readOnly && (
+            <button
+              type="button"
+              className="dc-task-add-wide-btn"
+              onClick={onOpenQuickCaptureForTomorrow}
+              data-testid="tomorrow-add-task-btn"
+            >
+              <Icon name="plus" size={13} />
+              <span>Add Task</span>
+            </button>
+          )}
         </div>
       ) : !loading ? (
         <div className="dc-tasks-empty" data-testid="tomorrow-empty-state">
-          <Icon name="sunrise" size={22} />
+          <Icon name="sunrise" size={20} />
           <div className="dc-tasks-empty-title">
             Nothing scheduled for tomorrow yet
           </div>
@@ -94,9 +85,10 @@ export function TasksTomorrowView({
               type="button"
               className="dc-btn dc-btn-primary dc-btn-sm"
               onClick={onOpenQuickCaptureForTomorrow}
+              data-testid="tomorrow-add-task-btn"
             >
               <Icon name="plus" size={14} />
-              Add Tomorrow Task
+              Add Task
             </button>
           )}
         </div>

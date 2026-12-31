@@ -144,6 +144,7 @@ describe("Phase 2 integration: migrations, NER jobs, curation, Cleanup Relay, an
         "005_rag_generator",
         "006_remove_semantic_and_ollama",
         "007_tasks_module",
+        "007b_task_project_emoji",
       ]);
       expect(applyMigrations(db)).toEqual([]);
 
@@ -225,6 +226,7 @@ describe("Phase 2 integration: migrations, NER jobs, curation, Cleanup Relay, an
         "005_rag_generator",
         "006_remove_semantic_and_ollama",
         "007_tasks_module",
+        "007b_task_project_emoji",
       ]);
       expect(applyMigrations(db)).toEqual([]);
 
