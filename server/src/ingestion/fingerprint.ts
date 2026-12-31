@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { sha256HexSync } from "../../../shared/cryptoUtils.js";
 
 export interface EntryFingerprintInput {
   entryDate: string;
@@ -82,7 +82,7 @@ export function computeEntryBaseHash(input: EntryFingerprintInput): string {
     normalizedNoteHtml,
   ].join("\x1f");
 
-  return crypto.createHash("sha256").update(payload, "utf8").digest("hex");
+  return sha256HexSync(payload);
 }
 
 /**
@@ -133,5 +133,5 @@ export function computeBulletFingerprint(
     text.replace(/\s+/g, " ").trim(),
   ].join("\x1f");
 
-  return crypto.createHash("sha256").update(payload, "utf8").digest("hex");
+  return sha256HexSync(payload);
 }

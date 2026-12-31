@@ -49,14 +49,16 @@ export function SyncConflictBanner({
               "Your Google authorization expired or was revoked. Sign in again to resume automatic cross-device backups."}
           </div>
         </div>
-        <a
-          href={getGoogleSignInUrl("/?mode=live", true)}
-          className="dc-btn dc-btn-primary dc-btn-sm"
-          style={{ textDecoration: "none", flexShrink: 0 }}
-        >
-          <Icon name="logIn" size={13} />
-          Reconnect Google
-        </a>
+        <div className="dc-alert-actions">
+          <a
+            href={getGoogleSignInUrl("/?mode=live", true)}
+            className="dc-btn dc-btn-primary dc-btn-sm"
+            style={{ textDecoration: "none", flexShrink: 0 }}
+          >
+            <Icon name="logIn" size={13} />
+            Reconnect Google
+          </a>
+        </div>
       </div>
     );
   }
@@ -104,15 +106,7 @@ export function SyncConflictBanner({
           </span>
         </div>
       </div>
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 8,
-          flexShrink: 0,
-          alignItems: "center",
-        }}
-      >
+      <div className="dc-alert-actions">
         <a
           href={getCloudBackupDownloadUrl()}
           download

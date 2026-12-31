@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   RAG_DEFAULT_BULLET_CAP,
   RAG_DEFAULT_FULL_DAY_LIMIT,
@@ -31,7 +31,7 @@ import type {
  * LLMs can answer quantitative questions accurately alongside qualitative text.
  */
 export function computeRagStatsSnapshot(
-  db: DatabaseSync,
+  db: SqlDb,
   scopeDates: readonly string[],
   moodMode: MoodMode,
   scopeLabel: string,
@@ -446,7 +446,7 @@ export function buildRagPromptResponse(
 
   // Active Retrieval Plan summary
   const planNotes: string[] = [
-    `Mode: ${retrieval.retrievalMode === "hybrid" ? "Hybrid (FTS5 + Semantic RRF)" : "FTS5 Keyword + Entities"}`,
+    "Mode: FTS5 Keyword + Entities",
   ];
   if (plan.keywords.length > 0) {
     planNotes.push(`Keywords: ${plan.keywords.join(", ")}`);

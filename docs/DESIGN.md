@@ -3,17 +3,17 @@
 | Field | Value |
 | --- | --- |
 | **Project** | DeuxCer — Second Brain & Journal Analytics Web App |
-| **Version** | `4.2` |
-| **Status** | Verified & Reconciled — Phases 1–5 Implemented |
-| **Date** | 2026-12-29 |
-| **References** | [SRS v1.9](./SRS.md) |
+| **Version** | `6.0` |
+| **Status** | Phases 1–6 Implemented · Phases 7–8 (DeuxCer Tasks) Specified |
+| **Date** | 2026-12-30 |
+| **References** | [SRS v2.1](./SRS.md) |
 | **Module Path** | `deuxcer/` · Dev ports `5175` (Vite) / `3458` (Express) · API `/api/deuxcer` |
 
 ---
 
 ## 1. Document Control & Architecture Principles
 
-This specification translates [SRS v1.9](./SRS.md) into concrete module boundaries, SQLite schema definitions, parsing algorithms, REST API contracts, UI tokens, and wireframes for **Phase 1 / 1.1 (Core Analytics & Explorer)**, **Phase 2 (Entities, Cleanup Prompt Relay & Life Events)**, **Phase 3 (Personal Wiki)**, **Phase 4 (Glass-Box RAG Prompt Generator)**, and **Phase 5 (Google OAuth, Per-User Tenant Isolation & Drive `appDataFolder` Cloud Backup)**.
+This specification translates [SRS v2.1](./SRS.md) into concrete module boundaries, SQLite schema definitions, parsing algorithms, REST API contracts, UI tokens, and wireframes for **Phase 1 / 1.1 (Core Analytics & Explorer)**, **Phase 2 (Entities, Cleanup Prompt Relay & Life Events)**, **Phase 3 (Personal Wiki)**, **Phase 4 (Glass-Box RAG Prompt Generator)**, **Phase 5 Part A (Google OAuth, Per-User Tenant Isolation & Drive `appDataFolder` Cloud Backup)**, **Phase 5 Part B (Android Offline-First Installable PWA & Local-First SQLite-WASM OPFS Engine)**, and **Phases 6–8 (DeuxCer Tasks MVP, Power Workflows & Imports, and Task Analytics)**.
 
 - **Local-First, Zero-Key Default:** Runs entirely on Node.js (`>=20`) + built-in `node:sqlite` (WAL, `PRAGMA foreign_keys = ON`, FTS5). Zero Python runtime, zero external database server, zero mandatory API keys.
 - **Non-Destructive Idempotent Ingestion:** Daylio CSV imports upsert/reconcile source rows inside SQLite transactions without deleting user curations (activity offsets, mood/header rules, or future entities, life events, wiki articles, and RAG conversations).
@@ -27,13 +27,24 @@ This specification translates [SRS v1.9](./SRS.md) into concrete module boundari
 ```text
 deuxcer/
 ├── docs/
-│   ├── SRS.md                          # Stage 1 Software Requirements Spec
-│   └── DESIGN.md                       # Stage 2 System & DB Design Spec (this file)
+│   ├── SRS.md                          # Stage 1 Software Requirements Spec (v2.1)
+│   ├── DESIGN.md                       # Stage 2 System & DB Design Spec (v6.0, this file)
+│   └── prd/                            # Phase-by-phase PRD documents (Phases 1–8)
+├── public/
+│   ├── manifest.webmanifest            # Phase 5B: Standalone dark-emerald Android PWA manifest
+│   ├── sw.js                           # Phase 5B: Offline Service Worker (precaches shell, fonts, WASM)
+│   └── icons/                          # Phase 5B: icon-192.png, icon-512.png, icon-maskable-512.png, icon.svg
 ├── shared/
 │   ├── constants.ts                    # Presets, bullet types, pre-seeded moods/headers
 │   ├── types.ts                        # Shared ApiResult<T>, DTOs, filter/query types
+│   ├── sqlDb.ts                        # Phase 5B: Thin synchronous SqlDb interface & withTransaction()
+│   ├── cryptoUtils.ts                  # Phase 5B: Universal synchronous SHA-256 & WebCrypto UUID v4
+│   ├── errors.ts                       # Phase 5B: Runtime-agnostic HttpDomainError & Drive URL helpers
+│   ├── lwwSync.ts                      # Phase 5B: Pure Last-Write-Wins arbitrator w/ clock-skew adjustment
 │   ├── moodMath.ts                     # Pure entry/daily mood & offset clamping helpers
-│   └── journalDateRefs.ts              # Pure natural-language journal date reference parser
+│   ├── journalDateRefs.ts              # Pure natural-language journal date reference parser
+│   ├── taskQuickCapture.ts             # Phase 6: Pure Quick Capture token parser (@Proj, !prio, #type, ~effort, do/due, every)
+│   └── taskRecurrence.ts               # Phase 6: Pure fixed-schedule next-occurrence date calculator
 ├── server/
 │   ├── tsconfig.json
 │   └── src/
@@ -49,9 +60,9 @@ deuxcer/
 │       ├── db/
 │       │   ├── connection.ts           # node:sqlite openDatabase() & withTransaction()
 │       │   ├── userDbManager.ts        # Per-user SQLite LRU pool (<dataDir>/users/<subHash>/deuxcer.db) & lock/swap
-│       │   ├── schema.ts               # Versioned migrations (001..005)
+│       │   ├── schema.ts               # Versioned migrations (001..007 implemented)
 │       │   ├── seed.ts                 # Idempotent builtin moods/headers/regex rules
-│       │   └── sampleData.ts           # Synthetic :memory: demo dataset + Phase 2 demo entities/events
+│       │   └── sampleData.ts           # Synthetic :memory: demo dataset + Phase 2–6 demo entities/events/tasks
 │       ├── sync/                       # Phase 5 (Google Drive appDataFolder Backup & Restore)
 │       │   ├── driveAppDataClient.ts   # spaces=appDataFolder (deuxcer-backup.db.gz + deuxcer-manifest.json)
 │       │   ├── dbSnapshot.ts           # Atomic VACUUM INTO + job cleanup + gzip + strict restore validation
@@ -76,16 +87,21 @@ deuxcer/
 │       │   ├── ragEmbeddings.ts        # Day-level & Wiki ONNX embeddings (Float32Array) + cosine search
 │       │   ├── ragRetriever.ts         # Progressive FTS5/RRF fusion, 1-hop refs, Wiki-First compression
 │       │   └── ragPromptBuilder.ts     # Stats snapshot injection + reused wikiPromptRelay packer
+│       ├── tasks/                      # Phases 6–7 (planned, universal SqlDb except notionImporter)
+│       │   ├── batchImportRelay.ts     # Phase 7: Calendar lookup table, workload snapshot, AI prompt, JSON preview/apply/undo
+│       │   └── notionTaskImporter.ts   # Phase 7 (online-only): One-time Notion Ultimate Tasks 3.0 API discovery & import
 │       ├── repositories/
 │       │   ├── entriesRepository.ts    # Journal entries, FTS5 explorer, day reader (w/ bullet entities)
 │       │   ├── entitiesRepository.ts   # Entity directory, curation, analytics, manual bullet tagging
 │       │   ├── eventsRepository.ts     # Daily event stream, curated Life Events, before/during/after impact
 │       │   ├── wikiRepository.ts       # Phase 3: wiki_pages, revisions, links, staleness, facts
-│       │   ├── ragRepository.ts        # Phase 4 (planned): rag_embeddings, rag_query_presets, ollama cfg
+│       │   ├── ragRepository.ts        # Phase 4: rag_query_presets (offline FTS5)
+│       │   ├── tasksRepository.ts      # Phase 6 (SqlDb): terms, projects, tasks, subtasks, completions, recurrence & undo
 │       │   ├── settingsRepository.ts   # Moods, activities, scales, parsing rules, wiki custom prompt
 │       │   └── importsRepository.ts    # import_runs history & warning queries
 │       ├── analytics/
-│       │   └── aggregator.ts           # KPIs, trends, streaks, lift, Pearson matrix, timeline markers
+│       │   ├── aggregator.ts           # Journal KPIs, trends, streaks, lift, Pearson matrix, timeline markers
+│       │   └── taskAggregator.ts       # Phase 8 (planned, SqlDb): Accomplished KPIs, streaks, trends, breakdowns, ledger
 │       └── jobs/
 │           └── index.ts                # SQLite-backed async job runner for NER & RAG embeddings
 ├── src/
@@ -424,6 +440,61 @@ erDiagram
    - Directly reuses `server/src/wiki/wikiPromptRelay.ts` packing mechanics: **Bullet Cap** (`25 · 50 · 100 · All`), **Focused Excerpts vs. Full Bullets**, **Full Days** (`0 · 5 · 10 · 20`, default `10`), **Pin Full Date**, and **live estimated token meter**.
    - Returns structured `evidenceItems[]` with match-reason badges (`Keyword` / `Semantic` / `Entity` / `Cross-Ref`), clickable dates (Day Reader), and client-supplied per-item `excludedBulletIds[]` and `pinnedDates[]` overrides before copying.
 
+### 3.6 Migration `007_tasks_module` (Phases 6–8 — Implemented in Phase 6, Additive, Universal `SqlDb`)
+
+Phases 6–8 introduce a cleanly decoupled, self-contained task management schema built strictly on the universal synchronous `SqlDb` interface (`shared/sqlDb.ts`) so all task operations execute locally at `0 ms` latency inside the Android PWA's SQLite-WASM (`opfs-sahpool`) Web Worker and sync transparently via Phase 5B's LWW Google Drive `appDataFolder` snapshots. Columns explicitly omit `smart_list`, `energy_level`, `grade_weight`, and `assignee`.
+
+```mermaid
+erDiagram
+  TASK_TERMS ||--o{ TASK_PROJECTS : "groups (optional)"
+  TASK_PROJECTS ||--o{ TASKS : "contains"
+  TASKS ||--o{ TASKS : "parent_task_id (subtasks)"
+  TASKS ||--o{ TASK_COMPLETIONS : "logs history"
+  TASK_IMPORT_BATCHES ||--o{ TASKS : "import_batch_id (undo)"
+```
+
+| Table | Key Columns & Constraints | Purpose |
+| --- | --- | --- |
+| `task_terms` | `id INTEGER PK AUTOINCREMENT`, `name TEXT UNIQUE NOT NULL`, `start_date TEXT`, `end_date TEXT`, `is_archived INTEGER NOT NULL DEFAULT 0 CHECK(is_archived IN (0,1))`, `sort_order INTEGER NOT NULL DEFAULT 0`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL` | Academic terms / semesters (e.g., `AY 2026–2027 · Sem 1`) enabling 1-click **Archive Semester** |
+| `task_projects` | `id INTEGER PK AUTOINCREMENT`, `name TEXT NOT NULL`, `kind TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('course','project','area'))`, `term_id INTEGER REFERENCES task_terms(id) ON DELETE SET NULL`, `status TEXT NOT NULL DEFAULT 'doing' CHECK(status IN ('planned','doing','ongoing','on_hold','done','archived'))`, `code TEXT NOT NULL DEFAULT ''`, `color_hex TEXT NOT NULL DEFAULT '#10b981'`, `notes TEXT NOT NULL DEFAULT ''`, `notion_page_id TEXT UNIQUE`, `sort_order INTEGER NOT NULL DEFAULT 0`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL` | Unified Courses, Projects, and Personal Areas; `notion_page_id` ensures idempotent Phase 7 Notion imports |
+| `tasks` | `id INTEGER PK AUTOINCREMENT`, `title TEXT NOT NULL`, `status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo','doing','waiting','done'))`, `priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('urgent','high','medium','low','none'))`, `project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL`, `parent_task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE`, `do_date TEXT`, `due_date TEXT`, `task_type TEXT NOT NULL DEFAULT 'general' CHECK(task_type IN ('general','assessment','study','chore'))`, `effort_minutes INTEGER CHECK(effort_minutes IS NULL OR effort_minutes > 0)`, `description TEXT NOT NULL DEFAULT ''`, `recur_interval INTEGER CHECK(recur_interval IS NULL OR recur_interval > 0)`, `recur_unit TEXT CHECK(recur_unit IS NULL OR recur_unit IN ('day','week','month','year'))`, `recur_days_json TEXT NOT NULL DEFAULT '[]'`, `completed_at TEXT`, `import_batch_id TEXT REFERENCES task_import_batches(id) ON DELETE SET NULL`, `notion_page_id TEXT UNIQUE`, `sort_order INTEGER NOT NULL DEFAULT 0`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL` | Core tasks & subtasks (subtasks inherit parent's `project_id` on read/display when `project_id IS NULL`); explicit `completed_at` replaces Notion's edited-time proxy |
+| `task_completions` | `id INTEGER PK AUTOINCREMENT`, `task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL`, `task_title_snapshot TEXT NOT NULL`, `completed_at TEXT NOT NULL`, `completed_date TEXT NOT NULL`, `due_date_snapshot TEXT`, `was_overdue INTEGER CHECK(was_overdue IS NULL OR was_overdue IN (0,1))`, `cycle_time_days REAL`, `snapshot_project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL`, `snapshot_project_name TEXT NOT NULL DEFAULT 'No Project'`, `snapshot_priority TEXT NOT NULL DEFAULT 'none'`, `snapshot_task_type TEXT NOT NULL DEFAULT 'general'`, `snapshot_is_recurring INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_recurring IN (0,1))`, `snapshot_is_subtask INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_subtask IN (0,1))`, `prev_status TEXT`, `prev_do_date TEXT`, `prev_due_date TEXT`, `created_at TEXT NOT NULL` | Immutable completion history powering `Today → Done`, lossless post-reload Undo rollbacks, recurring streaks, and Phase 8 Task Analytics |
+| `task_import_batches` | `id TEXT PK`, `source TEXT NOT NULL CHECK(source IN ('ai_relay','notion'))`, `label TEXT NOT NULL DEFAULT ''`, `raw_input_summary TEXT NOT NULL DEFAULT ''`, `created_task_ids_json TEXT NOT NULL DEFAULT '[]'`, `created_project_ids_json TEXT NOT NULL DEFAULT '[]'`, `status TEXT NOT NULL DEFAULT 'applied' CHECK(status IN ('applied','undone'))`, `created_at TEXT NOT NULL`, `undone_at TEXT` | Tracks Phase 7 AI Batch Import Relay and Notion migration runs for 1-click **Undo Last Batch** |
+
+**Phase 6–8 Indexes:**
+- `idx_task_projects_term_status ON task_projects(term_id, status)`
+- `idx_tasks_status_do_date ON tasks(status, do_date)`
+- `idx_tasks_status_due_date ON tasks(status, due_date)`
+- `idx_tasks_project_parent ON tasks(project_id, parent_task_id)`
+- `idx_tasks_type_due ON tasks(task_type, due_date) WHERE status != 'done'`
+- `idx_task_completions_date ON task_completions(completed_date DESC)`
+- `idx_task_completions_task ON task_completions(task_id, completed_at DESC)`
+
+#### 3.6.1 Quick Capture Parser, Fixed-Schedule Recurrence & Batch Import Relay Algorithms
+
+1. **Quick Capture Inline Token Parser (`shared/taskQuickCapture.ts`):**
+   - Pure deterministic tokenizer running on every keystroke (`< 2 ms`) returning `{ title, projectMatch, priority, taskType, effortMinutes, doDate, dueDate, recurrence, tokens[] }`.
+   - Recognized tokens: `@ProjectName` / `@"Spaced Code"` (longest-match unquoted multi-word codes/names when typed manually, quoted when inserted by chips/autocomplete, plus fuzzy/prefix fallback against active `task_projects`), `sub:Parent Title` / `sub:"Parent Title"`, `!urgent` / `!high` / `!med` / `!low`, `#general` / `#assessment` / `#study` / `#chore`, `~15m` / `~30m` / `~45m` / `~1h` / `~2h` / `~3h` (effort minutes), `do:today|tom|tmr|mon..sun|M/D|YYYY-MM-DD|Mon DD`, `due:...`, and `every day` / `every N days|weeks|months` / `every mon wed fri`.
+   - **Default `do_date` Rule:** When no `do:` token is supplied (and user did not tap **Clear Date**), Quick Capture defaults `do_date` to today's local `YYYY-MM-DD` so newly captured tasks immediately appear in **`Tasks → Today`**. Explicitly clearing `do_date` (with no `due_date`) places the task in **`Upcoming → Unscheduled`**.
+2. **Fixed-Schedule Recurrence Engine (`shared/taskRecurrence.ts`):**
+   - Only fixed-schedule recurrence is supported (`every N day|week|month|year`, or specific weekdays `recur_days_json` e.g. `["Tue","Thu"]`).
+   - On completion of a recurring task:
+     1. Compute `nextDoDate` strictly forward from the task's scheduled `do_date` (or `due_date` / today if null) using calendar arithmetic (`Date.UTC`), advancing until `nextDate > completedDate` (preventing overdue catch-up loops).
+     2. Preserve lead-time gap `deltaDays = due_date - do_date` (if both existed) so `nextDueDate = nextDoDate + deltaDays`.
+     3. Inside one SQLite transaction: insert immutable `task_completions` row (preserving exact `previousDoDate`/`previousDueDate` in Undo payload) and update `tasks` with `do_date = nextDoDate`, `due_date = nextDueDate`, keeping `status = 'todo'`.
+     4. Clicking **Undo** deletes that `task_completions` row and restores the exact prior `do_date` / `due_date` / `status`.
+3. **AI Batch Import & Pacing Prompt Relay (`server/src/tasks/batchImportRelay.ts` — Universal `SqlDb`):**
+   - Accepts `{ rawInput, pacingRules, targetProjectId?, proposedProjectName?, startDate, hardDeadline?, defaultTaskType, outputMode: 'flat' | 'subtasks', parentTaskTitle?, includeWorkload: boolean }`.
+   - Always appends a compact 60–90 day `YYYY-MM-DD (Weekday)` calendar lookup table starting at `startDate` so the external AI never miscomputes weekday-to-date alignment.
+   - When `includeWorkload === true`, queries active tasks in `[startDate .. startDate + 90d]` and appends a compact per-day summary (`2027-01-06 (Wed): 90m · 1 Assessment`) so the AI avoids overloading busy days.
+   - Strict JSON schema emitted in prompt: `{ projectName?, parentTitle?, tasks: [{ title, doDate?, dueDate?, effortMinutes?, priority?, taskType?, notes? }] }` (strictly omitting `smart_list` and `energy_level`).
+   - Paste-back validator strips markdown fences, validates ISO dates & enums, groups proposed tasks by `doDate` with daily total effort bars, supports client-side item toggling and `±N` day global shift before transactional insert into `tasks` + `task_import_batches` (enabling 1-click **Undo Last Batch**).
+4. **One-Time Notion API Import (`server/src/tasks/notionTaskImporter.ts` — Online-Only):**
+   - Ports `Notion Testing`'s `discovery.ts` and `parser.ts` (targeting `"Ultimate Tasks 3.0"`, `"Tasks [UT]"`, `"Projects [UT]"`) to run one-shot on the Express server.
+   - **Preview step** returns discovered counts without writing. **Import step** upserts `task_projects` and `tasks` idempotently by `notion_page_id`, resolves `Parent Project` rollups & parent-task inheritance, imports completed tasks into both `tasks (status='done')` and `task_completions`, and discards the Notion token after the request completes (never persisted to SQLite or disk).
+5. **Phase 8 Task Analytics Aggregator (`server/src/analytics/taskAggregator.ts` — Universal `SqlDb`):**
+   - Computes global + filtered KPIs (`totalAllAccomplished`, `totalTasksInDatabase`, `completionRatePct`, `completedToday`, `completedThisWeek`, `completedThisMonth`, `currentStreakDays`, `bestStreakDays`, `avgPerActiveDay`, `medianCycleTimeDays`, `onTimeRatePct`), contiguous Day/Week/Month trend buckets stacked by Priority, and 7 interactive breakdowns (`byProject`, `byPriority`, `byTaskType`, `byCadence`, `byHierarchy`, `byDueCompliance`, `byDayOfWeek`) directly from `tasks` + `task_completions` with `0 ms` offline OPFS execution.
+
 ---
 
 ## 4. Core Ingestion, Parsing & Analytics Algorithms
@@ -585,21 +656,48 @@ type ApiResult<T> =
 | `POST` | `/api/deuxcer/wiki/:id/prompt-relay/generate` | `{ mode: "full" \| "incremental", letAiDecide: boolean, templateSections?: string[], customHeadings?: string[], maxBullets?: 25 \| 50 \| 100 \| number, includeAll?: boolean, excerptMode?: "focused" \| "full", dateFrom?: string, dateTo?: string }` | `WikiPromptRelayGenerateResponse` (`promptText`, `includedBulletsCount`, `totalAvailableBullets`, `anchorCount`, `estimatedTokens`, `excerptMode`, `headerStats`, `coOccurringNames[]`, `templateGroup`, `mode`) |
 | `POST` | `/api/deuxcer/wiki/:id/prompt-relay/preview` | `{ rawJson: string }` *(accepts `{ rawMarkdown }` alias; expects hybrid ` ```json [...] ``` ` + raw Markdown, or legacy `{ info, bodyMd }` JSON)* | `WikiPromptRelayPreviewResponse` (`cleanedMarkdown`, `diffLines[]`, `stats`, `proposedInfo[]`, `currentInfo[]`, `infoDiff[]`, `resolvedLinks[]`, `dateCitations[]`) |
 
-### 5.4 Phase 4 REST API Contracts — `/api/deuxcer/rag/*` *(Planned)*
+### 5.4 Phase 4 REST API Contracts — `/api/deuxcer/rag/*` *(Ollama & Semantic Search Removed in `006_remove_semantic_and_ollama`)*
 
 | Method | Path | Request / Query | Response (`data`) |
 | --- | --- | --- | --- |
-| `POST` | `/api/deuxcer/rag/plan` | `{ question: string }` | `RagRetrievalPlan` (`keywords[]`, `entityIds[]`, `lifeEventIds[]`, `wikiPageIds[]`, `suggestedWikiPages[]`, `dateRanges[]`, `embeddingsAvailable: boolean`) |
-| `POST` | `/api/deuxcer/rag/plan/ollama-expand` | `{ question: string, currentPlan: RagRetrievalPlan }` | `{ suggestedKeywords: string[], suggestedWikiPageIds: number[], modelUsed: string }` |
-| `POST` | `/api/deuxcer/rag/generate` | `{ question, plan, includeCrossRefs, includeStatsSnapshot, wikiFirstCompression, maxBullets, includeAll, excerptMode, fullDayLimit, pinnedDates[], excludedBulletIds[] }` | `RagPromptGenerateResponse` (`promptText`, `estimatedTokens`, `includedBulletsCount`, `totalAvailableBullets`, `fullDaysCount`, `statsSnapshot`, `evidenceItems[]` w/ match-reason badges & snippets, `retrievalMode: "fts" \| "hybrid"`) |
-| `GET` | `/api/deuxcer/rag/embeddings/status` | `mode` | `{ modelName, dimensions, dayVectorsCount, wikiVectorsCount, totalDays, totalWikiPages, lastIndexedAt, activeJob }` |
-| `POST` | `/api/deuxcer/rag/embeddings/index` | `{ scope?: "new_only" \| "all" }` | `BackgroundJobRecord` (`kind = 'rag_embed'`) |
+| `POST` | `/api/deuxcer/rag/plan` | `{ question: string }` | `RagRetrievalPlan` (`keywords[]`, `entityIds[]`, `lifeEventIds[]`, `wikiPageIds[]`, `dateRanges[]`) |
+| `POST` | `/api/deuxcer/rag/generate` | `{ question, plan, includeCrossRefs, includeStatsSnapshot, wikiFirstCompression, maxBullets, includeAll, excerptMode, fullDayLimit, pinnedDates[], excludedBulletIds[] }` | `RagPromptGenerateResponse` (`promptText`, `estimatedTokens`, `includedBulletsCount`, `totalAvailableBullets`, `fullDaysCount`, `statsSnapshot`, `evidenceItems[]` w/ match-reason badges & snippets, `retrievalMode: "fts"`) |
 | `GET` | `/api/deuxcer/rag/presets` | `mode` | `{ presets: RagQueryPresetRecord[] }` |
 | `POST` | `/api/deuxcer/rag/presets` | `{ name, question, plan }` | `RagQueryPresetRecord` |
 | `PUT` | `/api/deuxcer/rag/presets/:id` | `{ name?, question?, plan? }` | `RagQueryPresetRecord` |
 | `DELETE` | `/api/deuxcer/rag/presets/:id` | `:id` | `{ deletedId: number }` |
-| `GET` / `PUT` | `/api/deuxcer/rag/ollama-config` | `{ baseUrl, model, enabled }` | `{ baseUrl, model, enabled }` *(optional local Ollama only)* |
-| `POST` | `/api/deuxcer/rag/ollama-config/test` | `{ baseUrl, model }` | `{ ok: boolean, message: string, availableModels?: string[] }` |
+
+### 5.5 Phases 6–8 REST API Contracts — `/api/deuxcer/tasks/*` *(Phase 6 Implemented; All Except Notion Import Run Offline via `SqlDb`)*
+
+> **Offline-First Parity (`FR-TASK-07`, `FR-TASK2-05`, `FR-TSTAT-05`):** In Live PWA mode, `src/api/client.ts` routes every `/api/deuxcer/tasks/*` endpoint below **directly to the local SQLite-WASM (`opfs-sahpool`) Web Worker** with zero network traffic. The Express router exposes the exact same contracts for server-fallback mode, tests, and the online-only Notion migration endpoints (`/tasks/import/notion/*`).
+
+| Phase | Method | Path | Request (Query / Body) | Response `data` DTO |
+| --- | --- | --- | --- | --- |
+| **P6** | `GET` | `/api/deuxcer/tasks/terms` | `includeArchived?`, `mode` | `{ terms: TaskTermRecord[] }` |
+| **P6** | `POST` | `/api/deuxcer/tasks/terms` | `{ name, startDate?, endDate? }` | `TaskTermRecord` |
+| **P6** | `PUT` | `/api/deuxcer/tasks/terms/:id` | `{ name?, startDate?, endDate?, isArchived? }` | `TaskTermRecord` |
+| **P6** | `POST` | `/api/deuxcer/tasks/terms/:id/archive` | `{ archiveProjects?: boolean }` | `{ term: TaskTermRecord, archivedProjectCount: number }` |
+| **P6** | `DELETE` | `/api/deuxcer/tasks/terms/:id` | `:id` | `{ deletedId: number }` |
+| **P6** | `GET` | `/api/deuxcer/tasks/projects` | `termId?`, `kind?`, `status?`, `includeArchived?`, `mode` | `{ projects: TaskProjectSummaryRecord[], noProjectCounts }` |
+| **P6** | `POST` | `/api/deuxcer/tasks/projects` | `{ name, kind?, termId?, status?, code?, colorHex?, notes? }` | `TaskProjectSummaryRecord` |
+| **P6** | `PUT` | `/api/deuxcer/tasks/projects/:id` | `{ name?, kind?, termId?, status?, code?, colorHex?, notes? }` | `TaskProjectSummaryRecord` |
+| **P6** | `DELETE` | `/api/deuxcer/tasks/projects/:id` | `:id` | `{ deletedId: number }` |
+| **P6** | `GET` | `/api/deuxcer/tasks` | `view` (`today\|tomorrow\|upcoming\|project\|all`), `todaySubtab?` (`active\|done`), `projectId?`, `priority?`, `taskType?`, `dateFrom?`, `dateTo?`, `q?`, `localToday` (`YYYY-MM-DD`), `mode` | `TasksListResponse` (`tasks[]`, `overdueTasks[]`, `unscheduledTasks[]`, `todayDoneCompletions[]`, `upcomingAssessments[]`) |
+| **P6** | `POST` | `/api/deuxcer/tasks` | `{ title, projectId?, parentTaskId?, priority?, taskType?, doDate?, dueDate?, effortMinutes?, description?, recurrence? }` | `TaskRecord` |
+| **P6** | `POST` | `/api/deuxcer/tasks/quick-capture` | `{ rawText: string, localToday: string, overrides?: Partial<CreateTaskRequest> }` | `{ task: TaskRecord, parsedTokens }` |
+| **P6** | `PUT` | `/api/deuxcer/tasks/:id` | Partial task fields | `TaskRecord` |
+| **P6** | `DELETE` | `/api/deuxcer/tasks/:id` | `:id` | `{ deletedId: number }` |
+| **P6** | `POST` | `/api/deuxcer/tasks/:id/complete` | `{ localToday: string }` | `{ task: TaskRecord, completion: TaskCompletionRecord, undoToken: string }` |
+| **P6** | `POST` | `/api/deuxcer/tasks/:id/uncomplete` | `{ completionId?: number, restoreDoDate?: string \| null, restoreDueDate?: string \| null }` | `{ task: TaskRecord, removedCompletionId: number \| null }` |
+| **P6** | `POST` | `/api/deuxcer/tasks/reschedule-overdue` | `{ targetDate: string, localToday: string }` | `{ updatedCount: number, taskIds: number[] }` |
+| **P7** | `POST` | `/api/deuxcer/tasks/batch` | `{ taskIds: number[], action: "complete" \| "reschedule" \| "set_project" \| "set_priority" \| "delete", localToday?, doDate?, dueDate?, clearDoDate?, clearDueDate?, projectId?, priority? }` | `{ affectedCount: number, taskIds: number[] }` |
+| **P7** | `POST` | `/api/deuxcer/tasks/batch-import-relay/generate` | `{ rawInput, pacingRules, startDate, hardDeadline?, targetProjectId?, proposedProjectName?, defaultTaskType?, outputMode, parentTaskTitle?, includeWorkload }` | `TaskBatchRelayGenerateResponse` (`promptText`, `estimatedTokens`, `calendarDays`, `workloadDaysIncluded`) |
+| **P7** | `POST` | `/api/deuxcer/tasks/batch-import-relay/preview` | `{ rawJson: string, defaultProjectId?, defaultTaskType?, dayShift?: number }` | `TaskBatchRelayPreviewResponse` (`valid`, `errors[]`, `warnings[]`, `items[]`, `byDate[]`) |
+| **P7** | `POST` | `/api/deuxcer/tasks/batch-import-relay/apply` | `{ items[], outputMode, targetProjectId?, proposedProjectName?, parentTaskTitle?, label? }` | `{ batch: TaskImportBatchRecord, createdTaskCount: number }` |
+| **P7** | `POST` | `/api/deuxcer/tasks/batch-import-relay/batches/:id/undo` | `:id` | `{ batch: TaskImportBatchRecord, deletedTaskCount: number }` |
+| **P7** | `POST` | `/api/deuxcer/tasks/import/notion/preview` | `{ token, rootPageId?, tasksDatabaseId?, projectsDatabaseId? }` *(Online-Only)* | `NotionTaskImportPreview` (`workspaceName`, `projectsFound`, `tasksFound`, `accomplishedFound`) |
+| **P7** | `POST` | `/api/deuxcer/tasks/import/notion/apply` | `{ token, rootPageId?, tasksDatabaseId?, projectsDatabaseId? }` *(Online-Only)* | `NotionTaskImportResult` (`projectsImported`, `tasksImported`, `completionsImported`, `skipped`) |
+| **P8** | `GET` | `/api/deuxcer/tasks/analytics` | `range` (`7d\|30d\|90d\|365d\|all\|custom`), `dateFrom?`, `dateTo?`, `granularity` (`day\|week\|month`), `projectId?`, `priority?`, `taskType?`, `cadence?`, `q?`, `localToday`, `mode` | `TaskAnalyticsResponse` (`summary`, `trends[]`, `breakdowns`, `filterOptions`, `completedTasks[]`) |
 
 ---
 
@@ -694,7 +792,7 @@ Shared super-app details: `28x28` `brand-notch` mark in the header, `1px` crisp 
   2. **Moods:** Editable `name → score (1–5)` table with highlighted unmapped moods banner and `"Save & Re-parse"` action.
   3. **Activity Offsets:** Searchable activity list with numeric `+/-` offset inputs, instant preview hint (`clamp 1–5`), per-row reset, and `"Reset All to 0"`.
   4. **Parsing Rules:** Editable `bullet_header_rules` and `regex_metric_rules` (with live regex validation and `"Re-parse All Entries"` button).
-  5. **Wiki & RAG:** Wiki typography, global Custom Prompt Instructions, local RAG embeddings status, and optional local Ollama config.
+  5. **Wiki:** Wiki typography settings and global Custom Prompt Instructions (the former `RAG & AI` tab for Ollama & semantic embeddings was removed in migration `006_remove_semantic_and_ollama`).
 
 #### H. Phase 5 — Authentication, Tenant Isolation & Drive `appDataFolder` Cloud Sync (`v4.2`)
 
@@ -713,6 +811,27 @@ Shared super-app details: `28x28` `brand-notch` mark in the header, `1px` crisp 
   - Auth: `GET /api/auth/me`, `GET /api/auth/google/start`, `GET /api/auth/google/callback`, `POST /api/auth/logout`.
   - Cloud Sync (authenticated Live only): `GET /api/deuxcer/cloud-sync/status`, `POST /api/deuxcer/cloud-sync/push`, `POST /api/deuxcer/cloud-sync/pull`, `POST /api/deuxcer/cloud-sync/resolve`, `GET /api/deuxcer/cloud-sync/export`, `POST /api/deuxcer/cloud-sync/restore`, `POST /api/deuxcer/cloud-sync/claim-legacy`.
 - **Signed-Out & Signed-In UX:** Signed-out visitors auto-load Demo Mode; clicking Live or "Sign in with Google" opens `SignInModal`; signed-in users see an Account & Cloud Sync popover in `HeaderBar` and `SyncConflictBanner` above the main workspace whenever a conflict is active.
+
+#### I. Phase 5 Part B — Local-First SQLite-WASM OPFS Engine, LWW Sync & Android PWA (`v5.0`)
+
+- **Universal SQLite Core (`shared/` + `server/src/rag/ragVectorStore.ts`):**
+  - `shared/sqlDb.ts` defines `SqlDb` (`exec`, `prepare().get/all/run`, `close?`) and `withTransaction()`, structurally satisfied by Node `DatabaseSync` and adapted for `@sqlite.org/sqlite-wasm` in `src/local/wasmSqlDb.ts`.
+  - `shared/cryptoUtils.ts` provides pure synchronous FIPS 180-4 `sha256HexSync()` and `randomUuid()`, eliminating `node:crypto` from browser-shared modules.
+  - `server/src/rag/ragVectorStore.ts` splits browser-safe cosine similarity, RRF, and `local-hash-v1` deterministic embeddings out of `ragEmbeddings.ts` so `@huggingface/transformers` never enters the browser worker bundle.
+- **Browser SQLite-WASM Web Worker (`src/local/`):**
+  - `sqliteWorker.ts` runs `@sqlite.org/sqlite-wasm` with FTS5 persisted in OPFS via `opfs-sahpool` (`directory: "/deuxcer-opfs"`, `initialCapacity: 8`, retry backoff on fast reload contention, `pagehide` worker termination for immediate SyncAccessHandle release) — requiring zero `SharedArrayBuffer` / COOP-COEP headers.
+  - `compression.ts` compresses/decompresses `.db.gz` snapshots natively using `CompressionStream("gzip")` / `DecompressionStream("gzip")`.
+  - `localEngine.ts` coordinates worker RPCs, calls `navigator.storage.persist()` on first Live boot, persists `deuxcer:offline-state:v1` auth/sync cache in `localStorage` for offline cold launch straight into Live Mode, preserves offline edits if the session expires on reconnect, wipes OPFS on explicit Sign Out or account switch, and bridges online-only heavy actions (`Run NER`, `Re-index Embeddings`, `Sync Daylio Drive Folder`) via flush → server execute → pull `.db.gz`.
+- **Last-Write-Wins (LWW) Snapshot Sync & 1-Copy Rolling Safety Net:**
+  - Endpoints: `GET /api/deuxcer/cloud-sync/head` (returns remote revision, `sha256`, `updatedAt`, `serverTime`, `hasRemotePrev`), `GET /api/deuxcer/cloud-sync/snapshot`, `POST /api/deuxcer/cloud-sync/snapshot` (LWW arbitration + Drive `deuxcer-backup-prev.db.gz` / server `prev.db` archival), `GET /api/deuxcer/cloud-sync/prev-snapshot`, `POST /api/deuxcer/cloud-sync/recover-prev`.
+  - `shared/lwwSync.ts` (`decideLwwSyncAction`) normalizes `localUpdatedAt` using `serverTime - clientTime` clock-skew offset, fast-forwards single-device edits, and resolves diverged edits automatically via LWW without blocking modals — quietly saving `/prev.db` (OPFS) or `deuxcer-backup-prev.db.gz` (Drive), emitting a non-blocking `"Synced — newer copy applied"` toast, and exposing **Recover Previous Snapshot** inside Settings → **Sync & Account**.
+- **Installable Android PWA Shell & Mobile UX (`<= 768px`):**
+  - `public/manifest.webmanifest` (`display: "standalone"`, `#0b120e` theme/background, `192`/`512`/maskable dark-emerald icons) + build-time Vite `deuxcerPwaPrecachePlugin` emitting `precache-manifest.json` + `public/sw.js` precaching the full app shell, IBM Plex fonts, and `sqlite3-*.wasm`.
+- **Unified Local-First UI Polish (`2026-12-30`):**
+  - **Shared Prompt Components (`src/components/prompt/`):** `PromptContextChips`, `PromptPackingBar`, and `PromptEvidencePreview` unify Ask Your Journals and Wiki Prompt Relay (with collapsible extra context + `lockedSubjectLabel` + date range row in Wiki, wrapping non-overflowing `.dc-rag-token-meter`, and slim dark-green textarea scrollbars with transparent resize corners).
+  - **Ultra-Compact 1-Row Mobile Top Bar (`<= 768px`):** Keeps `[Notch] DeuxCer [status dot]` left ↔ `Demo|Live` + icon-only `Settings` + `Sign in`/Account chip right; hides `Import` and `Sync` from the mobile top bar and surfaces them inside the Account Menu popover (when signed in) and Settings → **Sync & Account** quick actions; places active offline/unmapped badges in a conditional `.dc-header-status-subrow`.
+  - **Responsive Alert Stacking (`<= 640px`):** All single/multi-button `.dc-alert` boxes wrap buttons inside `.dc-alert-actions` and stack vertically on narrow screens.
+  - **Unified Heatmap Sizing & Crisp Outlines:** `.dc-heatmap-wrap` defines `--dc-hm-cell: 13px` (`16px` on `@media (max-width: 780px), (pointer: coarse)`) and `--dc-hm-gap: 3px`, driving rows, weekday ticks, cell dimensions, and CSS-calc month label offsets in both `CalendarHeatmap` and `EntityDailyHeatmap`, with crisp subtle borders on empty/filled cells and legend swatches (`is-outside` stays invisible/borderless).
 
 #### D. Phase 2 — Entities Directory, Detail & Cleanup Relay Modal
 
@@ -815,6 +934,62 @@ Modal (dc-modal-xl):
 +-----------------------------------------------------------------------------+
 ```
 
+#### H. Phases 6–8 — Tasks Workspace (`Tasks | Journal` Switcher, Quick Capture FAB, Batch Edit, Relay & Analytics)
+
+```text
+Header (Default Launch = Tasks -> Today):
++-----------------------------------------------------------------------------+
+| [Notch] DeuxCer  [Tasks* | Journal]   [Today|Tomorrow|Upcoming|Projects|Ana]|
+|                                       [Demo|Live] [Settings] [Account v]    |
++-----------------------------------------------------------------------------+
+(Mobile <= 768px: Top bar moves [Demo|Live] into Account Menu so it stays 1 compact row:
+ [Notch] DeuxCer · <-> [Tasks|Journal] [⚙] [Account/Sign in];
+ Bottom bar swaps cleanly between Tasks (4 tabs in P6-7, +Analytics in P8) & Journal (5 tabs).)
+
+Phase 6 — Tasks -> Today (Unified Active + Done, /unslop Quiet Rows):
++-----------------------------------------------------------------------------+
+| Today · Thu, Dec 31                                      5 active · 2 done  |
++-----------------------------------------------------------------------------+
+| [!] 2 overdue tasks                                      [Move to Today]    |
+| Upcoming Assessments: [AppDev Finals · 4d (3/5)] [DisMath Quiz · 2d (1/2)]  |
++-----------------------------------------------------------------------------+
+| Scheduled for today                                                     3   |
+| ( ) Finish Lab 4                                    Do Today   Due Fri      |
+|     💻 AppDev   ***   Assessment   ~1h                                      |
+| ( ) Review Flashcards                               Do Today                |
+|     📚 DisMath   Study   ↻ Daily                                            |
+|     └─ ( ) Chapter 5 deck                                       Do Today    |
+|     └─ [+ Add Task]                                                         |
+| [+ Add Task]                                                                |
++-----------------------------------------------------------------------------+
+| Completed today                                                         2   |
+| (✓) Morning run (no strikethrough, click check -> restore)       07:15 AM   |
++-----------------------------------------------------------------------------+
+Bottom-right FAB (Tasks workspace only, mirrors Ask in Journal):         [(+)]
+
+Expanded Quick Capture Popover (upward @ / ! / # / ~ / sub: autocomplete):
++-----------------------------------------------------------------------------+
+| [Finish Lab 4 @AppDev !high #assessment ~1h due:1/8 every day        ][Add] |
+| [Date ▾] [Project ▾] [Parent ▾] [Priority ▾] [General ▾] [Effort ▾]         |
++-----------------------------------------------------------------------------+
+
+Phase 7 — Toggleable Task Batch Edit Bar (Today / Tomorrow / Upcoming / Project):
++-----------------------------------------------------------------------------+
+| [x] 4 selected  [Select All]  [Complete] [Reschedule v] [Project v]         |
+|                               [Priority v] [Delete]              [Done (×)] |
++-----------------------------------------------------------------------------+
+
+Phase 8 — Tasks -> Analytics (100% Offline SqlDb):
++-----------------------------------------------------------------------------+
+| [7D|30D|90D|1Y|All] [Day|Wk|Mo] [Project v] [Priority v] [Type v] [🔍]      |
++-----------------------------------------------------------------------------+
+| [Done: 142] [Rate: 78%] [Streak: 9d] [Median: 1.8d] [On-Time: 86%]          |
+| [Stacked Priority Completion Trend Chart (SVG)]                             |
+| [By Project] [By Priority] [By Task Type] [Cadence] [Due Compliance] [DoW]  |
+| [Searchable Completed Tasks Ledger (paginated, sortable)]                   |
++-----------------------------------------------------------------------------+
+```
+
 ### 6.3 Frontend State Ownership
 
 `App.tsx` owns shared state (`activeTab`, `mode`, `range`, `dateFrom`, `dateTo`, `granularity`, `moodMode`, `moodFilter`, `activityIds`, `selectedDayDate`, `modals`), **isolated Explorer filter state** (`explorerQuery` debounced `180ms`, `explorerBulletTypes`, `explorerScaleName`, `explorerScaleMin`, `explorerScaleMax`, `explorerSingleDate`), and **carried-over Overview filter state** (`overviewCarriedFilters`).
@@ -839,7 +1014,7 @@ Modal (dc-modal-xl):
 | --- | --- | --- |
 | **Unit** | Vitest | `csvParser`, `fingerprint`, `htmlBullets`, `scaleAndMetrics`, `moodMath`, `aggregator`, `journalDateRefs`, `phase2Entities`, `phase3Wiki` (all implemented & passing), plus planned `phase4Rag`: deterministic query planner (stopwords, quoted phrases, smart-case Entity/Alias/Life Event matching, natural-language date ranges), cosine similarity & Reciprocal Rank Fusion (`k = 60`), 1-hop cross-ref tagging, Stats Snapshot calculation, Wiki-First compression ordering, and `excludedBulletIds` / `pinnedDates` overrides (`FR-RAG-02`..`06`). |
 | **Integration** | Vitest | Idempotent migrations `001`..`004b` and planned `005_rag_generator`; re-import & re-parse integrity; REST API envelopes; Demo isolation; `phase2EntitiesAndEvents`; `phase3Wiki`; plus planned `phase4Rag`: `rag_embeddings` upsert/hash-skip incremental job (`kind = 'rag_embed'`), FTS5-only fallback before indexing → hybrid upgrade after indexing, `rag_query_presets` CRUD, optional Ollama config persistence, and end-to-end `/api/deuxcer/rag/generate` (`FR-RAG-01`..`06`). |
-| **E2E** | Playwright | 8 existing flows (`tests/e2e/deuxcer.spec.ts`) covering Phases 1–3, plus planned Phase 4 flow: click fixed bottom-right floating **`Ask`** button to open modal → type question → verify deterministic editable Retrieval Plan chips → toggle 1-hop refs & Stats Snapshot → inspect collapsible Evidence Preview, exclude 1 noisy item, pin 1 Full Day → verify live token meter updates & copy-ready prompt contains expected sections + save/reload Query Preset (`FR-RAG-01`..`06`). |
+| **E2E** | Playwright | 8 existing flows (`tests/e2e/deuxcer.spec.ts`) covering Phases 1–3, plus Phase 4–5B flows (incl. offline reload & mobile `390×844`), plus planned Phases 6–8 flows: default launch into `Tasks → Today`, Quick Capture FAB expansion/token parsing, fixed recurrence completion & Undo, `Select` batch edit bar, `Upcoming` Calendar toggle, Batch Import Relay JSON preview/apply/Undo, `Analytics` cross-filtering, and offline `context.setOffline(true)` verification for all 3 phases. |
 
 ---
 
@@ -857,7 +1032,24 @@ Modal (dc-modal-xl):
 - [x] Fixed bottom-right floating **`Ask`** button opening the RAG Prompt Generator modal from any tab, with **Saved Query Presets** implemented.
 - [x] Instant `< 15 ms` deterministic editable Retrieval Plan (keywords, entities/aliases/Life Events/Wiki pages, natural-language dates — `moodFilter`/`bulletTypes` cleanly removed) + optional **`Expand with Local Ollama`** button implemented.
 - [x] Progressive day-level + Wiki local ONNX embeddings (`background_jobs` `kind = 'rag_embed'`, `Float32Array` BLOBs, `local-hash-v1` offline fallback, FTS5-only fallback → RRF hybrid upgrade) implemented.
-### Phase 5 — Google OAuth, Tenant Isolation & Drive App Backup (Completed)
+### Phase 5 — Google OAuth, Tenant Isolation, Drive App Backup & Android Offline-First PWA (Completed)
 - [x] Local Folder sync removed across Settings, Import Modal, backend config, and shared sync constants while keeping `'local_folder'` readable for historical `import_runs` rows.
 - [x] Open Google OAuth 2.0 (`openid email profile drive.appdata`), `auth.db`, AES-256-GCM token encryption, per-user SQLite LRU pool (`UserDbManager`), `driveAppDataClient`, `dbSnapshot`, and `syncManager` (auto-pull, 15s debounced auto-backup, conflict detection/resolution, `.db`/`.db.gz` backup/restore, and legacy local DB claim) implemented and verified.
 - [x] Signed-out auto-Demo UX, `SignInModal`, `HeaderBar` Account & Cloud Sync popover, `SyncConflictBanner`, and two-card Settings → Sync & Account UI implemented and verified.
+- [x] Universal `SqlDb` core adapter, browser SQLite-WASM (`opfs-sahpool`) Web Worker, offline cold-launch auth cache, clock-skew-normalized LWW sync with 1-copy rolling safety snapshot (`prev.db` / `deuxcer-backup-prev.db.gz`) & **Recover Previous Snapshot**, online heavy-action bridge, installable PWA shell (`manifest.webmanifest`, SW precache, maskable icons), offline/sync pill, online-only feature gating, and mobile bottom tab bar (`<= 768px`) implemented and verified (`115/115` Vitest + `14/14` Playwright E2E including `390×844` offline cold reload and `768×1024` LWW recovery).
+- [x] **QoL Polish (`2026-12-30`):** Compact mobile `.dc-topbar` (`<= 768px` hides verbose subtitle + shows `.dc-show-mobile-only` status dot + tighter padding/buttons; `<= 480px` hides `.dc-hide-xs` secondary Sign-in/Sync labels); multi-line auto-resizing `AskRagModal` question `<textarea>` (`Shift+Enter` newline, `Enter` to plan); Day Reader entity/alias highlight context (`DayReaderHighlightContext`, dismissible badge, `buildEntityHighlightSegments` passed into `JournalRefText` for bullets & plain-note fallback when opened from Entities mentions or daily heatmap); removed `.dc-chart-wrap { min-height: 240px }` → `min-height: 0` so `TrendChart` has zero bottom gap on narrow viewports.
+
+### Phase 6 — DeuxCer Tasks MVP & UX Overhaul (Completed)
+- [x] Additive migrations `007_tasks_module` + `007b_task_project_emoji` + `007c_task_project_default_priority` (`task_terms`, `task_projects` with `emoji` & `default_priority`, `tasks`, `task_completions`, `task_import_batches`) run cleanly on both Node `DatabaseSync` and browser SQLite-WASM (`opfs-sahpool`).
+- [x] Instant local-first OPFS boot renders cached local tasks immediately (`0 ms`) on online reopen while auth revalidation and LWW cloud sync run asynchronously in the background.
+- [x] Top-level `Tasks | Journal` switcher defaults to `Tasks → Today` on launch, moves `Demo | Live` into the Account menu on mobile (`<= 768px`) so the mobile top bar adds zero extra controls, swaps mobile bottom-bar tabs cleanly (4 Tasks tabs in Phases 6–7 vs. 5 Journal tabs), and keeps `Journal` uncluttered.
+- [x] `/unslop` task rows with softened/desaturated date (`Do`, `Due`, `Overdue`) and priority asterisk (`*`–`****`) colors, project emojis & custom `.dc-root`-portaled `EmojiPickerPopover` (~60 categorized emojis + search/custom paste + Clear), unified `"Project"` naming (Kind removed from UI), unified `ProjectDetailDrawer` modal opened from project cards or clickable task project indicators (with in-place `Edit` view, `←` Back arrow, and full-width `Academic term` / `Status` / `Default priority` dropdowns), unified `Today` (`Overdue`, `Scheduled for today`, and always-visible `Completed today ▾` sorted earliest to latest w/ past-focused `TaskDatePopover`, checkbox undo & no strikethrough), compact vertically-scrollable single-row **Upcoming Assessments** list (`max-height: 124px`; title, optional `1/2`, short `3d`, subject/project), subtasks expanded by default that **never stand alone** (orphan subtasks wrapped under their real parent row showing only matching subtasks), inline clickable `Do`/`Due` `.dc-root`-portaled calendar popover (`TaskDatePopover`) inheriting dark-green tokens & IBM Plex typography, almost-flush Quick Capture popover (desktop `bottom: 8px; right: 86px`, mobile `bottom: calc(6px + env(safe-area-inset-bottom, 0px))`, balanced 3×2 mobile grid `<= 600px`, ellipsis-truncated `Project` chip) with two-way sync, project `defaultPriority` auto-fill (overridable including `!none`), `do:tom` / `M/D` / `sub:` tokens, unified upward listbox autocomplete across all 6 chips & inline tokens (`Project`/`Parent` sorted `updatedAt DESC`, top 5 cap), Task Detail Drawer full-width downward unified `DropdownSelect` (`Status`, `Priority`, `Task type`, `Project`, new **`Parent`** field sorted `updatedAt DESC` + search when `> 8` items) & shared `TASK_EFFORT_PRESETS` (`15m`–`3h`, numeric input removed), contextual `+ Add Task` buttons (cursor before pre-filled tokens), and Notion-style auto-save on edits.
+- [x] **Offline-First Verified:** All Phase 6 reads/writes/recurrence/Quick Capture run 100% offline in browser SQLite-WASM OPFS (`0 ms`) and sync cleanly via Phase 5B LWW on reconnect.
+
+### Phase 7 — Tasks Power Workflows & Imports (Planned)
+- [ ] `Upcoming` Calendar toggle, toggleable Task-only Batch Editing (`Select` mode across `Today`, `Tomorrow`, `Upcoming`, and inside any `Project`), AI Batch Import & Pacing Prompt Relay (unified raw input + natural-language pacing + 60–90d calendar anchor + optional workload snapshot + flat/parent-subtask mode + day-by-day preview + Undo Last Batch), and online-only One-Time Notion API Import (`Settings → Tasks`) verified.
+- [ ] **Offline-First Verified:** Calendar, Batch Edit, and AI Batch Import Relay run 100% offline in OPFS; One-Time Notion API Import disables cleanly offline and bridges via server online.
+
+### Phase 8 — Task Analytics (Planned)
+- [ ] `Tasks → Analytics` tab verified with global & filtered KPIs, streaks, Day/Week/Month stacked Priority trends, 7 attribute breakdowns (excluding `Smart List` and `Assignee`), and searchable completed ledger.
+- [ ] **Offline-First Verified:** Full analytics aggregation and cross-filtering run 100% offline in browser SQLite-WASM OPFS (`0 ms`).

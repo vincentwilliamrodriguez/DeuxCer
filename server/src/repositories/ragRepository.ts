@@ -1,8 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
-import {
-  DEFAULT_RAG_OLLAMA_CONFIG,
-  RAG_OLLAMA_CONFIG_SETTING_KEY,
-} from "../../../shared/constants.js";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import type {
   CreateRagPresetRequest,
   EntityType,
@@ -10,7 +6,6 @@ import type {
   MoodMode,
   RagDateRange,
   RagGenerateRequest,
-  RagOllamaConfig,
   RagPlanEntityChip,
   RagPlanLifeEventChip,
   RagPlanResponse,
@@ -26,18 +21,11 @@ import {
   HttpDomainError,
   makeBadRequestError,
   makeNotFoundError,
-} from "../config.js";
+} from "../../../shared/errors.js";
 import {
   buildDeterministicRetrievalPlan,
   type PlannerCatalog,
-  type SemanticWikiSuggestion,
 } from "../rag/queryPlanner.js";
-import {
-  getStoredEmbeddingModel,
-  resolveEmbeddingAdapter,
-  searchStoredVectors,
-  type RagEmbeddingAdapter,
-} from "../rag/ragEmbeddings.js";
 import {
   buildRagPromptResponse,
   computeRagStatsSnapshot,
@@ -143,75 +131,6 @@ function sanitizePresetOptions(
 }
 
 // ---------------------------------------------------------------------------
-// Optional Local Ollama Config (`app_settings`)
-// ---------------------------------------------------------------------------
-
-export function getRagOllamaConfig(db: DatabaseSync): RagOllamaConfig {
-  const row = db
-    .prepare("SELECT value_json FROM app_settings WHERE key = ?")
-    .get(RAG_OLLAMA_CONFIG_SETTING_KEY) as { value_json: string } | undefined;
-
-  if (!row) {
-    return { ...DEFAULT_RAG_OLLAMA_CONFIG };
-  }
-
-  try {
-    const parsed = JSON.parse(row.value_json) as Partial<RagOllamaConfig>;
-    return {
-      baseUrl:
-        typeof parsed.baseUrl === "string" && parsed.baseUrl.trim()
-          ? parsed.baseUrl.trim()
-          : DEFAULT_RAG_OLLAMA_CONFIG.baseUrl,
-      model:
-        typeof parsed.model === "string" && parsed.model.trim()
-          ? parsed.model.trim()
-          : DEFAULT_RAG_OLLAMA_CONFIG.model,
-      enabled: Boolean(parsed.enabled),
-    };
-  } catch {
-    return { ...DEFAULT_RAG_OLLAMA_CONFIG };
-  }
-}
-
-export function setRagOllamaConfig(
-  db: DatabaseSync,
-  patch: Partial<RagOllamaConfig>,
-  now: () => Date = () => new Date(),
-): RagOllamaConfig {
-  const current = getRagOllamaConfig(db);
-  const next: RagOllamaConfig = {
-    baseUrl:
-      typeof patch.baseUrl === "string"
-        ? patch.baseUrl.trim().replace(/\/+$/, "") || DEFAULT_RAG_OLLAMA_CONFIG.baseUrl
-        : current.baseUrl,
-    model:
-      typeof patch.model === "string"
-        ? patch.model.trim() || DEFAULT_RAG_OLLAMA_CONFIG.model
-        : current.model,
-    enabled:
-      typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
-  };
-
-  if (!/^https?:\/\/.+/i.test(next.baseUrl)) {
-    throw new HttpDomainError(
-      makeBadRequestError(
-        "Invalid Ollama Base URL",
-        "Ollama Base URL must begin with http:// or https://.",
-        ["Example: http://127.0.0.1:11434"],
-      ),
-    );
-  }
-
-  db.prepare(
-    `INSERT INTO app_settings (key, value_json, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-  ).run(RAG_OLLAMA_CONFIG_SETTING_KEY, JSON.stringify(next), now().toISOString());
-
-  return next;
-}
-
-// ---------------------------------------------------------------------------
 // Saved Query Presets CRUD (`rag_query_presets`)
 // ---------------------------------------------------------------------------
 
@@ -254,7 +173,7 @@ function rowToPreset(row: PresetRow): RagQueryPresetRecord {
   };
 }
 
-export function listRagPresets(db: DatabaseSync): RagQueryPresetRecord[] {
+export function listRagPresets(db: SqlDb): RagQueryPresetRecord[] {
   const rows = db
     .prepare(
       `SELECT id, name, question, plan_json, created_at, updated_at
@@ -266,7 +185,7 @@ export function listRagPresets(db: DatabaseSync): RagQueryPresetRecord[] {
 }
 
 export function createRagPreset(
-  db: DatabaseSync,
+  db: SqlDb,
   req: CreateRagPresetRequest,
   now: () => Date = () => new Date(),
 ): RagQueryPresetRecord {
@@ -311,7 +230,7 @@ export function createRagPreset(
 }
 
 export function updateRagPreset(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
   req: UpdateRagPresetRequest,
   now: () => Date = () => new Date(),
@@ -377,7 +296,7 @@ export function updateRagPreset(
 }
 
 export function deleteRagPreset(
-  db: DatabaseSync,
+  db: SqlDb,
   id: number,
 ): { deletedId: number } {
   const existing = db
@@ -399,7 +318,7 @@ export function deleteRagPreset(
 // Catalog Loader, Planner & Prompt Generation Orchestration
 // ---------------------------------------------------------------------------
 
-export function loadPlannerCatalog(db: DatabaseSync): PlannerCatalog {
+export function loadPlannerCatalog(db: SqlDb): PlannerCatalog {
   const wikiRows = db
     .prepare(
       `SELECT wp.id, wp.target_type, wp.target_id,
@@ -512,52 +431,12 @@ export function loadPlannerCatalog(db: DatabaseSync): PlannerCatalog {
 }
 
 export async function planRagQuery(
-  db: DatabaseSync,
+  db: SqlDb,
   question: string,
   now: () => Date = () => new Date(),
-  embeddingAdapter?: RagEmbeddingAdapter,
 ): Promise<RagPlanResponse> {
   const startMs = performance.now();
   const catalog = loadPlannerCatalog(db);
-
-  // Check if embeddings exist; if wiki vectors exist, suggest topically relevant Wiki pages
-  const storedModel = getStoredEmbeddingModel(db);
-  const embeddingsAvailable = storedModel !== null;
-  let semanticWikiSuggestions: SemanticWikiSuggestion[] = [];
-
-  if (storedModel && question.trim().length >= 3) {
-    const wikiVecCount = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM rag_embeddings
-         WHERE target_type = 'wiki_page' AND model_name = ?`,
-      )
-      .get(storedModel.modelName) as { cnt: number } | undefined;
-
-    if (Number(wikiVecCount?.cnt ?? 0) > 0) {
-      try {
-        const { adapter } = await resolveEmbeddingAdapter({
-          adapter: embeddingAdapter,
-          preferredModelName: storedModel.modelName,
-        });
-        if (adapter.modelName === storedModel.modelName) {
-          const qVec = await adapter.embed(question.trim());
-          const hits = searchStoredVectors(db, qVec, "wiki_page", {
-            topK: 5,
-            minSimilarity: 0.14,
-            modelName: storedModel.modelName,
-          });
-          semanticWikiSuggestions = hits
-            .map((h) => ({
-              wikiPageId: Number.parseInt(h.targetKey, 10),
-              similarity: h.similarity,
-            }))
-            .filter((s) => Number.isInteger(s.wikiPageId) && s.wikiPageId > 0);
-        }
-      } catch {
-        // Non-fatal: fall back to deterministic plan only
-      }
-    }
-  }
 
   // Anchor relative date phrases ("last 30 days") against latest journal date if in the past/future
   // or `now()` when no entries exist.
@@ -578,7 +457,6 @@ export async function planRagQuery(
     question,
     catalog,
     anchorDate,
-    semanticWikiSuggestions,
   );
 
   const planningMs = Math.round((performance.now() - startMs) * 100) / 100;
@@ -588,8 +466,6 @@ export async function planRagQuery(
     resolvedEntities: planned.resolvedEntities,
     resolvedLifeEvents: planned.resolvedLifeEvents,
     resolvedWikiPages: planned.resolvedWikiPages,
-    suggestedWikiPages: planned.suggestedWikiPages,
-    embeddingsAvailable,
     planningMs,
     catalog: {
       entities: catalog.entities.map(({ aliases: _a, ...rest }): RagPlanEntityChip => rest),
@@ -601,9 +477,8 @@ export async function planRagQuery(
 }
 
 export async function generateRagPrompt(
-  db: DatabaseSync,
+  db: SqlDb,
   req: RagGenerateRequest,
-  embeddingAdapter?: RagEmbeddingAdapter,
 ): Promise<RagPromptGenerateResponse> {
   const question = (req.question ?? "").trim();
   const plan = sanitizeRagPlan(req.plan);
@@ -629,7 +504,6 @@ export async function generateRagPrompt(
     pinnedDates,
     excludedBulletIds,
     moodMode,
-    embeddingAdapter,
   });
 
   const scopeLabel =

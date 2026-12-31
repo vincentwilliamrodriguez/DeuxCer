@@ -12,6 +12,7 @@ import { Icon } from "./Icon.js";
 export interface ImportModalProps {
   open: boolean;
   mode: DataMode;
+  isOnline?: boolean;
   config: ConfigPublicState | null;
   history: ImportRunRecord[];
   historyLoading: boolean;
@@ -69,6 +70,7 @@ function statusBadgeClass(status: ImportRunRecord["status"]): string {
 export function ImportModal({
   open,
   mode,
+  isOnline = true,
   config,
   history,
   historyLoading,
@@ -189,13 +191,15 @@ export function ImportModal({
                   previewing the isolated sample dataset.
                 </div>
               </div>
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary dc-btn-sm"
-                onClick={onSwitchToLive}
-              >
-                Switch to Live
-              </button>
+              <div className="dc-alert-actions">
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-btn-sm"
+                  onClick={onSwitchToLive}
+                >
+                  Switch to Live
+                </button>
+              </div>
             </div>
           )}
 
@@ -420,7 +424,15 @@ export function ImportModal({
                 <button
                   type="button"
                   className="dc-btn dc-btn-secondary dc-btn-sm"
-                  disabled={writesDisabled}
+                  disabled={
+                    writesDisabled ||
+                    (Boolean(config?.gdriveFolderConfigured) && !isOnline)
+                  }
+                  title={
+                    !isOnline && config?.gdriveFolderConfigured
+                      ? "Offline — Google Drive folder fetch requires internet; upload a .csv file offline above"
+                      : undefined
+                  }
                   onClick={() => {
                     if (!config?.gdriveFolderConfigured) {
                       onClose();
@@ -430,11 +442,13 @@ export function ImportModal({
                     }
                   }}
                 >
-                  {busyAction === "gdrive"
-                    ? "Syncing…"
-                    : config?.gdriveFolderConfigured
-                      ? "Sync Google Drive"
-                      : "Configure"}
+                  {!isOnline && config?.gdriveFolderConfigured
+                    ? "Offline"
+                    : busyAction === "gdrive"
+                      ? "Syncing…"
+                      : config?.gdriveFolderConfigured
+                        ? "Sync Google Drive"
+                        : "Configure"}
                 </button>
               </div>
             </div>

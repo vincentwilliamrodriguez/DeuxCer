@@ -54,6 +54,10 @@ describe("ingestion and migrations", () => {
         "004_personal_wiki",
         "004b_life_event_aliases",
         "005_rag_generator",
+        "006_remove_semantic_and_ollama",
+        "007_tasks_module",
+        "007b_task_project_emoji",
+        "007c_task_project_default_priority",
       ]);
 
       const row = db

@@ -1,5 +1,6 @@
-import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import { randomUuid } from "../../../shared/cryptoUtils.js";
+import { HttpDomainError } from "../../../shared/errors.js";
+import { withTransaction, type SqlDb } from "../../../shared/sqlDb.js";
 import {
   MOOD_TIER_COLORS,
   UNMAPPED_MOOD_FALLBACK_SCORE,
@@ -12,8 +13,6 @@ import type {
   ImportStatus,
   ImportWarning,
 } from "../../../shared/types.js";
-import { HttpDomainError } from "../config.js";
-import { withTransaction } from "../db/connection.js";
 import { parseDaylioCsv, type ParsedCsvRow } from "./csvParser.js";
 import {
   assignBatchFingerprints,
@@ -58,7 +57,7 @@ interface ExistingBulletRow {
   fingerprint: string;
 }
 
-function loadHeaderRules(db: DatabaseSync): BulletHeaderRuleLookup[] {
+function loadHeaderRules(db: SqlDb): BulletHeaderRuleLookup[] {
   const rows = db
     .prepare(
       "SELECT header_text, bullet_type FROM bullet_header_rules ORDER BY sort_order ASC, id ASC",
@@ -71,7 +70,7 @@ function loadHeaderRules(db: DatabaseSync): BulletHeaderRuleLookup[] {
   }));
 }
 
-function loadMetricRules(db: DatabaseSync): RegexMetricRuleLookup[] {
+function loadMetricRules(db: SqlDb): RegexMetricRuleLookup[] {
   const rows = db
     .prepare(
       "SELECT slug, label, pattern, unit, min_value, max_value, enabled FROM regex_metric_rules ORDER BY id ASC",
@@ -132,7 +131,7 @@ function electMainJournalIndices(rows: readonly ParsedCsvRow[]): boolean[] {
  * `is_main_journal = 1` entry (earliest non-empty `note_title`, else earliest `timestamp_iso`).
  */
 function reconcileMainJournalFlags(
-  db: DatabaseSync,
+  db: SqlDb,
   dates: Iterable<string>,
   nowIso: string,
 ): number {
@@ -190,7 +189,7 @@ function reconcileMainJournalFlags(
  * FTS5 stays synchronized automatically via DB triggers.
  */
 function reconcileBulletsForEntry(
-  db: DatabaseSync,
+  db: SqlDb,
   journalId: number,
   incoming: readonly ExtractedBullet[],
 ): boolean {
@@ -290,7 +289,7 @@ function reconcileBulletsForEntry(
 }
 
 function recordImportRun(
-  db: DatabaseSync,
+  db: SqlDb,
   record: ImportRunRecord,
 ): void {
   db.prepare(`
@@ -321,11 +320,11 @@ function recordImportRun(
  * incremental upsert into SQLite, preserving all user curations.
  */
 export function ingestCsvText(
-  db: DatabaseSync,
+  db: SqlDb,
   options: IngestCsvOptions,
 ): ImportRunRecord {
   const clock = options.now ?? (() => new Date());
-  const runId = crypto.randomUUID();
+  const runId = randomUuid();
   const startedAt = clock().toISOString();
 
   let parsed;
@@ -760,10 +759,10 @@ export function ingestCsvText(
  * Never overwrites user `moods`, `activities.mood_offset`, or parsing rules.
  */
 export function reparseAllEntries(
-  db: DatabaseSync,
+  db: SqlDb,
   now: () => Date = () => new Date(),
 ): ImportRunRecord {
-  const runId = crypto.randomUUID();
+  const runId = randomUuid();
   const startedAt = now().toISOString();
 
   return withTransaction(db, () => {

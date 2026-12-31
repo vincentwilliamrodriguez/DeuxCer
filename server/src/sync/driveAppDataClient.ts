@@ -13,6 +13,7 @@ import {
 } from "../config.js";
 
 export const DRIVE_BACKUP_FILENAME = "deuxcer-backup.db.gz";
+export const DRIVE_PREV_BACKUP_FILENAME = "deuxcer-backup-prev.db.gz";
 export const DRIVE_MANIFEST_FILENAME = "deuxcer-manifest.json";
 
 const DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files";
@@ -52,6 +53,16 @@ export interface DriveAppDataClient {
     backupGz: Buffer,
     manifest: CloudSyncManifest,
   ) => Promise<RemoteUploadResult>;
+  downloadPrevBackupGz?: (
+    userId: string,
+  ) => Promise<RemoteBackupDownload | null>;
+  uploadPrevBackupGz?: (
+    userId: string,
+    backupGz: Buffer,
+  ) => Promise<{ fileId: string; modifiedTime: string }>;
+  getPrevBackupMeta?: (
+    userId: string,
+  ) => Promise<DriveFileMeta | null>;
 }
 
 export interface CreateDriveAppDataClientOptions {
@@ -452,9 +463,64 @@ export function createDriveAppDataClient(
     };
   }
 
+  async function downloadPrevBackupGz(
+    userId: string,
+  ): Promise<RemoteBackupDownload | null> {
+    const meta = await findFileByName(userId, DRIVE_PREV_BACKUP_FILENAME);
+    if (!meta) return null;
+
+    const res = await driveFetch(
+      userId,
+      `${DRIVE_FILES_URL}/${encodeURIComponent(meta.id)}?alt=media`,
+      { method: "GET" },
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new HttpDomainError({
+        code: "SOURCE_UNREACHABLE",
+        title: "Failed to download previous snapshot",
+        message: `Google Drive returned HTTP ${res.status} downloading ${DRIVE_PREV_BACKUP_FILENAME}.`,
+        steps: ["Retry recovering the previous snapshot in Settings -> Sync & Account."],
+        httpStatusHint: 502,
+      });
+    }
+
+    const arrBuf = await res.arrayBuffer();
+    return {
+      fileId: meta.id,
+      data: Buffer.from(arrBuf),
+      modifiedTime: meta.modifiedTime,
+    };
+  }
+
+  async function uploadPrevBackupGz(
+    userId: string,
+    backupGz: Buffer,
+  ): Promise<{ fileId: string; modifiedTime: string }> {
+    const res = await uploadSingleFile(
+      userId,
+      DRIVE_PREV_BACKUP_FILENAME,
+      "application/gzip",
+      backupGz,
+    );
+    return {
+      fileId: res.id,
+      modifiedTime: res.modifiedTime,
+    };
+  }
+
+  async function getPrevBackupMeta(
+    userId: string,
+  ): Promise<DriveFileMeta | null> {
+    return findFileByName(userId, DRIVE_PREV_BACKUP_FILENAME);
+  }
+
   return {
     readManifest,
     downloadBackupGz,
     uploadBackupAndManifest,
+    downloadPrevBackupGz,
+    uploadPrevBackupGz,
+    getPrevBackupMeta,
   };
 }

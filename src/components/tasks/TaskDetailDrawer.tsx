@@ -1,0 +1,946 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  formatEffortMinutes as formatSharedEffort,
+  TASK_EFFORT_PRESETS,
+  TASK_PRIORITIES,
+  TASK_PRIORITY_ASTERISKS,
+  TASK_PRIORITY_LABELS,
+  TASK_RECUR_UNITS,
+  TASK_STATUSES,
+  TASK_TYPES,
+  TASK_TYPE_LABELS,
+  TASK_WEEKDAYS,
+} from "../../../shared/constants.js";
+import type { QuickCaptureParentTaskCandidate } from "../../../shared/taskQuickCapture.js";
+import {
+  addDaysIso,
+  formatRecurrenceSummary,
+} from "../../../shared/taskRecurrence.js";
+import type {
+  TaskPriority,
+  TaskProjectSummaryRecord,
+  TaskRecord,
+  TaskRecurrenceRule,
+  TaskRecurUnit,
+  TaskStatus,
+  TaskType,
+  TaskWeekday,
+  UpdateTaskRequest,
+} from "../../../shared/types.js";
+import { useModalFocusTrap } from "../../hooks/useModalFocusTrap.js";
+import { DropdownSelect } from "../DropdownSelect.js";
+import { Icon } from "../Icon.js";
+
+export interface TaskDetailDrawerProps {
+  task: TaskRecord | null;
+  projects: TaskProjectSummaryRecord[];
+  parentTaskCandidates?: readonly QuickCaptureParentTaskCandidate[];
+  localToday: string;
+  readOnly: boolean;
+  quickCaptureOpen?: boolean;
+  onClose: () => void;
+  onSave: (id: number, body: UpdateTaskRequest) => Promise<void>;
+  onDelete: (id: number) => Promise<void>;
+  onComplete: (task: TaskRecord) => void;
+  onUncomplete: (task: TaskRecord) => void;
+  onOpenQuickCaptureForSubtask: (parentTask: TaskRecord) => void;
+  onSelectSubtask: (subtask: TaskRecord) => void;
+}
+
+const STATUS_LABELS: Record<TaskStatus, string> = {
+  todo: "To Do",
+  doing: "Doing",
+  waiting: "Waiting",
+  done: "Done",
+};
+
+function compareByUpdatedDesc(
+  a: { updatedAt?: string },
+  b: { updatedAt?: string },
+): number {
+  const au = a.updatedAt ?? "";
+  const bu = b.updatedAt ?? "";
+  if (au === bu) return 0;
+  return bu.localeCompare(au);
+}
+
+type SaveState = "idle" | "saving" | "saved";
+
+export function TaskDetailDrawer({
+  task,
+  projects,
+  parentTaskCandidates = [],
+  localToday,
+  readOnly,
+  quickCaptureOpen = false,
+  onClose,
+  onSave,
+  onDelete,
+  onComplete,
+  onUncomplete,
+  onOpenQuickCaptureForSubtask,
+  onSelectSubtask,
+}: TaskDetailDrawerProps) {
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const [title, setTitle] = useState("");
+  const [status, setStatus] = useState<TaskStatus>("todo");
+  const [priority, setPriority] = useState<TaskPriority>("none");
+  const [taskType, setTaskType] = useState<TaskType>("general");
+  const [projectId, setProjectId] = useState<string>("");
+  const [parentTaskId, setParentTaskId] = useState<string>("");
+  const [doDate, setDoDate] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [effortMinutes, setEffortMinutes] = useState<number | null>(null);
+  const [description, setDescription] = useState("");
+
+  const [recurEnabled, setRecurEnabled] = useState(false);
+  const [recurInterval, setRecurInterval] = useState<string>("1");
+  const [recurUnit, setRecurUnit] = useState<TaskRecurUnit>("day");
+  const [recurDays, setRecurDays] = useState<TaskWeekday[]>([]);
+
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadedTaskIdRef = useRef<number | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<{
+    id: number;
+    patch: UpdateTaskRequest;
+  } | null>(null);
+  const dirtyTextFieldsRef = useRef<Set<string>>(new Set());
+
+  const flushAutoSave = useCallback(async () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = pendingPatchRef.current;
+    pendingPatchRef.current = null;
+    if (!pending || readOnly) return;
+
+    setSaveState("saving");
+    setError(null);
+    try {
+      await onSave(pending.id, pending.patch);
+      dirtyTextFieldsRef.current.clear();
+      setSaveState("saved");
+    } catch (err) {
+      setSaveState("idle");
+      setError(err instanceof Error ? err.message : "Could not save task.");
+    }
+  }, [onSave, readOnly]);
+
+  const scheduleAutoSave = useCallback(
+    (id: number, patch: UpdateTaskRequest, immediate = false) => {
+      if (readOnly) return;
+      const merged =
+        pendingPatchRef.current && pendingPatchRef.current.id === id
+          ? { ...pendingPatchRef.current.patch, ...patch }
+          : { ...patch };
+      pendingPatchRef.current = { id, patch: merged };
+
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+
+      if (immediate) {
+        void flushAutoSave();
+      } else {
+        setSaveState("saving");
+        debounceTimerRef.current = window.setTimeout(() => {
+          void flushAutoSave();
+        }, 400);
+      }
+    },
+    [flushAutoSave, readOnly],
+  );
+
+  // Sync incoming task into local inputs; never clobber active typing in dirty text fields
+  useEffect(() => {
+    if (!task) {
+      loadedTaskIdRef.current = null;
+      pendingPatchRef.current = null;
+      dirtyTextFieldsRef.current.clear();
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (loadedTaskIdRef.current !== task.id) {
+      // Flush previous task edits before loading new task
+      if (loadedTaskIdRef.current !== null && pendingPatchRef.current) {
+        void flushAutoSave();
+      }
+      loadedTaskIdRef.current = task.id;
+      dirtyTextFieldsRef.current.clear();
+      setTitle(task.title);
+      setStatus(task.status);
+      setPriority(task.priority);
+      setTaskType(task.taskType);
+      setProjectId(
+        task.effectiveProjectId ? String(task.effectiveProjectId) : "",
+      );
+      setParentTaskId(task.parentTaskId ? String(task.parentTaskId) : "");
+      setDoDate(task.doDate ?? "");
+      setDueDate(task.dueDate ?? "");
+      setEffortMinutes(task.effortMinutes ?? null);
+      setDescription(task.description ?? "");
+      setRecurEnabled(task.isRecurring);
+      setRecurInterval(String(task.recurInterval ?? 1));
+      setRecurUnit(task.recurUnit ?? "day");
+      setRecurDays(task.recurDays ?? []);
+      setConfirmDelete(false);
+      setError(null);
+      setSaveState("idle");
+      return;
+    }
+
+    // Same task updated externally (e.g., subtask toggle or date update)
+    const dirty = dirtyTextFieldsRef.current;
+    if (!dirty.has("title")) setTitle(task.title);
+    if (!dirty.has("description")) setDescription(task.description ?? "");
+    if (!dirty.has("recurInterval"))
+      setRecurInterval(String(task.recurInterval ?? 1));
+    setStatus(task.status);
+    setPriority(task.priority);
+    setTaskType(task.taskType);
+    setProjectId(task.effectiveProjectId ? String(task.effectiveProjectId) : "");
+    setParentTaskId(task.parentTaskId ? String(task.parentTaskId) : "");
+    setDoDate(task.doDate ?? "");
+    setDueDate(task.dueDate ?? "");
+    setEffortMinutes(task.effortMinutes ?? null);
+    setRecurEnabled(task.isRecurring);
+    setRecurUnit(task.recurUnit ?? "day");
+    setRecurDays(task.recurDays ?? []);
+  }, [task, flushAutoSave]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    void flushAutoSave();
+    onClose();
+  }, [flushAutoSave, onClose]);
+
+  useModalFocusTrap(Boolean(task), drawerRef, {
+    enabled: !quickCaptureOpen,
+    onEscape: handleClose,
+  });
+
+  const projectOptions = useMemo(
+    () => [
+      { value: "", label: "No Project" },
+      ...projects
+        .filter(
+          (p) =>
+            p.status !== "archived" ||
+            (task?.effectiveProjectId && p.id === task.effectiveProjectId),
+        )
+        .sort(compareByUpdatedDesc)
+        .map((p) => ({
+          value: String(p.id),
+          label: p.code ? `${p.code} · ${p.name}` : p.name,
+          emoji: p.emoji || undefined,
+          dotColor: !p.emoji ? p.colorHex || "#10b981" : undefined,
+        })),
+    ],
+    [projects, task?.effectiveProjectId],
+  );
+
+  const hasSubtasks = Boolean(task && task.subtaskCount > 0);
+
+  const parentOptions = useMemo(() => {
+    if (hasSubtasks) {
+      return [{ value: "", label: "Cannot nest (has subtasks)", disabled: true }];
+    }
+    const eligible = parentTaskCandidates
+      .filter((t) => t.id !== task?.id)
+      .sort(compareByUpdatedDesc);
+    return [
+      { value: "", label: "None (top-level)" },
+      ...eligible.map((t) => ({
+        value: String(t.id),
+        label: t.title,
+      })),
+    ];
+  }, [parentTaskCandidates, task?.id, hasSubtasks]);
+
+  const statusOptions = useMemo(
+    () => TASK_STATUSES.map((s) => ({ value: s, label: STATUS_LABELS[s] })),
+    [],
+  );
+
+  const priorityOptions = useMemo(
+    () =>
+      TASK_PRIORITIES.map((p) => ({
+        value: p,
+        label: TASK_PRIORITY_LABELS[p],
+        stars: TASK_PRIORITY_ASTERISKS[p] || undefined,
+        starClass: `is-prio-${p}`,
+      })),
+    [],
+  );
+
+  const typeOptions = useMemo(
+    () =>
+      TASK_TYPES.map((t) => ({
+        value: t,
+        label: TASK_TYPE_LABELS[t],
+      })),
+    [],
+  );
+
+  const recurUnitOptions = useMemo(
+    () =>
+      TASK_RECUR_UNITS.map((u) => ({
+        value: u,
+        label:
+          u === "day"
+            ? "Day(s)"
+            : u === "week"
+              ? "Week(s)"
+              : u === "month"
+                ? "Month(s)"
+                : "Year(s)",
+      })),
+    [],
+  );
+
+  if (!task) return null;
+
+  const localTomorrow = addDaysIso(localToday, 1);
+
+  const buildRecurrence = (
+    enabled: boolean,
+    intervalStr: string,
+    unit: TaskRecurUnit,
+    days: TaskWeekday[],
+  ): TaskRecurrenceRule | null => {
+    if (!enabled) return null;
+    const parsedInt = Math.max(1, Math.trunc(Number(intervalStr) || 1));
+    return {
+      interval: parsedInt,
+      unit,
+      days: unit === "week" ? days : [],
+    };
+  };
+
+  const recurPreview = recurEnabled
+    ? formatRecurrenceSummary(
+        Math.max(1, Number(recurInterval) || 1),
+        recurUnit,
+        recurUnit === "week" ? recurDays : [],
+      )
+    : null;
+
+  const toggleWeekday = (day: TaskWeekday) => {
+    const nextDays = recurDays.includes(day)
+      ? recurDays.filter((d) => d !== day)
+      : [...recurDays, day];
+    setRecurDays(nextDays);
+    scheduleAutoSave(
+      task.id,
+      {
+        recurrence: buildRecurrence(
+          recurEnabled,
+          recurInterval,
+          recurUnit,
+          nextDays,
+        ),
+      },
+      true,
+    );
+  };
+
+  return (
+    <div
+      className="dc-drawer-backdrop"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
+    >
+      <div
+        ref={drawerRef}
+        className="dc-drawer dc-task-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dc-task-drawer-title"
+        data-testid="task-detail-drawer"
+      >
+        <div className="dc-drawer-header">
+          <div className="dc-drawer-title-row">
+            <h2 id="dc-task-drawer-title" className="dc-drawer-title">
+              {task.parentTaskId ? "Subtask details" : "Task details"}
+            </h2>
+            <div className="dc-drawer-header-right">
+              {!readOnly && saveState !== "idle" && (
+                <span
+                  className="dc-autosave-indicator dc-mono"
+                  data-testid="drawer-autosave-status"
+                >
+                  {saveState === "saving" ? "Saving…" : "Saved"}
+                </span>
+              )}
+              <button
+                type="button"
+                className="dc-icon-btn"
+                aria-label="Close task details"
+                onClick={handleClose}
+                data-testid="task-drawer-close"
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+          </div>
+          {task.completedAt && (
+            <div className="dc-drawer-subtitle dc-mono">
+              Completed {new Date(task.completedAt).toLocaleString()}
+            </div>
+          )}
+        </div>
+
+        <div className="dc-drawer-body dc-task-drawer-form">
+          {error && (
+            <div className="dc-alert is-error" role="alert">
+              <div className="dc-alert-content">
+                <div className="dc-alert-body">{error}</div>
+              </div>
+            </div>
+          )}
+
+          <label className="dc-field">
+            <span className="dc-field-label">Title</span>
+            <input
+              type="text"
+              className="dc-input"
+              required
+              disabled={readOnly}
+              value={title}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTitle(next);
+                dirtyTextFieldsRef.current.add("title");
+                if (next.trim()) {
+                  scheduleAutoSave(task.id, { title: next.trim() });
+                }
+              }}
+              onBlur={() => {
+                if (title.trim()) void flushAutoSave();
+              }}
+              data-testid="drawer-task-title-input"
+            />
+          </label>
+
+          <div className="dc-task-drawer-fields-stack">
+            <div className="dc-field">
+              <span className="dc-field-label">Status</span>
+              <DropdownSelect
+                value={status}
+                options={statusOptions}
+                ariaLabel="Task status"
+                fullWidth
+                preferDirection="down"
+                disabled={readOnly}
+                onChange={(v) => {
+                  const next = v as TaskStatus;
+                  setStatus(next);
+                  scheduleAutoSave(task.id, { status: next }, true);
+                }}
+                testId="drawer-task-status"
+              />
+            </div>
+
+            <div className="dc-field">
+              <span className="dc-field-label">Priority</span>
+              <DropdownSelect
+                value={priority}
+                options={priorityOptions}
+                ariaLabel="Task priority"
+                fullWidth
+                preferDirection="down"
+                disabled={readOnly}
+                onChange={(v) => {
+                  const next = v as TaskPriority;
+                  setPriority(next);
+                  scheduleAutoSave(task.id, { priority: next }, true);
+                }}
+                testId="drawer-task-priority"
+              />
+            </div>
+
+            <div className="dc-field">
+              <span className="dc-field-label">Task type</span>
+              <DropdownSelect
+                value={taskType}
+                options={typeOptions}
+                ariaLabel="Task type"
+                fullWidth
+                preferDirection="down"
+                disabled={readOnly}
+                onChange={(v) => {
+                  const next = v as TaskType;
+                  setTaskType(next);
+                  scheduleAutoSave(task.id, { taskType: next }, true);
+                }}
+                testId="drawer-task-type"
+              />
+            </div>
+
+            <div className="dc-field">
+              <span className="dc-field-label">Project</span>
+              <DropdownSelect
+                value={projectId}
+                options={projectOptions}
+                ariaLabel="Task project"
+                fullWidth
+                preferDirection="down"
+                searchable
+                disabled={readOnly}
+                onChange={(val) => {
+                  setProjectId(val);
+                  scheduleAutoSave(
+                    task.id,
+                    { projectId: val ? Number(val) : null },
+                    true,
+                  );
+                }}
+                testId="drawer-task-project"
+              />
+            </div>
+
+            <div className="dc-field">
+              <span className="dc-field-label">Parent</span>
+              <DropdownSelect
+                value={hasSubtasks ? "" : parentTaskId}
+                options={parentOptions}
+                placeholder={
+                  hasSubtasks
+                    ? "Cannot nest (has subtasks)"
+                    : "None (top-level)"
+                }
+                ariaLabel="Parent task"
+                fullWidth
+                preferDirection="down"
+                searchable
+                disabled={readOnly || hasSubtasks}
+                onChange={(val) => {
+                  setParentTaskId(val);
+                  scheduleAutoSave(
+                    task.id,
+                    { parentTaskId: val ? Number(val) : null },
+                    true,
+                  );
+                }}
+                testId="drawer-task-parent"
+              />
+            </div>
+          </div>
+
+          <div className="dc-task-drawer-grid">
+            <div className="dc-field">
+              <span className="dc-field-label">Do date</span>
+              <input
+                type="date"
+                className="dc-input dc-mono"
+                disabled={readOnly}
+                value={doDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDoDate(val);
+                  scheduleAutoSave(task.id, { doDate: val || null }, true);
+                }}
+                data-testid="drawer-task-do-date"
+              />
+              {!readOnly && (
+                <div className="dc-date-shortcuts">
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    onClick={() => {
+                      setDoDate(localToday);
+                      scheduleAutoSave(
+                        task.id,
+                        { doDate: localToday },
+                        true,
+                      );
+                    }}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    onClick={() => {
+                      setDoDate(localTomorrow);
+                      scheduleAutoSave(
+                        task.id,
+                        { doDate: localTomorrow },
+                        true,
+                      );
+                    }}
+                  >
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    onClick={() => {
+                      setDoDate("");
+                      scheduleAutoSave(task.id, { doDate: null }, true);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="dc-field">
+              <span className="dc-field-label">Due date</span>
+              <input
+                type="date"
+                className="dc-input dc-mono"
+                disabled={readOnly}
+                value={dueDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDueDate(val);
+                  scheduleAutoSave(task.id, { dueDate: val || null }, true);
+                }}
+                data-testid="drawer-task-due-date"
+              />
+              {!readOnly && (
+                <div className="dc-date-shortcuts">
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    onClick={() => {
+                      setDueDate(localToday);
+                      scheduleAutoSave(
+                        task.id,
+                        { dueDate: localToday },
+                        true,
+                      );
+                    }}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    onClick={() => {
+                      setDueDate(localTomorrow);
+                      scheduleAutoSave(
+                        task.id,
+                        { dueDate: localTomorrow },
+                        true,
+                      );
+                    }}
+                  >
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    onClick={() => {
+                      setDueDate("");
+                      scheduleAutoSave(task.id, { dueDate: null }, true);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="dc-field">
+            <span className="dc-field-label">Effort</span>
+            <div className="dc-chip-row" data-testid="drawer-effort-presets">
+              {TASK_EFFORT_PRESETS.map((m) => {
+                const active = effortMinutes === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={readOnly}
+                    aria-pressed={active}
+                    className={`dc-chip dc-mono${active ? " is-active" : ""}`}
+                    onClick={() => {
+                      const next = active ? null : m;
+                      setEffortMinutes(next);
+                      scheduleAutoSave(task.id, { effortMinutes: next }, true);
+                    }}
+                    data-testid={`drawer-effort-${m}`}
+                  >
+                    {formatSharedEffort(m)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="dc-field dc-recur-box">
+            <div className="dc-recur-head">
+              <label className="dc-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={recurEnabled}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRecurEnabled(checked);
+                    scheduleAutoSave(
+                      task.id,
+                      {
+                        recurrence: buildRecurrence(
+                          checked,
+                          recurInterval,
+                          recurUnit,
+                          recurDays,
+                        ),
+                      },
+                      true,
+                    );
+                  }}
+                  data-testid="drawer-recur-toggle"
+                />
+                <span>Fixed-schedule recurrence</span>
+              </label>
+              {recurPreview && (
+                <span className="dc-tasks-count-meta dc-mono">
+                  {recurPreview}
+                </span>
+              )}
+            </div>
+            {recurEnabled && (
+              <div className="dc-recur-controls">
+                <div className="dc-recur-interval-row">
+                  <span className="dc-muted-sm">Every</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    className="dc-input dc-mono dc-recur-num-input"
+                    disabled={readOnly}
+                    value={recurInterval}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRecurInterval(val);
+                      dirtyTextFieldsRef.current.add("recurInterval");
+                      scheduleAutoSave(task.id, {
+                        recurrence: buildRecurrence(
+                          recurEnabled,
+                          val,
+                          recurUnit,
+                          recurDays,
+                        ),
+                      });
+                    }}
+                    onBlur={() => void flushAutoSave()}
+                    data-testid="drawer-recur-interval"
+                  />
+                  <DropdownSelect
+                    value={recurUnit}
+                    options={recurUnitOptions}
+                    ariaLabel="Recurrence unit"
+                    disabled={readOnly}
+                    onChange={(v) => {
+                      const nextUnit = v as TaskRecurUnit;
+                      setRecurUnit(nextUnit);
+                      scheduleAutoSave(
+                        task.id,
+                        {
+                          recurrence: buildRecurrence(
+                            recurEnabled,
+                            recurInterval,
+                            nextUnit,
+                            recurDays,
+                          ),
+                        },
+                        true,
+                      );
+                    }}
+                    testId="drawer-recur-unit"
+                  />
+                </div>
+                {recurUnit === "week" && (
+                  <div
+                    className="dc-weekday-pills"
+                    role="group"
+                    aria-label="Recurrence weekdays"
+                  >
+                    {TASK_WEEKDAYS.map((day) => {
+                      const active = recurDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          disabled={readOnly}
+                          aria-pressed={active}
+                          className={`dc-chip dc-mono${active ? " is-active" : ""}`}
+                          onClick={() => toggleWeekday(day)}
+                          data-testid={`drawer-recur-day-${day}`}
+                        >
+                          {day}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <label className="dc-field">
+            <span className="dc-field-label">Description</span>
+            <textarea
+              className="dc-input dc-textarea"
+              rows={4}
+              placeholder="Notes, links, acceptance criteria"
+              disabled={readOnly}
+              value={description}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDescription(val);
+                dirtyTextFieldsRef.current.add("description");
+                scheduleAutoSave(task.id, { description: val });
+              }}
+              onBlur={() => void flushAutoSave()}
+              data-testid="drawer-task-description"
+            />
+          </label>
+
+          {task.parentTaskId === null && (
+            <div className="dc-field dc-drawer-subtasks">
+              <div className="dc-drawer-subtasks-head">
+                <span className="dc-field-label">
+                  Subtasks ({task.subtaskCompletedCount}/{task.subtaskCount})
+                </span>
+              </div>
+              {(task.subtasks ?? []).length > 0 && (
+                <div className="dc-drawer-subtasks-list">
+                  {(task.subtasks ?? []).map((sub) => {
+                    const subDone = sub.status === "done";
+                    return (
+                      <div
+                        key={sub.id}
+                        className={`dc-task-subtask-row${subDone ? " is-done" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className={`dc-task-check is-sm is-prio-${sub.priority}${subDone ? " is-checked" : ""}`}
+                          disabled={readOnly}
+                          aria-label={
+                            subDone
+                              ? `Mark subtask "${sub.title}" incomplete`
+                              : `Complete subtask "${sub.title}"`
+                          }
+                          onClick={() => {
+                            if (readOnly) return;
+                            if (subDone) onUncomplete(sub);
+                            else onComplete(sub);
+                          }}
+                        >
+                          {subDone && <Icon name="check" size={10} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="dc-task-subtask-title"
+                          onClick={() => onSelectSubtask(sub)}
+                        >
+                          {sub.title}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="dc-task-add-wide-btn is-subtask"
+                  onClick={() => onOpenQuickCaptureForSubtask(task)}
+                  data-testid="drawer-add-subtask-trigger"
+                >
+                  <Icon name="plus" size={12} />
+                  <span>Add Task</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {confirmDelete && !readOnly && (
+            <div
+              className="dc-alert is-error"
+              role="alert"
+              data-testid="drawer-delete-confirm-banner"
+            >
+              <div className="dc-alert-content">
+                <div className="dc-alert-title">Delete this task?</div>
+                <div className="dc-alert-body">
+                  {task.subtaskCount > 0
+                    ? `This will also delete its ${task.subtaskCount} subtask(s). Past completion history is preserved.`
+                    : "Past completion history is preserved."}
+                </div>
+              </div>
+              <div className="dc-alert-actions">
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-btn-sm"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-danger dc-btn-sm"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    try {
+                      await onDelete(task.id);
+                      onClose();
+                    } finally {
+                      setDeleting(false);
+                    }
+                  }}
+                  data-testid="drawer-confirm-delete-btn"
+                >
+                  Delete Task
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!readOnly && (
+            <div className="dc-task-drawer-footer">
+              <button
+                type="button"
+                className="dc-btn dc-btn-quiet dc-btn-sm"
+                style={{ color: "var(--dc-negative)" }}
+                onClick={() => setConfirmDelete(true)}
+                data-testid="drawer-delete-task-btn"
+              >
+                <Icon name="trash" size={13} />
+                Delete
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

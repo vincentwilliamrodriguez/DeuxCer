@@ -39,6 +39,7 @@ import {
   startNerJob,
   updateEntityApi,
 } from "../api/client.js";
+import type { DayReaderHighlightContext } from "./DayReaderDrawer.js";
 import {
   DropdownSelect,
   type DropdownOption,
@@ -72,9 +73,10 @@ const NER_SCOPE_OPTIONS: DropdownOption[] = [
 export interface EntitiesViewProps {
   mode: DataMode;
   moodMode: MoodMode;
+  isOnline?: boolean;
   initialSelectedEntityId?: number | null;
   refreshTick: number;
-  onSelectDate: (date: string) => void;
+  onSelectDate: (date: string, highlight?: DayReaderHighlightContext) => void;
   onSelectLifeEvent: (eventId: number) => void;
   onOpenOrCreateWikiPage: (
     targetType: "entity" | "life_event",
@@ -97,6 +99,7 @@ function formatSigned(val: number | null, decimals = 2, suffix = ""): string {
 export function EntitiesView({
   mode,
   moodMode,
+  isOnline = true,
   initialSelectedEntityId = null,
   refreshTick,
   onSelectDate,
@@ -854,21 +857,27 @@ export function EntitiesView({
             <button
               type="button"
               className="dc-btn dc-btn-secondary dc-btn-sm"
-              disabled={isDemo || Boolean(jobRunning)}
+              disabled={isDemo || !isOnline || Boolean(jobRunning)}
               onClick={() => void handleRunNer()}
               data-testid="run-ner-btn"
               title={
-                isDemo
-                  ? "Switch to Live mode to run local ONNX NER extraction"
-                  : "Run local ONNX NER + alias dictionary extraction"
+                !isOnline
+                  ? "Offline — Neural NER runs on the server when online (use Scan Journals offline)"
+                  : isDemo
+                    ? "Switch to Live mode to run local ONNX NER extraction"
+                    : "Run local ONNX NER + alias dictionary extraction"
               }
             >
               <Icon
-                name={jobRunning ? "refresh" : "play"}
+                name={jobRunning ? "refresh" : !isOnline ? "wifiOff" : "play"}
                 size={13}
                 className={jobRunning ? "dc-spin" : ""}
               />
-              {jobRunning ? `Extracting ${Math.round(activeJob.progress)}%` : "Run NER"}
+              {jobRunning
+                ? `Extracting ${Math.round(activeJob.progress)}%`
+                : !isOnline
+                  ? "Run NER (Offline)"
+                  : "Run NER"}
             </button>
 
             <button
@@ -1466,7 +1475,7 @@ export function EntitiesView({
                           : "All aliases, mentions, and links will be moved to the target entity and the source entity will be removed."}
                     </div>
                   </div>
-                  <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                  <div className="dc-alert-actions">
                     <button
                       type="button"
                       className="dc-btn dc-btn-secondary dc-btn-xs"
@@ -1718,7 +1727,12 @@ export function EntitiesView({
               {detail.timeline.length > 0 && (
                 <EntityDailyHeatmap
                   timeline={detail.timeline}
-                  onSelectDate={onSelectDate}
+                  onSelectDate={(d) =>
+                    onSelectDate(d, {
+                      entityName: detail.entity.canonicalName,
+                      terms: highlightTerms,
+                    })
+                  }
                 />
               )}
 
@@ -1825,7 +1839,12 @@ export function EntitiesView({
                               <button
                                 type="button"
                                 className="dc-date-link dc-mono"
-                                onClick={() => onSelectDate(m.entryDate)}
+                                onClick={() =>
+                                  onSelectDate(m.entryDate, {
+                                    entityName: detail.entity.canonicalName,
+                                    terms: [...highlightTerms, m.matchedText],
+                                  })
+                                }
                               >
                                 {m.entryDate} · {m.entryTime}
                               </button>

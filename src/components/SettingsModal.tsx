@@ -10,11 +10,9 @@ import type {
   ConfigSourceTestResponse,
   DataMode,
   ImportRunRecord,
+  LocalEngineSyncStatus,
   MoodScore,
   MoodUpdateInput,
-  RagEmbeddingsStatusResponse,
-  RagOllamaConfig,
-  RagOllamaTestResponse,
   RegexMetricRuleInput,
   WikiListSpacing,
   WikiTypographySettings,
@@ -22,7 +20,6 @@ import type {
 import {
   BULLET_TYPES,
   BULLET_TYPE_LABELS,
-  DEFAULT_RAG_OLLAMA_CONFIG,
   DEFAULT_WIKI_TYPOGRAPHY,
   MOOD_TIER_COLORS,
   MOOD_TIER_LABELS,
@@ -30,48 +27,50 @@ import {
 } from "../../shared/constants.js";
 import {
   ApiClientError,
+  downloadLocalOrServerBackupGz,
   fetchActivities,
   fetchMoods,
   fetchParsingSettings,
-  fetchRagEmbeddingsStatus,
-  fetchRagOllamaConfig,
   fetchWikiSettings,
-  getCloudBackupDownloadUrl,
   getGoogleSignInUrl,
   resetAllActivityOffsets,
-  startRagEmbeddingsIndexApi,
   testConfigSource,
-  testRagOllamaConfigApi,
   triggerReparse,
   updateActivityOffsets,
   updateConfigSources,
   updateMoods,
   updateParsingSettings,
-  updateRagOllamaConfigApi,
   updateWikiSettingsApi,
 } from "../api/client.js";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap.js";
 import { DropdownSelect } from "./DropdownSelect.js";
 import { Icon } from "./Icon.js";
 
-export type SettingsTab = "sync" | "moods" | "activities" | "parsing" | "wiki" | "rag";
+export type SettingsTab = "sync" | "moods" | "activities" | "parsing" | "wiki";
 
 export interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
   mode: DataMode;
+  isOnline?: boolean;
+  localStatus?: LocalEngineSyncStatus | null;
   refreshTick?: number;
   config: ConfigPublicState | null;
   auth: AuthMeResponse | null;
   cloudSync: CloudSyncState | null;
   cloudSyncBusy: boolean;
+  syncing?: boolean;
   onClose: () => void;
   onConfigUpdated: (next: ConfigPublicState) => void;
   onDataChanged: (result?: { reparsed?: ImportRunRecord }) => Promise<void>;
+  onModeChange?: (mode: DataMode) => void;
   onSwitchToLive: () => void;
+  onOpenImport?: () => void;
+  onQuickSync?: () => void;
   onCloudPush: () => Promise<void>;
   onCloudPull: () => Promise<void>;
   onRestoreBackupFile: (file: File) => Promise<void>;
+  onRecoverPrevSnapshot?: () => Promise<void>;
   onClaimLegacyDb: () => Promise<void>;
   onOpenSignIn: () => void;
   onSignOut: () => Promise<void>;
@@ -149,18 +148,25 @@ export function SettingsModal({
   open,
   initialTab = "sync",
   mode,
+  isOnline = true,
+  localStatus = null,
   refreshTick = 0,
   config,
   auth,
   cloudSync,
   cloudSyncBusy,
+  syncing = false,
   onClose,
   onConfigUpdated,
   onDataChanged,
+  onModeChange,
   onSwitchToLive,
+  onOpenImport,
+  onQuickSync,
   onCloudPush,
   onCloudPull,
   onRestoreBackupFile,
+  onRecoverPrevSnapshot,
   onClaimLegacyDb,
   onOpenSignIn,
   onSignOut,
@@ -181,6 +187,7 @@ export function SettingsModal({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const [confirmClaimLegacy, setConfirmClaimLegacy] = useState(false);
+  const [confirmRecoverPrev, setConfirmRecoverPrev] = useState(false);
 
   // Tab 1: Sync & Account
   const [gdriveFolderUrl, setGdriveFolderUrl] = useState("");
@@ -211,19 +218,6 @@ export function SettingsModal({
   const [savedWikiTypography, setSavedWikiTypography] =
     useState<WikiTypographySettings>(DEFAULT_WIKI_TYPOGRAPHY);
 
-  // Tab 6: RAG & Optional Local Ollama
-  const [ollamaConfig, setOllamaConfig] = useState<RagOllamaConfig>({
-    ...DEFAULT_RAG_OLLAMA_CONFIG,
-  });
-  const [savedOllamaConfig, setSavedOllamaConfig] = useState<RagOllamaConfig>({
-    ...DEFAULT_RAG_OLLAMA_CONFIG,
-  });
-  const [ollamaTestResult, setOllamaTestResult] =
-    useState<RagOllamaTestResponse | null>(null);
-  const [testingOllama, setTestingOllama] = useState(false);
-  const [ragEmbedStatus, setRagEmbedStatus] =
-    useState<RagEmbeddingsStatusResponse | null>(null);
-
   const isDemo = mode === "demo";
 
   useEffect(() => {
@@ -239,6 +233,7 @@ export function SettingsModal({
     setConfirmDiscard(false);
     setPendingRestoreFile(null);
     setConfirmClaimLegacy(false);
+    setConfirmRecoverPrev(false);
     setStatusMessage(null);
     setError(null);
   }, [open, mode]);
@@ -254,15 +249,9 @@ export function SettingsModal({
       fetchActivities(undefined, mode),
       fetchParsingSettings(mode),
       fetchWikiSettings(mode),
-      fetchRagOllamaConfig(mode),
-      fetchRagEmbeddingsStatus(mode),
     ])
-      .then(([moodsRes, actRes, parseRes, wikiRes, ollamaRes, embedRes]) => {
+      .then(([moodsRes, actRes, parseRes, wikiRes]) => {
         if (reqSeqRef.current !== seq) return;
-        setOllamaConfig(ollamaRes);
-        setSavedOllamaConfig(ollamaRes);
-        setOllamaTestResult(null);
-        setRagEmbedStatus(embedRes);
         setWikiCustomInstructions(wikiRes.customInstructions);
         setSavedWikiInstructions(wikiRes.customInstructions);
         if (wikiRes.typography) {
@@ -708,66 +697,10 @@ export function SettingsModal({
     wikiCustomInstructions.trim() !== savedWikiInstructions.trim() ||
     JSON.stringify(wikiTypography) !== JSON.stringify(savedWikiTypography);
 
-  const ollamaDirty =
-    ollamaConfig.baseUrl.trim() !== savedOllamaConfig.baseUrl.trim() ||
-    ollamaConfig.model.trim() !== savedOllamaConfig.model.trim() ||
-    ollamaConfig.enabled !== savedOllamaConfig.enabled;
-
-  const handleTestOllama = async () => {
-    clearFeedback();
-    setTestingOllama(true);
-    setOllamaTestResult(null);
-    try {
-      const res = await testRagOllamaConfigApi({
-        baseUrl: ollamaConfig.baseUrl,
-        model: ollamaConfig.model,
-      });
-      setOllamaTestResult(res);
-    } catch (err) {
-      setError(toActionable(err, "Failed to test local Ollama connection."));
-    } finally {
-      setTestingOllama(false);
-    }
-  };
-
-  const handleSaveOllama = async () => {
-    clearFeedback();
-    setSaving(true);
-    try {
-      const updated = await updateRagOllamaConfigApi(ollamaConfig);
-      setOllamaConfig(updated);
-      setSavedOllamaConfig(updated);
-      await onDataChanged();
-      setStatusMessage("Local Ollama RAG settings saved.");
-    } catch (err) {
-      setError(toActionable(err, "Failed to save Local Ollama settings."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleTriggerRagIndex = async (scope: "new_only" | "all") => {
-    clearFeedback();
-    setSaving(true);
-    try {
-      const job = await startRagEmbeddingsIndexApi({ scope });
-      const status = await fetchRagEmbeddingsStatus(mode);
-      setRagEmbedStatus(status);
-      setStatusMessage(
-        `Started local embedding job (${job.status}). Track progress in the Ask modal.`,
-      );
-    } catch (err) {
-      setError(toActionable(err, "Failed to start local embedding index job."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const hasAnyUnsaved =
     !isDemo &&
     (dirtyActivityCount > 0 ||
       wikiDirty ||
-      ollamaDirty ||
       Boolean(gdriveFolderUrl.trim()));
 
   const requestClose = () => {
@@ -791,7 +724,6 @@ export function SettingsModal({
     "activities",
     "parsing",
     "wiki",
-    "rag",
   ];
 
   const handleSettingsTabKeyDown = (
@@ -841,6 +773,7 @@ export function SettingsModal({
             type="button"
             className="dc-icon-btn"
             aria-label="Close settings modal"
+            disabled={saving}
             onClick={requestClose}
           >
             <Icon name="x" size={16} />
@@ -859,7 +792,7 @@ export function SettingsModal({
                 You have unsaved edits in one or more Settings tabs.
               </div>
             </div>
-            <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+            <div className="dc-alert-actions">
               <button
                 type="button"
                 className="dc-btn dc-btn-secondary dc-btn-sm"
@@ -895,13 +828,11 @@ export function SettingsModal({
               { id: "activities", label: "Activity Offsets" },
               { id: "parsing", label: "Parsing Rules" },
               { id: "wiki", label: "Wiki" },
-              { id: "rag", label: "RAG & AI" },
             ] as const
           ).map((tab, idx) => {
             const isDirty =
               (tab.id === "activities" && dirtyActivityCount > 0) ||
               (tab.id === "wiki" && wikiDirty) ||
-              (tab.id === "rag" && ollamaDirty) ||
               (tab.id === "sync" && Boolean(gdriveFolderUrl.trim()));
             return (
               <button
@@ -940,13 +871,15 @@ export function SettingsModal({
                   while previewing demo data.
                 </div>
               </div>
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary dc-btn-sm"
-                onClick={onSwitchToLive}
-              >
-                Switch to Live
-              </button>
+              <div className="dc-alert-actions">
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-btn-sm"
+                  onClick={onSwitchToLive}
+                >
+                  Switch to Live
+                </button>
+              </div>
             </div>
           )}
 
@@ -969,6 +902,51 @@ export function SettingsModal({
 
           {activeTab === "sync" && (
             <>
+              {onModeChange && (
+                <div
+                  className="dc-settings-section"
+                  data-testid="settings-data-mode-card"
+                >
+                  <div className="dc-settings-section-head">
+                    <div>
+                      <h3 className="dc-settings-section-title">
+                        Workspace Data Mode
+                      </h3>
+                      <p
+                        className="dc-field-hint"
+                        style={{ margin: "2px 0 0" }}
+                      >
+                        Switch between the read-only Demo sandbox and your private Live database.
+                      </p>
+                    </div>
+                    <div
+                      className="dc-segmented-group"
+                      role="group"
+                      aria-label="Data source mode"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={isDemo}
+                        className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
+                        onClick={() => onModeChange("demo")}
+                        data-testid="settings-mode-demo"
+                      >
+                        Demo
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={!isDemo}
+                        className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
+                        onClick={() => onModeChange("live")}
+                        data-testid="settings-mode-live"
+                      >
+                        Live
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Card 1: Google Account & Cross-Device App Backup */}
               <div
                 className="dc-settings-section"
@@ -1032,14 +1010,18 @@ export function SettingsModal({
                         sync automatically across devices.
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="dc-btn dc-btn-primary dc-btn-sm"
-                      onClick={onOpenSignIn}
-                    >
-                      <Icon name="logIn" size={13} />
-                      Sign in with Google
-                    </button>
+                    <div className="dc-alert-actions">
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-primary dc-btn-sm"
+                        disabled={!isOnline}
+                        title={!isOnline ? "Offline — Google Sign-In requires internet" : undefined}
+                        onClick={onOpenSignIn}
+                      >
+                        <Icon name="logIn" size={13} />
+                        {!isOnline ? "Sign in (Offline)" : "Sign in with Google"}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1106,18 +1088,30 @@ export function SettingsModal({
 
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                       {cloudSync?.status === "reauth_required" && (
-                        <a
-                          href={getGoogleSignInUrl("/?mode=live", true)}
-                          className="dc-btn dc-btn-primary dc-btn-sm"
-                          style={{ textDecoration: "none" }}
-                        >
-                          Reconnect Google
-                        </a>
+                        isOnline ? (
+                          <a
+                            href={getGoogleSignInUrl("/?mode=live", true)}
+                            className="dc-btn dc-btn-primary dc-btn-sm"
+                            style={{ textDecoration: "none" }}
+                          >
+                            Reconnect Google
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            className="dc-btn dc-btn-primary dc-btn-sm"
+                            disabled
+                            title="Offline — Reconnect Google requires internet"
+                          >
+                            Reconnect Google (Offline)
+                          </button>
+                        )
                       )}
                       <button
                         type="button"
                         className="dc-btn dc-btn-quiet dc-btn-sm"
-                        disabled={saving || cloudSyncBusy}
+                        disabled={saving || cloudSyncBusy || !isOnline}
+                        title={!isOnline ? "Sign out when back online to avoid losing unsynced offline edits" : undefined}
                         onClick={() => void onSignOut()}
                       >
                         <Icon name="logOut" size={13} />
@@ -1178,41 +1172,55 @@ export function SettingsModal({
                           type="button"
                           className="dc-btn dc-btn-secondary dc-btn-sm"
                           disabled={
-                            saving || cloudSyncBusy || !cloudSync?.enabled
+                            saving || cloudSyncBusy || !cloudSync?.enabled || !isOnline
                           }
+                          title={!isOnline ? "Offline — Cloud backup resumes automatically on reconnect" : undefined}
                           onClick={() => void onCloudPush()}
                           data-testid="settings-cloud-push-btn"
                         >
                           <Icon name="upload" size={13} />
-                          {cloudSyncBusy ? "Syncing…" : "Backup Now"}
+                          {!isOnline
+                            ? "Backup Now (Offline)"
+                            : cloudSyncBusy
+                              ? "Syncing…"
+                              : "Backup Now"}
                         </button>
                         <button
                           type="button"
                           className="dc-btn dc-btn-secondary dc-btn-sm"
                           disabled={
-                            saving || cloudSyncBusy || !cloudSync?.enabled
+                            saving || cloudSyncBusy || !cloudSync?.enabled || !isOnline
                           }
+                          title={!isOnline ? "Offline — Cloud restore requires internet" : undefined}
                           onClick={() => void onCloudPull()}
                           data-testid="settings-cloud-pull-btn"
                         >
                           <Icon name="cloud" size={13} />
-                          Restore from Cloud
+                          {!isOnline ? "Restore from Cloud (Offline)" : "Restore from Cloud"}
                         </button>
                       </>
                     )}
 
-                    <a
-                      href={getCloudBackupDownloadUrl()}
-                      download
+                    <button
+                      type="button"
                       className="dc-btn dc-btn-secondary dc-btn-sm"
-                      style={{ textDecoration: "none" }}
+                      disabled={saving || cloudSyncBusy}
+                      onClick={async () => {
+                        clearFeedback();
+                        try {
+                          await downloadLocalOrServerBackupGz();
+                          setStatusMessage("Backup (.db.gz) download started.");
+                        } catch (err) {
+                          setError(toActionable(err, "Failed to export backup."));
+                        }
+                      }}
                       data-testid="settings-download-backup-btn"
                     >
                       <Icon name="download" size={13} />
                       Download Backup (.db.gz)
-                    </a>
+                    </button>
 
-                    {auth?.authenticated && (
+                    {(auth?.authenticated || localStatus?.engineType === "opfs-sahpool") && (
                       <>
                         <input
                           ref={backupFileInputRef}
@@ -1237,6 +1245,79 @@ export function SettingsModal({
                         </button>
                       </>
                     )}
+
+                    {onRecoverPrevSnapshot &&
+                      (localStatus?.hasLocalPrevSnapshot ||
+                        (isOnline && localStatus?.hasRemotePrevSnapshot)) && (
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-quiet dc-btn-sm"
+                          disabled={saving || cloudSyncBusy}
+                          onClick={() => setConfirmRecoverPrev(true)}
+                          data-testid="settings-recover-prev-btn"
+                          title="Restore the 1-copy rolling previous snapshot saved before your last sync or restore overwrite"
+                        >
+                          <Icon name="history" size={13} />
+                          Recover Previous Snapshot
+                        </button>
+                      )}
+                  </div>
+                )}
+
+                {confirmRecoverPrev && onRecoverPrevSnapshot && (
+                  <div
+                    className="dc-alert is-warning"
+                    role="alert"
+                    data-testid="settings-recover-prev-confirm"
+                  >
+                    <div className="dc-alert-content">
+                      <div className="dc-alert-title">
+                        Recover rolling previous snapshot?
+                      </div>
+                      <div className="dc-alert-body">
+                        Restores the safety snapshot (
+                        {localStatus?.hasLocalPrevSnapshot
+                          ? "local OPFS prev.db"
+                          : "Google Drive deuxcer-backup-prev.db.gz"}
+                        ). Your current database will be swapped into the
+                        previous slot so you can switch back if needed.
+                      </div>
+                    </div>
+                    <div className="dc-alert-actions">
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-secondary dc-btn-sm"
+                        onClick={() => setConfirmRecoverPrev(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-primary dc-btn-sm"
+                        disabled={saving || cloudSyncBusy}
+                        onClick={async () => {
+                          setConfirmRecoverPrev(false);
+                          clearFeedback();
+                          setSaving(true);
+                          try {
+                            await onRecoverPrevSnapshot();
+                            setStatusMessage("Previous snapshot recovered.");
+                          } catch (err) {
+                            setError(
+                              toActionable(
+                                err,
+                                "Failed to recover previous snapshot.",
+                              ),
+                            );
+                          } finally {
+                            setSaving(false);
+                          }
+                        }}
+                        data-testid="settings-confirm-recover-prev-btn"
+                      >
+                        Confirm Recover
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1252,7 +1333,7 @@ export function SettingsModal({
                         backup.
                       </div>
                     </div>
-                    <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                    <div className="dc-alert-actions">
                       <button
                         type="button"
                         className="dc-btn dc-btn-secondary dc-btn-sm"
@@ -1291,10 +1372,7 @@ export function SettingsModal({
                       </div>
                     </div>
                     {confirmClaimLegacy ? (
-                      <div
-                        className="dc-inline-mini-form"
-                        style={{ flexShrink: 0 }}
-                      >
+                      <div className="dc-alert-actions">
                         <button
                           type="button"
                           className="dc-btn dc-btn-secondary dc-btn-sm"
@@ -1305,7 +1383,12 @@ export function SettingsModal({
                         <button
                           type="button"
                           className="dc-btn dc-btn-primary dc-btn-sm"
-                          disabled={saving || cloudSyncBusy}
+                          disabled={saving || cloudSyncBusy || !isOnline}
+                          title={
+                            !isOnline
+                              ? "Offline — Importing the server's local database requires internet"
+                              : undefined
+                          }
                           onClick={() => void handleClaimLegacy()}
                           data-testid="settings-confirm-claim-legacy-btn"
                         >
@@ -1313,21 +1396,30 @@ export function SettingsModal({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        className="dc-btn dc-btn-primary dc-btn-sm"
-                        disabled={saving || cloudSyncBusy}
-                        onClick={() => {
-                          if ((config?.entryCount ?? 0) > 0) {
-                            setConfirmClaimLegacy(true);
-                          } else {
-                            void handleClaimLegacy();
+                      <div className="dc-alert-actions">
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-primary dc-btn-sm"
+                          disabled={saving || cloudSyncBusy || !isOnline}
+                          title={
+                            !isOnline
+                              ? "Offline — Importing the server's local database requires internet"
+                              : undefined
                           }
-                        }}
-                        data-testid="settings-claim-legacy-btn"
-                      >
-                        Import existing local DB
-                      </button>
+                          onClick={() => {
+                            if ((config?.entryCount ?? 0) > 0) {
+                              setConfirmClaimLegacy(true);
+                            } else {
+                              void handleClaimLegacy();
+                            }
+                          }}
+                          data-testid="settings-claim-legacy-btn"
+                        >
+                          {!isOnline
+                            ? "Import local DB (Offline)"
+                            : "Import existing local DB"}
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1358,6 +1450,45 @@ export function SettingsModal({
                       : "Not configured"}
                   </span>
                 </div>
+                {(onOpenImport || onQuickSync) && (
+                  <div
+                    className="dc-settings-quick-actions"
+                    data-testid="settings-journal-quick-actions"
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: 8,
+                    }}
+                  >
+                    {onOpenImport && (
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-secondary dc-btn-sm"
+                        onClick={onOpenImport}
+                        data-testid="settings-import-csv-btn"
+                      >
+                        <Icon name="upload" size={13} />
+                        Import Daylio CSV
+                      </button>
+                    )}
+                    {onQuickSync && (
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-secondary dc-btn-sm"
+                        disabled={syncing || isDemo || !isOnline}
+                        onClick={onQuickSync}
+                        data-testid="settings-sync-csv-btn"
+                      >
+                        <Icon
+                          name="refresh"
+                          size={13}
+                          className={syncing ? "dc-spin" : ""}
+                        />
+                        {syncing ? "Syncing…" : "Sync Daylio CSV"}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="dc-settings-row">
                   <div className="dc-field">
                     <label
@@ -1381,13 +1512,15 @@ export function SettingsModal({
                     className="dc-btn dc-btn-secondary"
                     disabled={
                       isDemo ||
+                      !isOnline ||
                       testingGdrive ||
                       (!gdriveFolderUrl.trim() &&
                         !config?.gdriveFolderConfigured)
                     }
+                    title={!isOnline ? "Offline — Testing Google Drive folder requires internet" : undefined}
                     onClick={() => void handleTestGdrive()}
                   >
-                    {testingGdrive ? "Testing…" : "Test"}
+                    {!isOnline ? "Offline" : testingGdrive ? "Testing…" : "Test"}
                   </button>
                   {config?.gdriveFolderConfigured && (
                     <button
@@ -1408,7 +1541,7 @@ export function SettingsModal({
                         re-paste it to sync Daylio CSV exports.
                       </div>
                     </div>
-                    <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                    <div className="dc-alert-actions">
                       <button
                         type="button"
                         className="dc-btn dc-btn-secondary dc-btn-sm"
@@ -1655,7 +1788,7 @@ export function SettingsModal({
                       offsets in the live database.
                     </div>
                   </div>
-                  <div className="dc-inline-mini-form" style={{ flexShrink: 0 }}>
+                  <div className="dc-alert-actions">
                     <button
                       type="button"
                       className="dc-btn dc-btn-secondary dc-btn-sm"
@@ -2407,146 +2540,6 @@ export function SettingsModal({
               </div>
             </div>
           )}
-
-          {activeTab === "rag" && (
-            <div className="dc-settings-stack">
-              <div className="dc-settings-section">
-                <div className="dc-settings-section-head">
-                  <h3 className="dc-settings-section-title">
-                    Optional Local Ollama
-                  </h3>
-                </div>
-                <p className="dc-muted-sm" style={{ margin: 0 }}>
-                  Optionally connect a local Ollama instance to suggest extra
-                  keywords and related Wiki pages in the Ask modal.
-                </p>
-
-                <label className="dc-checkbox-label">
-                  <input
-                    type="checkbox"
-                    disabled={isDemo || saving}
-                    checked={ollamaConfig.enabled}
-                    onChange={(e) =>
-                      setOllamaConfig((prev) => ({
-                        ...prev,
-                        enabled: e.target.checked,
-                      }))
-                    }
-                    data-testid="settings-ollama-enabled"
-                  />
-                  <span>Enable &ldquo;Expand with Local Ollama&rdquo; in Ask modal</span>
-                </label>
-
-                <div className="dc-settings-row">
-                  <div className="dc-field">
-                    <label
-                      className="dc-field-label"
-                      htmlFor="dc-ollama-url-input"
-                    >
-                      Ollama Base URL
-                    </label>
-                    <input
-                      id="dc-ollama-url-input"
-                      type="url"
-                      className="dc-input dc-mono"
-                      placeholder="http://127.0.0.1:11434"
-                      disabled={isDemo || saving}
-                      value={ollamaConfig.baseUrl}
-                      onChange={(e) =>
-                        setOllamaConfig((prev) => ({
-                          ...prev,
-                          baseUrl: e.target.value,
-                        }))
-                      }
-                      data-testid="settings-ollama-url"
-                    />
-                  </div>
-                  <div className="dc-field">
-                    <label
-                      className="dc-field-label"
-                      htmlFor="dc-ollama-model-input"
-                    >
-                      Local Model Name
-                    </label>
-                    <input
-                      id="dc-ollama-model-input"
-                      type="text"
-                      className="dc-input dc-mono"
-                      placeholder="llama3.2"
-                      disabled={isDemo || saving}
-                      value={ollamaConfig.model}
-                      onChange={(e) =>
-                        setOllamaConfig((prev) => ({
-                          ...prev,
-                          model: e.target.value,
-                        }))
-                      }
-                      data-testid="settings-ollama-model"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary"
-                    disabled={isDemo || testingOllama || !ollamaConfig.baseUrl.trim()}
-                    onClick={() => void handleTestOllama()}
-                    data-testid="settings-ollama-test-btn"
-                  >
-                    {testingOllama ? "Testing…" : "Test Connection"}
-                  </button>
-                </div>
-
-                {ollamaTestResult && (
-                  <div
-                    className={`dc-alert ${ollamaTestResult.ok ? "is-success" : "is-error"}`}
-                    role="status"
-                  >
-                    <div className="dc-alert-content">
-                      <div className="dc-alert-body">
-                        {ollamaTestResult.message}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="dc-settings-section">
-                <div className="dc-settings-section-head">
-                  <h3 className="dc-settings-section-title">
-                    Semantic Search Index
-                  </h3>
-                  <span className="dc-badge dc-mono">
-                    {ragEmbedStatus
-                      ? `${ragEmbedStatus.dayVectorsCount}/${ragEmbedStatus.totalDays} days · ${ragEmbedStatus.wikiVectorsCount}/${ragEmbedStatus.totalWikiPages} wiki`
-                      : "Loading…"}
-                  </span>
-                </div>
-                <p className="dc-muted-sm" style={{ margin: 0 }}>
-                  Builds an optional local index for meaning-based journal and
-                  Wiki search.
-                </p>
-                <div className="dc-settings-row">
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary"
-                    disabled={isDemo || saving}
-                    onClick={() => void handleTriggerRagIndex("new_only")}
-                    data-testid="settings-rag-index-incremental"
-                  >
-                    Update Index (Incremental)
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet"
-                    disabled={isDemo || saving}
-                    onClick={() => void handleTriggerRagIndex("all")}
-                    data-testid="settings-rag-index-rebuild"
-                  >
-                    Rebuild All Vectors
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="dc-modal-footer">
@@ -2687,33 +2680,6 @@ export function SettingsModal({
                 data-testid="settings-wiki-save-btn"
               >
                 {saving ? "Saving…" : "Save Wiki Settings"}
-              </button>
-            </>
-          )}
-
-          {activeTab === "rag" && (
-            <>
-              <span
-                className="dc-field-hint dc-mono"
-                style={{ marginRight: "auto" }}
-              >
-                {ollamaDirty ? "Unsaved changes" : "Local config synced"}
-              </span>
-              <button
-                type="button"
-                className="dc-btn dc-btn-secondary"
-                onClick={onClose}
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                className="dc-btn dc-btn-primary"
-                disabled={isDemo || saving}
-                onClick={() => void handleSaveOllama()}
-                data-testid="settings-ollama-save-btn"
-              >
-                {saving ? "Saving…" : "Save RAG Settings"}
               </button>
             </>
           )}

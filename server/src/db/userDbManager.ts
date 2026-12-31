@@ -5,7 +5,6 @@ import type { BackgroundJobRecord } from "../../../shared/types.js";
 import { hashGoogleSub } from "../auth/crypto.js";
 import type { NerModelAdapter } from "../entities/nerExtractor.js";
 import { createJobRunner, type AsyncJobRunner } from "../jobs/index.js";
-import type { RagEmbeddingAdapter } from "../rag/ragEmbeddings.js";
 import { initializeDatabase } from "./connection.js";
 
 export interface UserTenantHandle {
@@ -21,7 +20,6 @@ export interface UserDbManagerOptions {
   maxOpen?: number;
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
   onJobCompleted?: (userId: string, job: BackgroundJobRecord) => void;
 }
 
@@ -30,7 +28,6 @@ export class UserDbManager {
   private readonly maxOpen: number;
   private readonly now: () => Date;
   private readonly nerAdapter?: NerModelAdapter;
-  private readonly embeddingAdapter?: RagEmbeddingAdapter;
   private readonly onJobCompleted?: (
     userId: string,
     job: BackgroundJobRecord,
@@ -45,7 +42,6 @@ export class UserDbManager {
     this.maxOpen = Math.max(4, options.maxOpen ?? 24);
     this.now = options.now ?? (() => new Date());
     this.nerAdapter = options.nerAdapter;
-    this.embeddingAdapter = options.embeddingAdapter;
     this.onJobCompleted = options.onJobCompleted;
     fs.mkdirSync(this.usersRootDir, { recursive: true });
   }
@@ -55,8 +51,17 @@ export class UserDbManager {
     return path.join(this.usersRootDir, subHash, "deuxcer.db");
   }
 
+  public getUserPrevDbPath(googleSub: string): string {
+    const subHash = hashGoogleSub(googleSub);
+    return path.join(this.usersRootDir, subHash, "prev.db");
+  }
+
   public hasUserDbFile(googleSub: string): boolean {
     return fs.existsSync(this.getUserDbPath(googleSub));
+  }
+
+  public hasUserPrevDbFile(googleSub: string): boolean {
+    return fs.existsSync(this.getUserPrevDbPath(googleSub));
   }
 
   public getTenant(userId: string, googleSub: string): UserTenantHandle {
@@ -76,7 +81,6 @@ export class UserDbManager {
     const jobRunner = createJobRunner(db, {
       now: this.now,
       nerAdapter: this.nerAdapter,
-      embeddingAdapter: this.embeddingAdapter,
       onJobCompleted: (job) => {
         this.onJobCompleted?.(userId, job);
       },
@@ -128,11 +132,13 @@ export class UserDbManager {
     userId: string,
     googleSub: string,
     validatedTempDbPath: string,
+    options: { savePrevCopy?: boolean } = {},
   ): Promise<UserTenantHandle> {
     const existing = this.pool.get(userId);
+    let prevSnapshotTempPath: string | null = null;
     if (existing) {
       // Cancel any running jobs before closing DB handle
-      for (const kind of ["ner_extract", "rag_embed"] as const) {
+      for (const kind of ["ner_extract"] as const) {
         const active = existing.jobRunner.getActiveJobByKind(kind);
         if (active) {
           try {
@@ -143,6 +149,17 @@ export class UserDbManager {
         }
       }
       await existing.jobRunner.waitForIdle();
+      if (options.savePrevCopy) {
+        const prevPath = this.getUserPrevDbPath(googleSub);
+        prevSnapshotTempPath = `${prevPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+          fs.mkdirSync(path.dirname(prevPath), { recursive: true });
+          const escaped = prevSnapshotTempPath.replace(/'/g, "''");
+          existing.db.exec(`VACUUM INTO '${escaped}';`);
+        } catch {
+          prevSnapshotTempPath = null;
+        }
+      }
       this.pool.delete(userId);
       try {
         existing.db.close();
@@ -152,6 +169,7 @@ export class UserDbManager {
     }
 
     const dbPath = this.getUserDbPath(googleSub);
+    const prevDbPath = this.getUserPrevDbPath(googleSub);
     const dir = path.dirname(dbPath);
     fs.mkdirSync(dir, { recursive: true });
 
@@ -173,6 +191,27 @@ export class UserDbManager {
       // Re-open & apply any pending migrations on the restored database
       const reopened = this.getTenant(userId, googleSub);
 
+      if (options.savePrevCopy) {
+        if (prevSnapshotTempPath && fs.existsSync(prevSnapshotTempPath)) {
+          try {
+            fs.renameSync(prevSnapshotTempPath, prevDbPath);
+          } catch {
+            try {
+              fs.copyFileSync(prevSnapshotTempPath, prevDbPath);
+              fs.unlinkSync(prevSnapshotTempPath);
+            } catch {
+              // Best-effort prev snapshot save
+            }
+          }
+        } else if (movedOldToBackup && fs.existsSync(backupPath)) {
+          try {
+            fs.copyFileSync(backupPath, prevDbPath);
+          } catch {
+            // Best-effort prev snapshot save
+          }
+        }
+      }
+
       if (movedOldToBackup && fs.existsSync(backupPath)) {
         try {
           fs.unlinkSync(backupPath);
@@ -182,6 +221,13 @@ export class UserDbManager {
       }
       return reopened;
     } catch (err) {
+      if (prevSnapshotTempPath && fs.existsSync(prevSnapshotTempPath)) {
+        try {
+          fs.unlinkSync(prevSnapshotTempPath);
+        } catch {
+          // Ignore cleanup failure
+        }
+      }
       try {
         if (fs.existsSync(stagingPath)) fs.unlinkSync(stagingPath);
       } catch {
@@ -213,8 +259,7 @@ export class UserDbManager {
     if (!handle) return;
     if (
       this.locks.has(userId) ||
-      handle.jobRunner.getActiveJobByKind("ner_extract") ||
-      handle.jobRunner.getActiveJobByKind("rag_embed")
+      handle.jobRunner.getActiveJobByKind("ner_extract")
     ) {
       return;
     }
@@ -256,8 +301,7 @@ export class UserDbManager {
       if (this.pool.size < this.maxOpen) break;
       if (
         this.locks.has(userId) ||
-        handle.jobRunner.getActiveJobByKind("ner_extract") ||
-        handle.jobRunner.getActiveJobByKind("rag_embed")
+        handle.jobRunner.getActiveJobByKind("ner_extract")
       ) {
         continue;
       }

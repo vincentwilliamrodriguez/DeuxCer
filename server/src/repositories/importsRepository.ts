@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   DEFAULT_IMPORT_HISTORY_LIMIT,
   IMPORT_SOURCE_TYPES,
@@ -74,7 +74,7 @@ function mapRow(row: ImportRunRow): ImportRunRecord {
 }
 
 export function listImportRuns(
-  db: DatabaseSync,
+  db: SqlDb,
   limit = DEFAULT_IMPORT_HISTORY_LIMIT,
 ): ImportRunRecord[] {
   const safeLimit = Math.min(
@@ -107,7 +107,7 @@ export function listImportRuns(
   return rows.map(mapRow);
 }
 
-export function getLatestImportRun(db: DatabaseSync): ImportRunRecord | null {
+export function getLatestImportRun(db: SqlDb): ImportRunRecord | null {
   const row = db
     .prepare(
       `SELECT

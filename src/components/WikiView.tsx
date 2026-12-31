@@ -557,7 +557,7 @@ export function WikiView({
                     will NOT be deleted.
                   </div>
                 </div>
-                <div className="dc-inline-mini-form">
+                <div className="dc-alert-actions">
                   <button
                     type="button"
                     className="dc-btn dc-btn-secondary dc-btn-xs"
@@ -1016,6 +1016,7 @@ export function WikiView({
               initialRelayMode={relayInitialMode}
               mode={mode}
               moodMode={moodMode}
+              onOpenDate={onOpenDate}
               onClose={() => setRelayOpen(false)}
               onApplied={(updated) => {
                 setDetail(updated);

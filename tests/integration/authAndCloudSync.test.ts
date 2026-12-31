@@ -296,8 +296,8 @@ describe("Multi-user Google OAuth & Drive appDataFolder Cloud Sync integration",
     const demoDash = await fetch(`${baseUrl1}/api/deuxcer/dashboard?mode=demo`);
     expect(demoDash.status).toBe(200);
 
-    const demoOllama = await fetch(`${baseUrl1}/api/deuxcer/rag/ollama-config?mode=demo`);
-    expect(demoOllama.status).toBe(200);
+    const demoPresets = await fetch(`${baseUrl1}/api/deuxcer/rag/presets?mode=demo`);
+    expect(demoPresets.status).toBe(200);
 
     const demoMut = await fetch(`${baseUrl1}/api/deuxcer/imports/reparse?mode=demo`, {
       method: "POST",
@@ -519,16 +519,6 @@ describe("Multi-user Google OAuth & Drive appDataFolder Cloud Sync integration",
 
   it("blocks Demo SSRF probes, rejects JSON restore without hanging, sanitizes backslash returnTo, protects dirty pulls, and migrates pre-Phase-4 .db backups", async () => {
     // Bug 2: Unauthenticated Demo mode must reject outbound test endpoints
-    const demoOllamaTest = await fetch(
-      `${baseUrl1}/api/deuxcer/rag/ollama-config/test?mode=demo`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ baseUrl: "http://127.0.0.1:9" }),
-      },
-    );
-    expect(demoOllamaTest.status).toBe(400);
-
     const demoGdriveTest = await fetch(
       `${baseUrl1}/api/deuxcer/config/sources/test?mode=demo`,
       {
@@ -625,11 +615,11 @@ describe("Multi-user Google OAuth & Drive appDataFolder Cloud Sync integration",
     ).json()) as { data: { summary: { entryCount: number } } };
     expect(p1Dash.data.summary.entryCount).toBe(1);
 
-    const p1RagStatus = await fetch(
-      `${baseUrl1}/api/deuxcer/rag/embeddings/status`,
+    const p1RagPresets = await fetch(
+      `${baseUrl1}/api/deuxcer/rag/presets`,
       { headers: { Cookie: cookieHeader } },
     );
-    expect(p1RagStatus.status).toBe(200);
+    expect(p1RagPresets.status).toBe(200);
 
     // Push rev 1 cleanly, then make a local edit (dirty=true, baseRev === remoteRev)
     const pushRes = await fetch(`${baseUrl1}/api/deuxcer/cloud-sync/push`, {

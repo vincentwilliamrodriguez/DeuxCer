@@ -5,28 +5,21 @@ import type {
   BackgroundJobRecord,
   BackgroundJobStatus,
   NerJobRequest,
-  RagEmbedJobRequest,
 } from "../../../shared/types.js";
 import { HttpDomainError, makeBadRequestError, makeNotFoundError } from "../config.js";
 import {
   runNerExtraction,
   type NerModelAdapter,
 } from "../entities/nerExtractor.js";
-import {
-  runRagEmbeddingIndex,
-  type RagEmbeddingAdapter,
-} from "../rag/ragEmbeddings.js";
 
 export interface AsyncJobRunnerOptions {
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
   onJobCompleted?: (job: BackgroundJobRecord) => void;
 }
 
 export interface AsyncJobRunner {
   enqueueNer: (request?: NerJobRequest) => BackgroundJobRecord;
-  enqueueRagEmbed: (request?: RagEmbedJobRequest) => BackgroundJobRecord;
   getActiveJobByKind: (kind: BackgroundJobKind) => BackgroundJobRecord | null;
   getStatus: (jobId: string) => BackgroundJobRecord | null;
   listJobs: (limit?: number) => BackgroundJobRecord[];
@@ -299,125 +292,6 @@ export function createJobRunner(
     return null;
   }
 
-  function enqueueRagEmbed(request: RagEmbedJobRequest = {}): BackgroundJobRecord {
-    for (const activeJobId of activePromises.keys()) {
-      const existing = getStatus(activeJobId);
-      const stateLabel = existing
-        ? `${existing.kind} ${existing.status} (${existing.progress}%)`
-        : "in progress";
-      throw new HttpDomainError(
-        makeBadRequestError(
-          "Background job already running",
-          `Job ${activeJobId} is currently ${stateLabel}.`,
-          ["Wait for the active background job to finish or cancel it before starting embedding indexing."],
-        ),
-      );
-    }
-
-    const jobId = crypto.randomUUID();
-    const nowIso = clock().toISOString();
-    const scope = request.scope === "all" ? "all" : "new_only";
-    const engine = request.engine ?? "auto";
-
-    db.prepare(
-      `INSERT INTO background_jobs (
-         id, kind, status, progress, total_items, processed_items,
-         message, meta_json, created_at, started_at, finished_at, error_message
-       ) VALUES (?, 'rag_embed', 'queued', 0, 0, 0, ?, ?, ?, NULL, NULL, NULL)`,
-    ).run(
-      jobId,
-      "Queued RAG embedding index…",
-      JSON.stringify({ scope, engine }),
-      nowIso,
-    );
-
-    const runPromise = new Promise<void>((resolve) => {
-      setImmediate(async () => {
-        try {
-          if (cancelledIds.has(jobId)) {
-            safeUpdateJob(jobId, {
-              status: "cancelled",
-              finishedAt: clock().toISOString(),
-              message: "Cancelled before start.",
-            });
-            return;
-          }
-
-          safeUpdateJob(jobId, {
-            status: "running",
-            startedAt: clock().toISOString(),
-            message: "Preparing day-level & Wiki embeddings…",
-          });
-
-          const result = await runRagEmbeddingIndex(db, {
-            scope,
-            engine,
-            adapter: options.embeddingAdapter,
-            now: clock,
-            isCancelled: () => cancelledIds.has(jobId),
-            onProgress: (processed, total, message) => {
-              if (cancelledIds.has(jobId)) return;
-              const pct = total > 0 ? (processed / total) * 100 : 100;
-              safeUpdateJob(jobId, {
-                processedItems: processed,
-                totalItems: total,
-                progress: pct,
-                message,
-              });
-            },
-          });
-
-          const finishedAt = clock().toISOString();
-          const indexedTotal = result.daysIndexed + result.wikiPagesIndexed;
-          if (result.cancelled || cancelledIds.has(jobId)) {
-            safeUpdateJob(jobId, {
-              status: "cancelled",
-              finishedAt,
-              message: `Cancelled after indexing ${indexedTotal} documents.`,
-              meta: { scope, engine, ...result, cancelled: true },
-            });
-          } else {
-            safeUpdateJob(jobId, {
-              status: "completed",
-              progress: 100,
-              processedItems: indexedTotal,
-              totalItems: indexedTotal,
-              finishedAt,
-              message:
-                indexedTotal === 0
-                  ? `Embeddings up to date (${result.daysSkipped} days · ${result.wikiPagesSkipped} wiki skipped).`
-                  : `Indexed ${result.daysIndexed} days · ${result.wikiPagesIndexed} wiki pages (${result.engineUsed})`,
-              meta: { scope, engine, ...result },
-            });
-            const completed = getStatus(jobId);
-            if (completed && options.onJobCompleted) {
-              try {
-                options.onJobCompleted(completed);
-              } catch {
-                // Non-fatal callback error.
-              }
-            }
-          }
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          safeUpdateJob(jobId, {
-            status: "failed",
-            finishedAt: clock().toISOString(),
-            message: "RAG embedding index failed.",
-            errorMessage: message,
-          });
-        } finally {
-          cancelledIds.delete(jobId);
-          activePromises.delete(jobId);
-          resolve();
-        }
-      });
-    });
-
-    activePromises.set(jobId, runPromise);
-    return getStatus(jobId)!;
-  }
-
   function cancel(jobId: string): BackgroundJobRecord {
     const existing = getStatus(jobId);
     if (!existing) {
@@ -442,7 +316,6 @@ export function createJobRunner(
 
   return {
     enqueueNer,
-    enqueueRagEmbed,
     getActiveJobByKind,
     getStatus,
     listJobs,

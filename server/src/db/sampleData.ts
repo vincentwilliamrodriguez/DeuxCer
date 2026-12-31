@@ -5,6 +5,7 @@ import { ingestCsvText } from "../ingestion/ingestService.js";
 import { normalizeEntityKey } from "../entities/nerPreFilter.js";
 import { matchDictionaryEntities, type DictionaryLookupEntry } from "../entities/nerExtractor.js";
 import type { EntityType } from "../../../shared/types.js";
+import { addDaysIso, formatIsoUtc } from "../../../shared/taskRecurrence.js";
 
 function createPrng(seed: number): () => number {
   let state = seed >>> 0;
@@ -990,10 +991,624 @@ function seedDemoEntitiesAndEvents(db: DatabaseSync, now: Date): void {
   }
 }
 
+function seedDemoTasks(db: DatabaseSync, now: Date): void {
+  const nowIso = now.toISOString();
+  const today = formatIsoUtc(now);
+  const d = (offset: number) => addDaysIso(today, offset);
+  const ts = (offset: number, hour = 14) => `${addDaysIso(today, offset)}T${String(hour).padStart(2, "0")}:00:00.000Z`;
+
+  // 1. Academic Terms (1 active, 1 archived)
+  const insertTerm = db.prepare(`
+    INSERT INTO task_terms (name, start_date, end_date, is_archived, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const activeTermId = Number(
+    insertTerm.run("AY 2026–2027 · Sem 2", d(-20), d(100), 0, 10, ts(-20), nowIso).lastInsertRowid,
+  );
+  const archivedTermId = Number(
+    insertTerm.run("AY 2026–2027 · Sem 1", d(-180), d(-40), 1, 20, ts(-180), ts(-40)).lastInsertRowid,
+  );
+
+  // 2. Unified Projects (2 active courses, 1 archived course, 1 project, 1 area)
+  const insertProj = db.prepare(`
+    INSERT INTO task_projects (name, kind, term_id, status, code, emoji, color_hex, notes, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const dsaId = Number(
+    insertProj.run(
+      "Data Structures & Algorithms",
+      "project",
+      activeTermId,
+      "doing",
+      "CS201",
+      "💻",
+      "#10b981",
+      "Trees, graphs, dynamic programming, and weekly lab sets.",
+      10,
+      ts(-20),
+      nowIso,
+    ).lastInsertRowid,
+  );
+  const statsId = Number(
+    insertProj.run(
+      "Applied Statistics",
+      "project",
+      activeTermId,
+      "doing",
+      "STAT210",
+      "📊",
+      "#38bdf8",
+      "Regression modeling, ANOVA, and R/Python lab notebooks.",
+      20,
+      ts(-20),
+      nowIso,
+    ).lastInsertRowid,
+  );
+  const appDevId = Number(
+    insertProj.run(
+      "App Development",
+      "project",
+      archivedTermId,
+      "archived",
+      "IT108",
+      "📱",
+      "#64748b",
+      "Completed last semester.",
+      30,
+      ts(-180),
+      ts(-40),
+    ).lastInsertRowid,
+  );
+  const deuxcerProjId = Number(
+    insertProj.run(
+      "DeuxCer Super-App",
+      "project",
+      null,
+      "doing",
+      "DC",
+      "🧠",
+      "#84cc16",
+      "Offline-first personal tasks, journal analytics, and wiki.",
+      40,
+      ts(-35),
+      nowIso,
+    ).lastInsertRowid,
+  );
+  const healthAreaId = Number(
+    insertProj.run(
+      "Health & Routine",
+      "project",
+      null,
+      "ongoing",
+      "HLTH",
+      "🏃",
+      "#f59e0b",
+      "Consistent workouts, sleep hygiene, and weekly errands.",
+      50,
+      ts(-60),
+      nowIso,
+    ).lastInsertRowid,
+  );
+
+  // 3. Tasks & Subtasks
+  const insertTask = db.prepare(`
+    INSERT INTO tasks (
+      title, status, priority, project_id, parent_task_id, do_date, due_date,
+      task_type, effort_minutes, description, recur_interval, recur_unit, recur_days_json,
+      completed_at, sort_order, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  // 2 Overdue tasks
+  insertTask.run(
+    "Submit CS201 Lab 4 recursion fixes",
+    "todo",
+    "urgent",
+    dsaId,
+    null,
+    d(-2),
+    d(-1),
+    "assessment",
+    45,
+    "Check base cases on tree depth test before re-uploading.",
+    null,
+    null,
+    "[]",
+    null,
+    10,
+    ts(-6),
+    ts(-2),
+  );
+  insertTask.run(
+    "Reply to groupmates about dataset cleaning",
+    "waiting",
+    "medium",
+    statsId,
+    null,
+    d(-1),
+    d(2),
+    "general",
+    15,
+    "Waiting on CSV export from lab partner.",
+    null,
+    null,
+    "[]",
+    null,
+    20,
+    ts(-4),
+    ts(-1),
+  );
+
+  // 4 Today tasks (including 1 parent with 3 subtasks & 1 daily recurring habit)
+  const parentStudyId = Number(
+    insertTask.run(
+      "Review graph traversal lecture notes",
+      "doing",
+      "high",
+      dsaId,
+      null,
+      today,
+      d(2),
+      "study",
+      90,
+      "Focus on BFS/DFS complexity and topological sort proofs.",
+      null,
+      null,
+      "[]",
+      null,
+      30,
+      ts(-3),
+      nowIso,
+    ).lastInsertRowid,
+  );
+  // 3 Subtasks (1 done, 2 open; inheriting parent's project)
+  insertTask.run(
+    "Summarize BFS pseudocode and queue invariants",
+    "done",
+    "medium",
+    dsaId,
+    parentStudyId,
+    today,
+    null,
+    "study",
+    25,
+    "",
+    null,
+    null,
+    "[]",
+    ts(0, 10),
+    31,
+    ts(-2),
+    ts(0, 10),
+  );
+  insertTask.run(
+    "Trace DFS cycle-detection example by hand",
+    "todo",
+    "medium",
+    dsaId,
+    parentStudyId,
+    today,
+    null,
+    "study",
+    30,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    32,
+    ts(-2),
+    nowIso,
+  );
+  insertTask.run(
+    "Solve 2 LeetCode shortest-path warmups",
+    "todo",
+    "low",
+    dsaId,
+    parentStudyId,
+    today,
+    null,
+    "study",
+    35,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    33,
+    ts(-2),
+    nowIso,
+  );
+
+  insertTask.run(
+    "Evening strength workout & stretch",
+    "todo",
+    "medium",
+    healthAreaId,
+    null,
+    today,
+    null,
+    "chore",
+    45,
+    "Upper body session at Northside Athletics.",
+    1,
+    "day",
+    "[]",
+    null,
+    40,
+    ts(-14),
+    nowIso,
+  );
+  insertTask.run(
+    "Draft Phase 6 Quick Capture token tests",
+    "todo",
+    "high",
+    deuxcerProjId,
+    null,
+    today,
+    d(1),
+    "general",
+    60,
+    "Cover @Project, !priority, #type, ~effort, do/due, and recurrence.",
+    null,
+    null,
+    "[]",
+    null,
+    50,
+    ts(-1),
+    nowIso,
+  );
+  insertTask.run(
+    "Buy notebooks and refill desk water filter",
+    "todo",
+    "low",
+    healthAreaId,
+    null,
+    today,
+    null,
+    "chore",
+    20,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    60,
+    ts(-2),
+    nowIso,
+  );
+
+  // 2 Tomorrow tasks
+  insertTask.run(
+    "STAT210 Problem Set 3 residual plots",
+    "todo",
+    "high",
+    statsId,
+    null,
+    d(1),
+    d(3),
+    "study",
+    75,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    70,
+    ts(-3),
+    nowIso,
+  );
+  insertTask.run(
+    "Weekly laundry & dorm desk reset",
+    "todo",
+    "low",
+    healthAreaId,
+    null,
+    d(1),
+    null,
+    "chore",
+    40,
+    "",
+    1,
+    "week",
+    JSON.stringify(["Sat"]),
+    null,
+    80,
+    ts(-21),
+    nowIso,
+  );
+
+  // 3 Upcoming tasks (including 2 Assessments with subtasks for countdown strip)
+  const quizId = Number(
+    insertTask.run(
+      "STAT210 Regression Lab Quiz",
+      "todo",
+      "urgent",
+      statsId,
+      null,
+      d(2),
+      d(3),
+      "assessment",
+      120,
+      "Open-notes Python notebook quiz covering OLS assumptions.",
+      null,
+      null,
+      "[]",
+      null,
+      90,
+      ts(-5),
+      nowIso,
+    ).lastInsertRowid,
+  );
+  insertTask.run(
+    "Verify heteroscedasticity diagnostic snippet",
+    "done",
+    "medium",
+    statsId,
+    quizId,
+    d(1),
+    null,
+    "study",
+    20,
+    "",
+    null,
+    null,
+    "[]",
+    ts(-1, 16),
+    91,
+    ts(-4),
+    ts(-1, 16),
+  );
+  insertTask.run(
+    "Review confidence vs. prediction intervals",
+    "todo",
+    "high",
+    statsId,
+    quizId,
+    d(2),
+    null,
+    "study",
+    35,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    92,
+    ts(-4),
+    nowIso,
+  );
+
+  const midtermId = Number(
+    insertTask.run(
+      "CS201 Midterm Practical Exam",
+      "todo",
+      "urgent",
+      dsaId,
+      null,
+      d(5),
+      d(7),
+      "assessment",
+      180,
+      "Timed implementation covering heaps, BSTs, and shortest paths.",
+      null,
+      null,
+      "[]",
+      null,
+      100,
+      ts(-7),
+      nowIso,
+    ).lastInsertRowid,
+  );
+  insertTask.run(
+    "Re-implement binary heap from scratch",
+    "todo",
+    "high",
+    dsaId,
+    midtermId,
+    d(4),
+    null,
+    "study",
+    45,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    101,
+    ts(-6),
+    nowIso,
+  );
+
+  insertTask.run(
+    "Polish DeuxCer offline sync toast copy",
+    "todo",
+    "medium",
+    deuxcerProjId,
+    null,
+    d(4),
+    d(10),
+    "general",
+    30,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    110,
+    ts(-2),
+    nowIso,
+  );
+
+  // 2 Unscheduled tasks (1 in project, 1 No Project)
+  insertTask.run(
+    "Sketch future Phase 9 PiP timer layout",
+    "todo",
+    "low",
+    deuxcerProjId,
+    null,
+    null,
+    null,
+    "general",
+    40,
+    "Explore minimal floating timer controls.",
+    null,
+    null,
+    "[]",
+    null,
+    120,
+    ts(-5),
+    nowIso,
+  );
+  insertTask.run(
+    "Organize cloud drive backup folders",
+    "todo",
+    "none",
+    null,
+    null,
+    null,
+    null,
+    "chore",
+    25,
+    "",
+    null,
+    null,
+    "[]",
+    null,
+    130,
+    ts(-8),
+    nowIso,
+  );
+
+  // 1 Archived historical completed task (Sem 1)
+  const oldProjTaskId = Number(
+    insertTask.run(
+      "IT108 Final Capstone Defense",
+      "done",
+      "high",
+      appDevId,
+      null,
+      d(-50),
+      d(-50),
+      "assessment",
+      120,
+      "",
+      null,
+      null,
+      "[]",
+      ts(-50, 15),
+      140,
+      ts(-70),
+      ts(-50, 15),
+    ).lastInsertRowid,
+  );
+
+  // 4. Historical & Today task_completions (2 today for Today -> Done, ~8 past-week)
+  const insertComp = db.prepare(`
+    INSERT INTO task_completions (
+      task_id, task_title_snapshot, completed_at, completed_date, due_date_snapshot,
+      was_overdue, cycle_time_days, snapshot_project_id, snapshot_project_name,
+      snapshot_priority, snapshot_task_type, snapshot_is_recurring, snapshot_is_subtask, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  // 2 Today completions
+  insertComp.run(
+    parentStudyId,
+    "Summarize BFS pseudocode and queue invariants",
+    ts(0, 10),
+    today,
+    null,
+    0,
+    2.0,
+    dsaId,
+    "Data Structures & Algorithms",
+    "medium",
+    "study",
+    0,
+    1,
+    ts(0, 10),
+  );
+  insertComp.run(
+    null,
+    "Morning stretch & hydration check",
+    ts(0, 8),
+    today,
+    today,
+    0,
+    0.2,
+    healthAreaId,
+    "Health & Routine",
+    "low",
+    "chore",
+    1,
+    0,
+    ts(0, 8),
+  );
+
+  // 8 Past-week completions
+  const pastSamples: Array<{
+    offset: number;
+    title: string;
+    projId: number | null;
+    projName: string;
+    prio: string;
+    type: string;
+    recurring: number;
+    overdue: number;
+    cycle: number;
+  }> = [
+    { offset: -1, title: "Verify heteroscedasticity diagnostic snippet", projId: statsId, projName: "Applied Statistics", prio: "medium", type: "study", recurring: 0, overdue: 0, cycle: 3.1 },
+    { offset: -1, title: "Evening strength workout & stretch", projId: healthAreaId, projName: "Health & Routine", prio: "medium", type: "chore", recurring: 1, overdue: 0, cycle: 0.5 },
+    { offset: -2, title: "Read Chapter 4 asymptotic bounds", projId: dsaId, projName: "Data Structures & Algorithms", prio: "medium", type: "study", recurring: 0, overdue: 0, cycle: 1.4 },
+    { offset: -3, title: "Evening strength workout & stretch", projId: healthAreaId, projName: "Health & Routine", prio: "medium", type: "chore", recurring: 1, overdue: 0, cycle: 0.4 },
+    { offset: -4, title: "Export updated Daylio backup snapshot", projId: null, projName: "No Project", prio: "low", type: "chore", recurring: 0, overdue: 0, cycle: 0.2 },
+    { offset: -5, title: "STAT210 Homework 2 submission", projId: statsId, projName: "Applied Statistics", prio: "high", type: "assessment", recurring: 0, overdue: 1, cycle: 4.5 },
+    { offset: -6, title: "Refactor DeuxCer mobile alert stacking", projId: deuxcerProjId, projName: "DeuxCer Super-App", prio: "medium", type: "general", recurring: 0, overdue: 0, cycle: 1.0 },
+    { offset: -7, title: "Evening strength workout & stretch", projId: healthAreaId, projName: "Health & Routine", prio: "medium", type: "chore", recurring: 1, overdue: 0, cycle: 0.6 },
+  ];
+
+  for (const s of pastSamples) {
+    insertComp.run(
+      null,
+      s.title,
+      ts(s.offset, 18),
+      d(s.offset),
+      d(s.offset),
+      s.overdue,
+      s.cycle,
+      s.projId,
+      s.projName,
+      s.prio,
+      s.type,
+      s.recurring,
+      0,
+      ts(s.offset, 18),
+    );
+  }
+
+  insertComp.run(
+    oldProjTaskId,
+    "IT108 Final Capstone Defense",
+    ts(-50, 15),
+    d(-50),
+    d(-50),
+    0,
+    20.0,
+    appDevId,
+    "App Development",
+    "high",
+    "assessment",
+    0,
+    0,
+    ts(-50, 15),
+  );
+}
+
 /**
  * Returns an isolated `:memory:` SQLite database seeded with ~90 days of
  * deterministic synthetic Daylio journal data ingested through `ingestCsvText`,
- * plus Phase 2 demo entities, mentions, and curated Life Events.
+ * plus Phase 2 demo entities, mentions, curated Life Events, and Phase 6 demo tasks.
  */
 export function createDemoDatabase(now: Date = new Date()): DatabaseSync {
   const db = initializeDatabase(":memory:");
@@ -1005,5 +1620,6 @@ export function createDemoDatabase(now: Date = new Date()): DatabaseSync {
     now: () => now,
   });
   seedDemoEntitiesAndEvents(db, now);
+  seedDemoTasks(db, now);
   return db;
 }

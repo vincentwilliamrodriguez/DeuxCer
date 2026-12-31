@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   SCHEMA_VERSION_PHASE1,
   SCHEMA_VERSION_PHASE1_WORD_COUNT,
@@ -8,13 +8,17 @@ import {
   SCHEMA_VERSION_PHASE3_WIKI,
   SCHEMA_VERSION_PHASE3B_EVENT_ALIASES,
   SCHEMA_VERSION_PHASE4_RAG,
+  SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
+  SCHEMA_VERSION_PHASE6_TASKS,
+  SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+  SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY,
 } from "../../../shared/constants.js";
 import { countWords } from "../../../shared/moodMath.js";
 
 export interface Migration {
   version: string;
   sql: string;
-  afterSql?: (db: DatabaseSync) => void;
+  afterSql?: (db: SqlDb) => void;
 }
 
 export const MIGRATION_001_PHASE1_CORE = `
@@ -204,7 +208,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_word_count
  * Computes and backfills `word_count` for all existing main journal entries
  * using their extracted `bullet_points.text` (excluding section headings).
  */
-function backfillMainJournalWordCounts(db: DatabaseSync): void {
+function backfillMainJournalWordCounts(db: SqlDb): void {
   const rows = db
     .prepare(
       `SELECT bp.journal_id, bp.text
@@ -350,7 +354,7 @@ export const MIGRATION_003C_MENTION_OCCURRENCE_COUNT = `
 -- Handled idempotently in afterSql so pre-existing columns never fail.
 `;
 
-function ensureMentionOccurrenceCountColumn(db: DatabaseSync): void {
+function ensureMentionOccurrenceCountColumn(db: SqlDb): void {
   const cols = db
     .prepare("PRAGMA table_info(bullet_entity_mentions)")
     .all() as Array<{ name: string }>;
@@ -436,6 +440,160 @@ CREATE INDEX IF NOT EXISTS idx_rag_embeddings_type_model ON rag_embeddings(targe
 CREATE INDEX IF NOT EXISTS idx_rag_presets_updated ON rag_query_presets(updated_at DESC);
 `;
 
+export const MIGRATION_006_REMOVE_SEMANTIC_OLLAMA = `
+DROP TABLE IF EXISTS rag_embeddings;
+DELETE FROM app_settings WHERE key = 'rag_ollama_config';
+DELETE FROM background_jobs WHERE kind = 'rag_embed';
+`;
+
+export const MIGRATION_007_TASKS_MODULE = `
+CREATE TABLE IF NOT EXISTS task_terms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  start_date TEXT,
+  end_date TEXT,
+  is_archived INTEGER NOT NULL DEFAULT 0 CHECK(is_archived IN (0, 1)),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('course', 'project', 'area')),
+  term_id INTEGER REFERENCES task_terms(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'doing' CHECK(status IN ('planned', 'doing', 'ongoing', 'on_hold', 'done', 'archived')),
+  code TEXT NOT NULL DEFAULT '',
+  color_hex TEXT NOT NULL DEFAULT '#10b981',
+  notes TEXT NOT NULL DEFAULT '',
+  notion_page_id TEXT UNIQUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_import_batches (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK(source IN ('ai_relay', 'notion')),
+  label TEXT NOT NULL DEFAULT '',
+  raw_input_summary TEXT NOT NULL DEFAULT '',
+  created_task_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_project_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'applied' CHECK(status IN ('applied', 'undone')),
+  created_at TEXT NOT NULL,
+  undone_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'doing', 'waiting', 'done')),
+  priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('urgent', 'high', 'medium', 'low', 'none')),
+  project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL,
+  parent_task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+  do_date TEXT,
+  due_date TEXT,
+  task_type TEXT NOT NULL DEFAULT 'general' CHECK(task_type IN ('general', 'assessment', 'study', 'chore')),
+  effort_minutes INTEGER CHECK(effort_minutes IS NULL OR effort_minutes > 0),
+  description TEXT NOT NULL DEFAULT '',
+  recur_interval INTEGER CHECK(recur_interval IS NULL OR recur_interval > 0),
+  recur_unit TEXT CHECK(recur_unit IS NULL OR recur_unit IN ('day', 'week', 'month', 'year')),
+  recur_days_json TEXT NOT NULL DEFAULT '[]',
+  completed_at TEXT,
+  import_batch_id TEXT REFERENCES task_import_batches(id) ON DELETE SET NULL,
+  notion_page_id TEXT UNIQUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_completions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  task_title_snapshot TEXT NOT NULL,
+  completed_at TEXT NOT NULL,
+  completed_date TEXT NOT NULL,
+  due_date_snapshot TEXT,
+  was_overdue INTEGER CHECK(was_overdue IS NULL OR was_overdue IN (0, 1)),
+  cycle_time_days REAL,
+  snapshot_project_id INTEGER REFERENCES task_projects(id) ON DELETE SET NULL,
+  snapshot_project_name TEXT NOT NULL DEFAULT 'No Project',
+  snapshot_priority TEXT NOT NULL DEFAULT 'none',
+  snapshot_task_type TEXT NOT NULL DEFAULT 'general',
+  snapshot_is_recurring INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_recurring IN (0, 1)),
+  snapshot_is_subtask INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_is_subtask IN (0, 1)),
+  prev_status TEXT,
+  prev_do_date TEXT,
+  prev_due_date TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_projects_term_status ON task_projects(term_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_do_date ON tasks(status, do_date);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_due_date ON tasks(status, due_date);
+CREATE INDEX IF NOT EXISTS idx_tasks_project_parent ON tasks(project_id, parent_task_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_type_due ON tasks(task_type, due_date) WHERE status != 'done';
+CREATE INDEX IF NOT EXISTS idx_task_completions_date ON task_completions(completed_date DESC);
+CREATE INDEX IF NOT EXISTS idx_task_completions_task ON task_completions(task_id, completed_at DESC);
+`;
+
+function ensureTaskCompletionUndoColumns(db: SqlDb): void {
+  const table = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_completions'",
+    )
+    .get();
+  if (!table) return;
+  const cols = db
+    .prepare("PRAGMA table_info(task_completions)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("prev_status")) {
+    db.exec("ALTER TABLE task_completions ADD COLUMN prev_status TEXT;");
+  }
+  if (!names.has("prev_do_date")) {
+    db.exec("ALTER TABLE task_completions ADD COLUMN prev_do_date TEXT;");
+  }
+  if (!names.has("prev_due_date")) {
+    db.exec("ALTER TABLE task_completions ADD COLUMN prev_due_date TEXT;");
+  }
+}
+
+function ensureTaskProjectEmojiColumn(db: SqlDb): void {
+  const table = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_projects'",
+    )
+    .get();
+  if (!table) return;
+  const cols = db
+    .prepare("PRAGMA table_info(task_projects)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("emoji")) {
+    db.exec("ALTER TABLE task_projects ADD COLUMN emoji TEXT NOT NULL DEFAULT '';");
+  }
+}
+
+function ensureTaskProjectDefaultPriorityColumn(db: SqlDb): void {
+  const table = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_projects'",
+    )
+    .get();
+  if (!table) return;
+  const cols = db
+    .prepare("PRAGMA table_info(task_projects)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("default_priority")) {
+    db.exec(
+      "ALTER TABLE task_projects ADD COLUMN default_priority TEXT NOT NULL DEFAULT 'none' CHECK(default_priority IN ('urgent','high','medium','low','none'));",
+    );
+  }
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE1,
@@ -471,13 +629,31 @@ export const MIGRATIONS: readonly Migration[] = [
     version: SCHEMA_VERSION_PHASE4_RAG,
     sql: MIGRATION_005_RAG_GENERATOR,
   },
+  {
+    version: SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
+    sql: MIGRATION_006_REMOVE_SEMANTIC_OLLAMA,
+  },
+  {
+    version: SCHEMA_VERSION_PHASE6_TASKS,
+    sql: MIGRATION_007_TASKS_MODULE,
+  },
+  {
+    version: SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+    sql: "-- Handled idempotently in afterSql so pre-existing columns never fail.",
+    afterSql: ensureTaskProjectEmojiColumn,
+  },
+  {
+    version: SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY,
+    sql: "-- Handled idempotently in afterSql so pre-existing columns never fail.",
+    afterSql: ensureTaskProjectDefaultPriorityColumn,
+  },
 ];
 
 /**
  * Applies all unapplied versioned migrations idempotently inside transactions.
  */
 export function applyMigrations(
-  db: DatabaseSync,
+  db: SqlDb,
   now: () => Date = () => new Date(),
 ): string[] {
   db.exec(`
@@ -518,6 +694,12 @@ export function applyMigrations(
       throw err;
     }
   }
+
+  // Idempotently ensure task_completions undo snapshot columns and
+  // task_projects.emoji exist on DBs initialized with an earlier build.
+  ensureTaskCompletionUndoColumns(db);
+  ensureTaskProjectEmojiColumn(db);
+  ensureTaskProjectDefaultPriorityColumn(db);
 
   return newlyApplied;
 }

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import express, {
   type NextFunction,
@@ -5,6 +6,7 @@ import express, {
   type Response,
   type Router,
 } from "express";
+import { decideLwwSyncAction } from "../../shared/lwwSync.js";
 import {
   BULLET_TYPES,
   CLEANUP_PRIORITY_TIERS,
@@ -33,12 +35,17 @@ import type {
   CleanupPriorityTier,
   CleanupPrivacyMode,
   CleanupRelayApplyRequest,
+  CloudSyncHeadResponse,
+  CloudSyncSnapshotPushResponse,
   CloudSyncState,
   ConfigSourcesUpdateRequest,
   ConfigSourceTestRequest,
   CreateEntityRequest,
   CreateLifeEventRequest,
   CreateRagPresetRequest,
+  CreateTaskProjectRequest,
+  CreateTaskRequest,
+  CreateTaskTermRequest,
   CreateWikiPageRequest,
   DashboardQuery,
   DataMode,
@@ -53,17 +60,25 @@ import type {
   MoodsUpdateRequest,
   NerJobRequest,
   ParsingRulesUpdateRequest,
-  RagEmbedJobRequest,
+  QuickCaptureTaskRequest,
   RagGenerateRequest,
-  RagOllamaConfig,
-  RagOllamaExpandRequest,
-  RagOllamaTestRequest,
+  RescheduleOverdueRequest,
   ScaleFilterClause,
   SyncImportRequest,
+  TaskPriority,
+  TaskProjectKind,
+  TaskProjectStatus,
+  TaskType,
+  TaskViewKind,
+  TodaySubtab,
   TrendGranularity,
+  UncompleteTaskRequest,
   UpdateEntityRequest,
   UpdateLifeEventRequest,
   UpdateRagPresetRequest,
+  UpdateTaskProjectRequest,
+  UpdateTaskRequest,
+  UpdateTaskTermRequest,
   UpdateWikiPageRequest,
   UploadImportRequest,
   WikiPromptRelayGenerateRequest,
@@ -80,16 +95,40 @@ import {
   makeNotFoundError,
   toActionableError,
 } from "./config.js";
+import { initializeDatabase } from "./db/connection.js";
 import { createDemoDatabase } from "./db/sampleData.js";
 import type { UserDbManager } from "./db/userDbManager.js";
 import { fetchGdriveLatestCsv, testGdriveFolder } from "./ingestion/gdriveFetcher.js";
 import { ingestCsvText, reparseAllEntries } from "./ingestion/ingestService.js";
-import { createCompressedSnapshot } from "./sync/dbSnapshot.js";
+import {
+  createCompressedSnapshot,
+  validateAndExtractBackupBuffer,
+} from "./sync/dbSnapshot.js";
 import type { SyncManager } from "./sync/syncManager.js";
 import {
   getDayDetail,
+  getHealthEntryCount,
   queryExplorer,
 } from "./repositories/entriesRepository.js";
+import {
+  archiveTaskTerm,
+  completeTask,
+  createTask,
+  createTaskProject,
+  createTaskTerm,
+  deleteTask,
+  deleteTaskProject,
+  deleteTaskTerm,
+  listTaskProjects,
+  listTasks,
+  listTaskTerms,
+  quickCaptureTask,
+  rescheduleOverdueTasks,
+  uncompleteTask,
+  updateTask,
+  updateTaskProject,
+  updateTaskTerm,
+} from "./repositories/tasksRepository.js";
 import {
   addBlocklistEntry,
   addEntityAlias,
@@ -146,25 +185,13 @@ import {
   undoCleanupBatch,
 } from "./entities/cleanupRelay.js";
 import type { NerModelAdapter } from "./entities/nerExtractor.js";
-import type { RagEmbeddingAdapter } from "./rag/ragEmbeddings.js";
-import {
-  getRagEmbeddingsStatus,
-  getStoredEmbeddingModel,
-} from "./rag/ragEmbeddings.js";
-import {
-  expandPlanWithOllama,
-  testOllamaConnection,
-} from "./rag/queryPlanner.js";
 import {
   createRagPreset,
   deleteRagPreset,
   generateRagPrompt,
-  getRagOllamaConfig,
   listRagPresets,
-  loadPlannerCatalog,
   planRagQuery,
   sanitizeRagPlan,
-  setRagOllamaConfig,
   updateRagPreset,
 } from "./repositories/ragRepository.js";
 import { createJobRunner, type AsyncJobRunner } from "./jobs/index.js";
@@ -186,14 +213,14 @@ import {
 export interface DeuxCerRouterOptions {
   authMode?: "google" | "none";
   db?: DatabaseSync;
+  singleDbPath?: string;
+  onSingleDbReplaced?: (nextDb: DatabaseSync) => void;
   authDb?: AuthDb | null;
   userDbManager?: UserDbManager | null;
   syncManager?: SyncManager | null;
   demoDbFactory?: () => DatabaseSync;
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
-  ollamaFetch?: typeof fetch;
   gdriveFetch?: typeof fetch;
   jobRunner?: AsyncJobRunner;
 }
@@ -631,21 +658,141 @@ interface LiveTenantContext {
 export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   const router = express.Router();
   const authMode = options.authMode ?? (options.userDbManager ? "google" : "none");
-  const singleDb = options.db ?? null;
+  let singleDb: DatabaseSync | null = options.db ?? null;
+  const singleDbPath = options.singleDbPath ?? null;
   const authDb = options.authDb ?? null;
   const userDbManager = options.userDbManager ?? null;
   const syncManager = options.syncManager ?? null;
   const nowFn = options.now ?? (() => new Date());
   const demoFactory = options.demoDbFactory ?? (() => createDemoDatabase(nowFn()));
-  const singleJobRunner =
+
+  // Single-DB LWW revision & rolling prev snapshot tracking (used in authMode: "none")
+  let singleDbRevision = singleDb && getHealthEntryCount(singleDb) > 0 ? 1 : 0;
+  let singleDbUpdatedAt: string | null =
+    singleDbRevision > 0 ? nowFn().toISOString() : null;
+  let singleDbSha256: string | null = null;
+  let singlePrevSnapshotGz: Buffer | null = null;
+  let singlePrevSavedAt: string | null = null;
+  let singleDbLock: Promise<void> = Promise.resolve();
+
+  function withSingleDbLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = singleDbLock;
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    singleDbLock = prev.then(() => current);
+    return prev.then(async () => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
+
+  const bumpSingleDbRevision = () => {
+    singleDbRevision += 1;
+    singleDbUpdatedAt = nowFn().toISOString();
+    singleDbSha256 = null;
+  };
+
+  let singleJobRunner: AsyncJobRunner | null =
     options.jobRunner ??
     (singleDb
       ? createJobRunner(singleDb, {
           now: nowFn,
           nerAdapter: options.nerAdapter,
-          embeddingAdapter: options.embeddingAdapter,
+          onJobCompleted: () => {
+            bumpSingleDbRevision();
+          },
         })
       : null);
+
+  async function replaceSingleDbFile(
+    validatedTempDbPath: string,
+    savePrevCopy: boolean,
+  ): Promise<DatabaseSync> {
+    if (!singleDb) {
+      throw new HttpDomainError(
+        makeBadRequestError("Database unavailable", "Live database is not initialized."),
+      );
+    }
+    if (singleJobRunner) {
+      for (const kind of ["ner_extract"] as const) {
+        const active = singleJobRunner.getActiveJobByKind(kind);
+        if (active) {
+          try {
+            singleJobRunner.cancel(active.id);
+          } catch {
+            // Ignore cancellation race
+          }
+        }
+      }
+      await singleJobRunner.waitForIdle();
+    }
+
+    if (savePrevCopy) {
+      try {
+        const prevSnap = createCompressedSnapshot(singleDb, nowFn);
+        singlePrevSnapshotGz = prevSnap.gzBuffer;
+        singlePrevSavedAt = prevSnap.createdAt;
+      } catch {
+        // Best-effort rolling prev snapshot
+      }
+    }
+
+    const isFileDb =
+      Boolean(singleDbPath) &&
+      singleDbPath !== ":memory:" &&
+      !singleDbPath!.startsWith("file::memory:");
+
+    if (isFileDb && singleDbPath) {
+      try {
+        singleDb.close();
+      } catch {
+        // Ignore close errors
+      }
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const sidecar = `${singleDbPath}${suffix}`;
+        if (fs.existsSync(sidecar)) {
+          try {
+            fs.unlinkSync(sidecar);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      fs.copyFileSync(validatedTempDbPath, singleDbPath);
+      singleDb = initializeDatabase(singleDbPath);
+      singleJobRunner = createJobRunner(singleDb, {
+        now: nowFn,
+        nerAdapter: options.nerAdapter,
+        onJobCompleted: () => {
+          bumpSingleDbRevision();
+        },
+      });
+      options.onSingleDbReplaced?.(singleDb);
+      return singleDb;
+    }
+
+    // In-memory DB fallback: reopen from temp copy
+    try {
+      singleDb.close();
+    } catch {
+      // Ignore close errors
+    }
+    singleDb = initializeDatabase(validatedTempDbPath);
+    singleJobRunner = createJobRunner(singleDb, {
+      now: nowFn,
+      nerAdapter: options.nerAdapter,
+      onJobCompleted: () => {
+        bumpSingleDbRevision();
+      },
+    });
+    options.onSingleDbReplaced?.(singleDb);
+    return singleDb;
+  }
 
   let cachedDemoDb: DatabaseSync | null = null;
   function getDemoDb(): DatabaseSync {
@@ -700,6 +847,8 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   function markLiveDirty(ctx: LiveTenantContext): void {
     if (syncManager && ctx.user) {
       syncManager.markDirty(ctx.user.id, ctx.user.googleSub);
+    } else if (authMode === "none") {
+      bumpSingleDbRevision();
     }
   }
 
@@ -711,29 +860,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   ): void {
     markLiveDirty(ctx);
     sendOk(res, data, status);
-  }
-
-  /**
-   * FR-RAG-03: If the user has already opted into local embeddings, automatically
-   * enqueue an incremental `rag_embed` job after Daylio syncs/uploads/reparses
-   * that add or update journal rows (never triggering ONNX downloads when 0 vectors exist).
-   */
-  function maybeEnqueueIncrementalRagEmbed(
-    ctx: LiveTenantContext,
-    changedRows: number,
-  ): void {
-    if (changedRows <= 0) return;
-    const storedModel = getStoredEmbeddingModel(ctx.db);
-    if (!storedModel) return;
-    try {
-      ctx.jobRunner.enqueueRagEmbed({
-        scope: "new_only",
-        engine:
-          storedModel.modelName === "local-hash-v1" ? "deterministic" : "auto",
-      });
-    } catch {
-      // Non-fatal if another background job is already running
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -836,7 +962,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             sourceLabel: filename,
             now: nowFn,
           });
-          maybeEnqueueIncrementalRagEmbed(freshCtx, run.rowsAdded + run.rowsUpdated);
           return { freshCtx, run };
         };
 
@@ -896,7 +1021,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
             sourceLabel: fetched.filename,
             now: nowFn,
           });
-          maybeEnqueueIncrementalRagEmbed(freshCtx, run.rowsAdded + run.rowsUpdated);
           return { freshCtx, run };
         };
         const { freshCtx, run } =
@@ -916,7 +1040,6 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
       try {
         const ctx = resolveLiveContext(req);
         const run = reparseAllEntries(ctx.db, nowFn);
-        maybeEnqueueIncrementalRagEmbed(ctx, run.rowsTotal);
         sendMutatedOk(res, ctx, run);
       } catch (err) {
         next(err);
@@ -1021,6 +1144,325 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   // -------------------------------------------------------------------------
   // Phase 5 — Cloud Sync (Google Drive appDataFolder Backup & Restore)
   // -------------------------------------------------------------------------
+
+  router.get(
+    "/cloud-sync/head",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const checkRemote =
+            firstQueryString(req.query.checkRemote) !== "0";
+          const head = await syncManager.getHead(ctx.user.id, ctx.user.googleSub, {
+            checkRemote,
+          });
+          res.setHeader("Cache-Control", "no-store");
+          sendOk(res, head);
+          return;
+        }
+
+        const entryCount = getHealthEntryCount(ctx.db);
+        if (entryCount > 0 && singleDbRevision === 0) {
+          singleDbRevision = 1;
+          singleDbUpdatedAt = nowFn().toISOString();
+        }
+        const exists = entryCount > 0 || singleDbRevision > 0;
+        const payload: CloudSyncHeadResponse = {
+          exists,
+          revision: exists ? Math.max(1, singleDbRevision) : 0,
+          sha256: singleDbSha256,
+          entryCount,
+          updatedAt: singleDbUpdatedAt,
+          serverTime: nowFn().toISOString(),
+          hasRemotePrev: singlePrevSnapshotGz !== null,
+          remotePrevModifiedAt: singlePrevSavedAt,
+          driveEnabled: false,
+          syncState: null,
+        };
+        res.setHeader("Cache-Control", "no-store");
+        sendOk(res, payload);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/cloud-sync/snapshot",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const snap = await syncManager.exportSnapshotWithMeta(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          res.setHeader("Content-Type", "application/gzip");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("X-DeuxCer-Revision", String(snap.revision));
+          res.setHeader("X-DeuxCer-Updated-At", snap.updatedAt);
+          res.setHeader("X-DeuxCer-Sha256", snap.sha256);
+          res.setHeader("X-DeuxCer-Entry-Count", String(snap.entryCount));
+          res.setHeader("X-DeuxCer-Server-Time", snap.serverTime);
+          res.setHeader("X-DeuxCer-Has-Prev", snap.hasPrev ? "1" : "0");
+          res.status(200).send(snap.gzBuffer);
+          return;
+        }
+
+        const snap = await withSingleDbLock(async () => {
+          const freshCtx = resolveLiveContext(req);
+          const created = createCompressedSnapshot(freshCtx.db, nowFn);
+          if (singleDbRevision === 0 && created.entryCount > 0) {
+            singleDbRevision = 1;
+            singleDbUpdatedAt = created.createdAt;
+          }
+          singleDbSha256 = created.sha256;
+          return created;
+        });
+
+        res.setHeader("Content-Type", "application/gzip");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-DeuxCer-Revision", String(Math.max(1, singleDbRevision)));
+        res.setHeader("X-DeuxCer-Updated-At", singleDbUpdatedAt ?? snap.createdAt);
+        res.setHeader("X-DeuxCer-Sha256", snap.sha256);
+        res.setHeader("X-DeuxCer-Entry-Count", String(snap.entryCount));
+        res.setHeader("X-DeuxCer-Server-Time", nowFn().toISOString());
+        res.setHeader("X-DeuxCer-Has-Prev", singlePrevSnapshotGz ? "1" : "0");
+        res.status(200).send(snap.gzBuffer);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/snapshot",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        let fileBuffer: Buffer;
+
+        if (contentType.startsWith("multipart/form-data")) {
+          const rawBuf = await readRawRequestBody(req, MAX_BACKUP_UPLOAD_BYTES);
+          const extracted = extractMultipartFileBuffer(
+            rawBuf,
+            String(req.headers["content-type"] ?? ""),
+            "snapshot.db.gz",
+          );
+          fileBuffer = extracted.buffer;
+        } else if (Buffer.isBuffer(req.body)) {
+          fileBuffer = req.body;
+        } else {
+          fileBuffer = await readRawRequestBody(req, MAX_BACKUP_UPLOAD_BYTES);
+        }
+
+        const clientUpdatedAt =
+          typeof req.headers["x-deuxcer-client-updated-at"] === "string"
+            ? req.headers["x-deuxcer-client-updated-at"].trim() || null
+            : null;
+        const baseRevRaw = Number.parseInt(
+          String(req.headers["x-deuxcer-base-revision"] ?? "0"),
+          10,
+        );
+        const baseRemoteRevision = Number.isFinite(baseRevRaw)
+          ? Math.max(0, baseRevRaw)
+          : 0;
+        const force =
+          String(req.headers["x-deuxcer-sync-mode"] ?? "").toLowerCase() ===
+          "force";
+
+        if (syncManager && ctx.user) {
+          const result = await syncManager.pushLwwSnapshot(
+            ctx.user.id,
+            ctx.user.googleSub,
+            fileBuffer,
+            {
+              clientUpdatedAt,
+              baseRemoteRevision,
+              force,
+            },
+          );
+          sendOk(res, result);
+          return;
+        }
+
+        const result = await withSingleDbLock(async () => {
+          const serverTime = nowFn().toISOString();
+          const extracted = validateAndExtractBackupBuffer(fileBuffer);
+          try {
+            if (!force && singleDbRevision > baseRemoteRevision) {
+              const decision = decideLwwSyncAction({
+                hasLocalDb: true,
+                localDirty: true,
+                localEntryCount: extracted.entryCount,
+                localUpdatedAt: clientUpdatedAt ?? serverTime,
+                baseRemoteRevision,
+                localSyncedSha256: null,
+                remoteExists: true,
+                remoteRevision: singleDbRevision,
+                remoteUpdatedAt: singleDbUpdatedAt,
+                remoteSha256: singleDbSha256,
+              });
+              if (decision.winner === "remote") {
+                const payload: CloudSyncSnapshotPushResponse = {
+                  winner: "remote",
+                  isLwwOverride: true,
+                  prevSnapshotSaved: false,
+                  revision: singleDbRevision,
+                  sha256: singleDbSha256,
+                  entryCount: singleDb ? getHealthEntryCount(singleDb) : 0,
+                  updatedAt: singleDbUpdatedAt ?? serverTime,
+                  serverTime,
+                  syncState: null,
+                  message: "Newer server snapshot available.",
+                };
+                return payload;
+              }
+            }
+
+            const isLwwOverride = !force && singleDbRevision > baseRemoteRevision;
+            const hadPrevData = singleDbRevision > 0;
+            const nextDb = await replaceSingleDbFile(
+              extracted.dbPath,
+              hadPrevData,
+            );
+            const snap = createCompressedSnapshot(nextDb, nowFn);
+            singleDbRevision = Math.max(singleDbRevision, baseRemoteRevision) + 1;
+            singleDbUpdatedAt = snap.createdAt;
+            singleDbSha256 = snap.sha256;
+
+            const payload: CloudSyncSnapshotPushResponse = {
+              winner: "local",
+              isLwwOverride,
+              prevSnapshotSaved: hadPrevData,
+              revision: singleDbRevision,
+              sha256: snap.sha256,
+              entryCount: snap.entryCount,
+              updatedAt: snap.createdAt,
+              serverTime,
+              syncState: null,
+              message: isLwwOverride
+                ? "Synced — newer copy applied"
+                : `Synced ${snap.entryCount} entries (rev ${singleDbRevision}).`,
+            };
+            return payload;
+          } finally {
+            extracted.cleanup();
+          }
+        });
+
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/cloud-sync/prev-snapshot",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const prev = await syncManager.downloadPrevSnapshotGz(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          if (!prev) {
+            throw new HttpDomainError(
+              makeNotFoundError(
+                "No previous snapshot available",
+                "There is no rolling previous snapshot stored in Google Drive or on the server yet.",
+              ),
+            );
+          }
+          res.setHeader("Content-Type", "application/gzip");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("X-DeuxCer-Prev-Source", prev.source);
+          res.status(200).send(prev.gzBuffer);
+          return;
+        }
+
+        if (!singlePrevSnapshotGz) {
+          throw new HttpDomainError(
+            makeNotFoundError(
+              "No previous snapshot available",
+              "There is no rolling previous snapshot available yet.",
+            ),
+          );
+        }
+        res.setHeader("Content-Type", "application/gzip");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-DeuxCer-Prev-Source", "server");
+        res.status(200).send(singlePrevSnapshotGz);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/cloud-sync/recover-prev",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        if (syncManager && ctx.user) {
+          const result = await syncManager.recoverPrevSnapshot(
+            ctx.user.id,
+            ctx.user.googleSub,
+          );
+          sendOk(res, result);
+          return;
+        }
+
+        if (!singlePrevSnapshotGz) {
+          throw new HttpDomainError(
+            makeNotFoundError(
+              "No previous snapshot available",
+              "There is no rolling previous snapshot available to recover.",
+            ),
+          );
+        }
+        const buf = Buffer.from(singlePrevSnapshotGz);
+        const result = await withSingleDbLock(async () => {
+          const extracted = validateAndExtractBackupBuffer(buf);
+          try {
+            const nextDb = await replaceSingleDbFile(extracted.dbPath, true);
+            const snap = createCompressedSnapshot(nextDb, nowFn);
+            singleDbRevision += 1;
+            singleDbUpdatedAt = snap.createdAt;
+            singleDbSha256 = snap.sha256;
+            return {
+              action: "recover_prev" as const,
+              syncState: {
+                status: "disabled" as const,
+                enabled: false,
+                dirty: false,
+                pendingChanges: false,
+                lastSyncedAt: snap.createdAt,
+                lastPulledAt: snap.createdAt,
+                lastPushedAt: null,
+                localRevision: singleDbRevision,
+                remoteRevision: singleDbRevision,
+                remoteModifiedAt: snap.createdAt,
+                remoteSizeBytes: snap.sizeBytes,
+                conflict: null,
+                lastError: null,
+              },
+              importedEntries: snap.entryCount,
+              message: `Recovered previous snapshot (${snap.entryCount} entries).`,
+            };
+          } finally {
+            extracted.cleanup();
+          }
+        });
+        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.get(
     "/cloud-sync/status",
@@ -2261,61 +2703,10 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const targetDb = resolveDb(req);
         const body = (req.body ?? {}) as { question?: string };
         const question = typeof body.question === "string" ? body.question : "";
-        const result = await planRagQuery(
-          targetDb,
-          question,
-          nowFn,
-          options.embeddingAdapter,
-        );
+        const result = await planRagQuery(targetDb, question, nowFn);
         sendOk(res, result);
       } catch (err) {
         next(err);
-      }
-    },
-  );
-
-  router.post(
-    "/rag/plan/ollama-expand",
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveReadContext(req);
-        const body = (req.body ?? {}) as Partial<RagOllamaExpandRequest>;
-        const question = typeof body.question === "string" ? body.question.trim() : "";
-        if (!question) {
-          throw new HttpDomainError(
-            makeBadRequestError(
-              "Question is required",
-              "Enter a question before running Local Ollama expansion.",
-            ),
-          );
-        }
-        const cfg = getRagOllamaConfig(ctx.db);
-        const catalog = loadPlannerCatalog(ctx.db);
-        const currentPlan = sanitizeRagPlan(body.currentPlan);
-        const expanded = await expandPlanWithOllama(
-          question,
-          currentPlan,
-          cfg,
-          catalog.wikiPages,
-          options.ollamaFetch ?? fetch,
-        );
-        sendOk(res, expanded);
-      } catch (err) {
-        if (err instanceof HttpDomainError) {
-          next(err);
-          return;
-        }
-        next(
-          new HttpDomainError(
-            makeBadRequestError(
-              "Local Ollama expansion failed",
-              err instanceof Error ? err.message : String(err),
-              [
-                "Verify Ollama is running locally and configured under Settings → RAG & AI.",
-              ],
-            ),
-          ),
-        );
       }
     },
   );
@@ -2331,61 +2722,21 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
           firstQueryString(req.query.moodMode)?.trim().toLowerCase() === "raw"
             ? "raw"
             : "adjusted";
-        const result = await generateRagPrompt(
-          targetDb,
-          {
-            question: typeof body.question === "string" ? body.question : "",
-            plan: sanitizeRagPlan(body.plan),
-            includeCrossRefs: body.includeCrossRefs,
-            includeStatsSnapshot: body.includeStatsSnapshot,
-            wikiFirstCompression: body.wikiFirstCompression,
-            maxBullets: body.maxBullets,
-            includeAll: body.includeAll,
-            excerptMode: body.excerptMode,
-            fullDayLimit: body.fullDayLimit,
-            pinnedDates: body.pinnedDates,
-            excludedBulletIds: body.excludedBulletIds,
-            moodMode,
-          },
-          options.embeddingAdapter,
-        );
-        sendOk(res, result);
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.get(
-    "/rag/embeddings/status",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveReadContext(req);
-        const activeJob =
-          !ctx.isDemo && ctx.jobRunner
-            ? ctx.jobRunner.getActiveJobByKind("rag_embed")
-            : null;
-        sendOk(res, getRagEmbeddingsStatus(ctx.db, activeJob));
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  router.post(
-    "/rag/embeddings/index",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveLiveContext(req);
-        const body = (req.body ?? {}) as RagEmbedJobRequest;
-        const job = ctx.jobRunner.enqueueRagEmbed({
-          scope: body.scope === "all" ? "all" : "new_only",
-          engine:
-            body.engine === "onnx" || body.engine === "deterministic"
-              ? body.engine
-              : "auto",
+        const result = await generateRagPrompt(targetDb, {
+          question: typeof body.question === "string" ? body.question : "",
+          plan: sanitizeRagPlan(body.plan),
+          includeCrossRefs: body.includeCrossRefs,
+          includeStatsSnapshot: body.includeStatsSnapshot,
+          wikiFirstCompression: body.wikiFirstCompression,
+          maxBullets: body.maxBullets,
+          includeAll: body.includeAll,
+          excerptMode: body.excerptMode,
+          fullDayLimit: body.fullDayLimit,
+          pinnedDates: body.pinnedDates,
+          excludedBulletIds: body.excludedBulletIds,
+          moodMode,
         });
-        sendOk(res, job, 202);
+        sendOk(res, result);
       } catch (err) {
         next(err);
       }
@@ -2444,25 +2795,21 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
     },
   );
 
-  router.get(
-    "/rag/ollama-config",
-    (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const ctx = resolveReadContext(req);
-        sendOk(res, getRagOllamaConfig(ctx.db));
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
+  // -------------------------------------------------------------------------
+  // Phase 6 — DeuxCer Tasks MVP (`/api/deuxcer/tasks/*`)
+  // -------------------------------------------------------------------------
 
-  router.put(
-    "/rag/ollama-config",
+  // Register static sub-routes (/terms, /projects, /quick-capture, /reschedule-overdue)
+  // BEFORE parameterized /tasks/:id routes so Express 5 never treats them as :id.
+
+  router.get(
+    "/tasks/terms",
     (req: Request, res: Response, next: NextFunction) => {
       try {
-        const ctx = resolveLiveContext(req);
-        const body = (req.body ?? {}) as Partial<RagOllamaConfig>;
-        sendMutatedOk(res, ctx, setRagOllamaConfig(ctx.db, body, nowFn));
+        const targetDb = resolveDb(req);
+        const includeArchived =
+          firstQueryString(req.query.includeArchived)?.toLowerCase() === "true";
+        sendOk(res, { terms: listTaskTerms(targetDb, { includeArchived }) });
       } catch (err) {
         next(err);
       }
@@ -2470,24 +2817,269 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
   );
 
   router.post(
-    "/rag/ollama-config/test",
-    async (req: Request, res: Response, next: NextFunction) => {
+    "/tasks/terms",
+    (req: Request, res: Response, next: NextFunction) => {
       try {
         const ctx = resolveLiveContext(req);
-        const body = (req.body ?? {}) as Partial<RagOllamaTestRequest>;
-        const current = getRagOllamaConfig(ctx.db);
-        const baseUrl =
-          typeof body.baseUrl === "string" && body.baseUrl.trim()
-            ? body.baseUrl.trim()
-            : current.baseUrl;
-        const model =
-          typeof body.model === "string" ? body.model.trim() : current.model;
-        const result = await testOllamaConnection(
-          baseUrl,
-          model,
-          options.ollamaFetch ?? fetch,
+        const body = (req.body ?? {}) as CreateTaskTermRequest;
+        sendMutatedOk(res, ctx, createTaskTerm(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    "/tasks/terms/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "term id");
+        const body = (req.body ?? {}) as UpdateTaskTermRequest;
+        sendMutatedOk(res, ctx, updateTaskTerm(ctx.db, id, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/terms/:id/archive",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "term id");
+        const body = (req.body ?? {}) as { archiveProjects?: boolean };
+        sendMutatedOk(
+          res,
+          ctx,
+          archiveTaskTerm(ctx.db, id, { archiveProjects: body.archiveProjects }, nowFn),
         );
-        sendOk(res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    "/tasks/terms/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "term id");
+        sendMutatedOk(res, ctx, deleteTaskTerm(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/tasks/projects",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const termIdRaw = parseOptionalNumber(req.query.termId);
+        const kind = firstQueryString(req.query.kind) as TaskProjectKind | undefined;
+        const status = firstQueryString(req.query.status) as TaskProjectStatus | undefined;
+        const includeArchived =
+          firstQueryString(req.query.includeArchived)?.toLowerCase() === "true";
+        const localToday = firstQueryString(req.query.localToday);
+        sendOk(
+          res,
+          listTaskProjects(
+            targetDb,
+            {
+              termId: termIdRaw !== undefined ? Math.trunc(termIdRaw) : undefined,
+              kind: kind || undefined,
+              status: status || undefined,
+              includeArchived,
+              localToday: localToday || undefined,
+            },
+            nowFn,
+          ),
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/projects",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as CreateTaskProjectRequest;
+        sendMutatedOk(res, ctx, createTaskProject(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    "/tasks/projects/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "project id");
+        const body = (req.body ?? {}) as UpdateTaskProjectRequest;
+        sendMutatedOk(res, ctx, updateTaskProject(ctx.db, id, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    "/tasks/projects/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "project id");
+        sendMutatedOk(res, ctx, deleteTaskProject(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/quick-capture",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as QuickCaptureTaskRequest;
+        sendMutatedOk(res, ctx, quickCaptureTask(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/reschedule-overdue",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as RescheduleOverdueRequest;
+        sendMutatedOk(res, ctx, rescheduleOverdueTasks(ctx.db, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/tasks",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const view = (firstQueryString(req.query.view) as TaskViewKind | undefined) ?? "today";
+        const todaySubtab = firstQueryString(req.query.todaySubtab) as TodaySubtab | undefined;
+        const projRaw = firstQueryString(req.query.projectId);
+        let projectId: number | "none" | undefined;
+        if (projRaw === "none") {
+          projectId = "none";
+        } else if (projRaw && /^\d+$/.test(projRaw)) {
+          projectId = Number(projRaw);
+        }
+        const priority = firstQueryString(req.query.priority) as TaskPriority | undefined;
+        const taskType = firstQueryString(req.query.taskType) as TaskType | undefined;
+        const dateFrom = firstQueryString(req.query.dateFrom);
+        const dateTo = firstQueryString(req.query.dateTo);
+        const q = firstQueryString(req.query.q);
+        const localToday = firstQueryString(req.query.localToday);
+        const completedDate = firstQueryString(req.query.completedDate);
+
+        sendOk(
+          res,
+          listTasks(
+            targetDb,
+            {
+              view,
+              todaySubtab: todaySubtab || undefined,
+              projectId,
+              priority: priority || undefined,
+              taskType: taskType || undefined,
+              dateFrom: dateFrom || undefined,
+              dateTo: dateTo || undefined,
+              q: q || undefined,
+              localToday: localToday || undefined,
+              completedDate: completedDate || undefined,
+            },
+            nowFn,
+          ),
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as CreateTaskRequest;
+        sendMutatedOk(res, ctx, createTask(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    "/tasks/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        const body = (req.body ?? {}) as UpdateTaskRequest;
+        sendMutatedOk(res, ctx, updateTask(ctx.db, id, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    "/tasks/:id",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        sendMutatedOk(res, ctx, deleteTask(ctx.db, id));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/:id/complete",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        const body = (req.body ?? {}) as { localToday?: string };
+        sendMutatedOk(res, ctx, completeTask(ctx.db, id, body.localToday, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/:id/uncomplete",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = parsePositiveIntParam(req.params.id, "task id");
+        const body = (req.body ?? {}) as UncompleteTaskRequest;
+        sendMutatedOk(res, ctx, uncompleteTask(ctx.db, id, body, nowFn));
       } catch (err) {
         next(err);
       }

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   DEFAULT_MIN_SAMPLE,
   PRE_SEEDED_BULLET_HEADERS,
@@ -19,7 +19,7 @@ export interface SeedResult {
  * and default app settings. Never overwrites existing user customizations.
  */
 export function seedBuiltinDefaults(
-  db: DatabaseSync,
+  db: SqlDb,
   now: () => Date = () => new Date(),
 ): SeedResult {
   const ts = now().toISOString();

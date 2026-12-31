@@ -10,6 +10,7 @@ export const SCHEMA_VERSION_PHASE2_OCCURRENCE_COUNT = "003c_mention_occurrence_c
 export const SCHEMA_VERSION_PHASE3_WIKI = "004_personal_wiki";
 export const SCHEMA_VERSION_PHASE3B_EVENT_ALIASES = "004b_life_event_aliases";
 export const SCHEMA_VERSION_PHASE4_RAG = "005_rag_generator";
+export const SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA = "006_remove_semantic_and_ollama";
 
 export const DEFAULT_MIN_SAMPLE = 3;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -451,12 +452,9 @@ export const WIKI_LIST_SPACING_PX = {
 export const CLEANUP_BATCH_LIMIT_OPTIONS = [40, 150, 250, 1000, "all"] as const;
 
 // ---------------------------------------------------------------------------
-// Phase 4 — Glass-Box RAG Prompt Generator Constants
+// Phase 4 — Ask Your Journals Prompt Generator Constants
 // ---------------------------------------------------------------------------
 
-export const RAG_OLLAMA_CONFIG_SETTING_KEY = "rag_ollama_config";
-export const RAG_DEFAULT_EMBED_MODEL = "Xenova/all-MiniLM-L6-v2";
-export const RAG_DEFAULT_EMBED_DIMENSIONS = 384;
 export const RAG_RRF_K = 60;
 export const RAG_DEFAULT_BULLET_CAP = 50;
 export const RAG_DEFAULT_FULL_DAY_LIMIT = 10;
@@ -464,7 +462,6 @@ export const RAG_DEFAULT_CROSS_REF_LIMIT = 12;
 
 export const RAG_MATCH_REASONS = [
   "keyword",
-  "semantic",
   "entity",
   "life_event",
   "date",
@@ -476,15 +473,229 @@ export const RAG_MATCH_REASON_LABELS: Record<
   string
 > = {
   keyword: "Keyword",
-  semantic: "Semantic",
   entity: "Entity",
   life_event: "Life Event",
   date: "Date",
   cross_ref: "Cross-Ref",
 };
 
-export const DEFAULT_RAG_OLLAMA_CONFIG = {
-  baseUrl: "http://127.0.0.1:11434",
-  model: "llama3.2",
-  enabled: false,
-} as const;
+// ---------------------------------------------------------------------------
+// Phase 6–8 — DeuxCer Tasks Module Constants (`007_tasks_module`)
+// ---------------------------------------------------------------------------
+
+export const SCHEMA_VERSION_PHASE6_TASKS = "007_tasks_module";
+export const SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI = "007b_task_project_emoji";
+export const SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY =
+  "007c_task_project_default_priority";
+
+export const TASK_STATUSES = ["todo", "doing", "waiting", "done"] as const;
+
+export const TASK_PRIORITIES = [
+  "urgent",
+  "high",
+  "medium",
+  "low",
+  "none",
+] as const;
+
+export const TASK_PRIORITY_RANK: Record<
+  (typeof TASK_PRIORITIES)[number],
+  number
+> = {
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  none: 0,
+};
+
+export const TASK_PRIORITY_LABELS: Record<
+  (typeof TASK_PRIORITIES)[number],
+  string
+> = {
+  urgent: "Urgent",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+  none: "None",
+};
+
+export const TASK_PRIORITY_ASTERISKS: Record<
+  (typeof TASK_PRIORITIES)[number],
+  string
+> = {
+  urgent: "****",
+  high: "***",
+  medium: "**",
+  low: "*",
+  none: "",
+};
+
+export const PROJECT_EMOJI_PRESETS = [
+  "💻",
+  "📊",
+  "📚",
+  "🧠",
+  "🧪",
+  "📐",
+  "📝",
+  "🎯",
+  "🏃",
+  "🏠",
+  "⚡",
+  "🎨",
+] as const;
+
+export interface ProjectEmojiItem {
+  emoji: string;
+  label: string;
+  keywords: string;
+}
+
+export interface ProjectEmojiCategory {
+  id: string;
+  label: string;
+  items: readonly ProjectEmojiItem[];
+}
+
+export const PROJECT_EMOJI_CATEGORIES: readonly ProjectEmojiCategory[] = [
+  {
+    id: "academic",
+    label: "Academic",
+    items: [
+      { emoji: "📚", label: "Books", keywords: "study reading course textbook library" },
+      { emoji: "📖", label: "Open Book", keywords: "read chapter notes literature" },
+      { emoji: "📝", label: "Memo", keywords: "notes writing essay homework exam" },
+      { emoji: "🎓", label: "Graduation", keywords: "school college university degree thesis" },
+      { emoji: "📐", label: "Triangle Ruler", keywords: "math geometry calculus engineering" },
+      { emoji: "📊", label: "Bar Chart", keywords: "stats statistics analytics data graph" },
+      { emoji: "🧪", label: "Test Tube", keywords: "lab chemistry science experiment" },
+      { emoji: "🔬", label: "Microscope", keywords: "biology research science lab" },
+      { emoji: "⚛️", label: "Atom", keywords: "physics quantum chemistry science" },
+      { emoji: "🏛️", label: "Classical Building", keywords: "history law politics campus" },
+      { emoji: "🌍", label: "Globe", keywords: "geography world languages social" },
+      { emoji: "🗣️", label: "Speaking", keywords: "language speech communication presentation" },
+      { emoji: "📋", label: "Clipboard", keywords: "syllabus checklist quiz assignment" },
+      { emoji: "🗂️", label: "Card Dividers", keywords: "archive folder index organization" },
+      { emoji: "🧠", label: "Brain", keywords: "psychology thinking second brain recall" },
+    ],
+  },
+  {
+    id: "tech",
+    label: "Tech",
+    items: [
+      { emoji: "💻", label: "Laptop", keywords: "code programming cs software dev" },
+      { emoji: "⌨️", label: "Keyboard", keywords: "typing cli terminal coding" },
+      { emoji: "🖥️", label: "Desktop", keywords: "computer workstation setup monitor" },
+      { emoji: "🤖", label: "Robot", keywords: "ai ml automation bot agent" },
+      { emoji: "⚙️", label: "Gear", keywords: "systems config backend ops" },
+      { emoji: "🛠️", label: "Tools", keywords: "build engineering debug fix" },
+      { emoji: "🧩", label: "Puzzle", keywords: "algorithm logic problem module" },
+      { emoji: "🗄️", label: "File Cabinet", keywords: "database sql storage server" },
+      { emoji: "🌐", label: "Web", keywords: "network internet http web frontend" },
+      { emoji: "📡", label: "Satellite", keywords: "networking telecom wireless api" },
+      { emoji: "🔐", label: "Locked Key", keywords: "security crypto auth privacy" },
+      { emoji: "📱", label: "Mobile", keywords: "android ios app pwa phone" },
+      { emoji: "🧪", label: "Test", keywords: "qa testing unit vitest playwright" },
+      { emoji: "🚀", label: "Rocket", keywords: "launch deploy ship release" },
+      { emoji: "🔌", label: "Plug", keywords: "integration hardware electronics circuit" },
+    ],
+  },
+  {
+    id: "life",
+    label: "Life",
+    items: [
+      { emoji: "🏃", label: "Runner", keywords: "fitness workout cardio run exercise" },
+      { emoji: "🏋️", label: "Weights", keywords: "gym strength lifting training" },
+      { emoji: "🧘", label: "Meditate", keywords: "mindfulness calm stretch rest" },
+      { emoji: "🍎", label: "Apple", keywords: "health diet nutrition food" },
+      { emoji: "💤", label: "Sleep", keywords: "rest bedtime recovery habit" },
+      { emoji: "🏠", label: "Home", keywords: "house chores dorm cleaning room" },
+      { emoji: "🧹", label: "Broom", keywords: "clean tidy laundry reset chore" },
+      { emoji: "🛒", label: "Cart", keywords: "groceries errands shopping buy" },
+      { emoji: "💰", label: "Money", keywords: "finance budget savings bills" },
+      { emoji: "✈️", label: "Airplane", keywords: "travel trip flight vacation" },
+      { emoji: "🎨", label: "Palette", keywords: "art design creative drawing" },
+      { emoji: "🎵", label: "Music", keywords: "piano guitar song audio practice" },
+      { emoji: "📷", label: "Camera", keywords: "photo video media editing" },
+      { emoji: "🤝", label: "Handshake", keywords: "social friends family club team" },
+      { emoji: "🌱", label: "Seedling", keywords: "growth habit journal personal" },
+    ],
+  },
+  {
+    id: "symbols",
+    label: "Symbols",
+    items: [
+      { emoji: "🎯", label: "Target", keywords: "goal focus milestone objective" },
+      { emoji: "⚡", label: "Lightning", keywords: "fast quick energy priority sprint" },
+      { emoji: "🔥", label: "Fire", keywords: "streak urgent hot intense" },
+      { emoji: "⭐", label: "Star", keywords: "important favorite featured highlight" },
+      { emoji: "💎", label: "Gem", keywords: "value quality core key" },
+      { emoji: "🧭", label: "Compass", keywords: "direction roadmap plan strategy" },
+      { emoji: "🏆", label: "Trophy", keywords: "award win competition challenge" },
+      { emoji: "📌", label: "Pin", keywords: "pinned reminder reference sticky" },
+      { emoji: "🔔", label: "Bell", keywords: "alert deadline reminder notify" },
+      { emoji: "⏰", label: "Alarm", keywords: "time schedule clock due" },
+      { emoji: "💡", label: "Light Bulb", keywords: "idea concept brainstorm insight" },
+      { emoji: "🔑", label: "Key", keywords: "access essential unlock secret" },
+      { emoji: "🛡️", label: "Shield", keywords: "protect routine backup safe" },
+      { emoji: "♾️", label: "Infinity", keywords: "recurring ongoing loop continuous" },
+      { emoji: "✨", label: "Sparkles", keywords: "polish magic new special" },
+    ],
+  },
+] as const;
+
+export const TASK_EFFORT_PRESETS = [15, 30, 45, 60, 120, 180] as const;
+
+export function formatEffortMinutes(minutes: number): string {
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  if (minutes > 60) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return `${h}h ${m}m`;
+  }
+  return `${minutes}m`;
+}
+
+export const TASK_TYPES = ["general", "assessment", "study", "chore"] as const;
+
+export const TASK_TYPE_LABELS: Record<(typeof TASK_TYPES)[number], string> = {
+  general: "General",
+  assessment: "Assessment",
+  study: "Study",
+  chore: "Chore",
+};
+
+export const TASK_PROJECT_KINDS = ["course", "project", "area"] as const;
+
+export const TASK_PROJECT_KIND_LABELS: Record<
+  (typeof TASK_PROJECT_KINDS)[number],
+  string
+> = {
+  course: "Course",
+  project: "Project",
+  area: "Area",
+};
+
+export const TASK_PROJECT_STATUSES = [
+  "planned",
+  "doing",
+  "ongoing",
+  "on_hold",
+  "done",
+  "archived",
+] as const;
+
+export const TASK_RECUR_UNITS = ["day", "week", "month", "year"] as const;
+
+export const TASK_WEEKDAYS = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+] as const;
+
+export const TASK_IMPORT_SOURCES = ["ai_relay", "notion"] as const;

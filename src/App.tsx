@@ -14,6 +14,7 @@ import type {
   EntityType,
   ExplorerResponse,
   ImportRunRecord,
+  LocalEngineSyncStatus,
   MoodMode,
   MoodScore,
   TrendGranularity,
@@ -40,13 +41,26 @@ import {
   logoutApi,
   pullCloudBackupApi,
   pushCloudBackupApi,
+  recoverPreviousSnapshotApi,
   resolveCloudSyncConflictApi,
   restoreCloudBackupFileApi,
   triggerReparse,
   triggerSyncImport,
   uploadCsvImport,
 } from "./api/client.js";
-import { HeaderBar, type ActiveViewTab } from "./components/HeaderBar.js";
+import {
+  HeaderBar,
+  type ActiveViewTab,
+  type TasksViewTab,
+  type WorkspaceKind,
+} from "./components/HeaderBar.js";
+import { MobileBottomNav } from "./components/MobileBottomNav.js";
+import { TasksWorkspace } from "./components/tasks/TasksWorkspace.js";
+import { useIsMobileViewport } from "./hooks/useIsMobileViewport.js";
+import {
+  localEngine,
+  type LocalSyncToast,
+} from "./local/localEngine.js";
 import {
   FilterStrip,
   type MoodFilterSelection,
@@ -63,7 +77,10 @@ import { EntitiesView } from "./components/EntitiesView.js";
 import { EventsView, type PromoteEventDraft } from "./components/EventsView.js";
 import { WikiView } from "./components/WikiView.js";
 import { AskRagModal } from "./components/AskRagModal.js";
-import { DayReaderDrawer } from "./components/DayReaderDrawer.js";
+import {
+  DayReaderDrawer,
+  type DayReaderHighlightContext,
+} from "./components/DayReaderDrawer.js";
 import { JournalReferenceArcChart } from "./components/JournalReferenceArcChart.js";
 import { ImportModal } from "./components/ImportModal.js";
 import {
@@ -111,14 +128,65 @@ function toActionableError(err: unknown, fallback: string): ActionableError {
   };
 }
 
+function getInitialWorkspaceAndTabs(): {
+  workspace: WorkspaceKind;
+  tasksTab: TasksViewTab;
+  journalTab: ActiveViewTab;
+} {
+  let workspace: WorkspaceKind = "tasks";
+  let tasksTab: TasksViewTab = "today";
+  let journalTab: ActiveViewTab = "overview";
+
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const ws = params.get("workspace");
+    if (ws === "journal" || ws === "tasks") {
+      workspace = ws;
+    }
+    const tab = params.get("tab");
+    if (
+      tab === "today" ||
+      tab === "tomorrow" ||
+      tab === "upcoming" ||
+      tab === "projects"
+    ) {
+      workspace = "tasks";
+      tasksTab = tab;
+    } else if (
+      tab === "overview" ||
+      tab === "explorer" ||
+      tab === "entities" ||
+      tab === "events" ||
+      tab === "wiki"
+    ) {
+      workspace = "journal";
+      journalTab = tab;
+    }
+  }
+  return { workspace, tasksTab, journalTab };
+}
+
 export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
-  const [activeTab, setActiveTab] = useState<ActiveViewTab>("overview");
+  const initialNav = useMemo(() => getInitialWorkspaceAndTabs(), []);
+  const [workspace, setWorkspace] = useState<WorkspaceKind>(
+    initialNav.workspace,
+  );
+  const [tasksTab, setTasksTab] = useState<TasksViewTab>(initialNav.tasksTab);
+  const [activeTab, setActiveTab] = useState<ActiveViewTab>(
+    initialNav.journalTab,
+  );
   const [mode, setMode] = useState<DataMode>(() => getInitialMode(initialMode));
   const [auth, setAuth] = useState<AuthMeResponse | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [cloudSync, setCloudSync] = useState<CloudSyncState | null>(null);
   const [cloudSyncBusy, setCloudSyncBusy] = useState<boolean>(false);
   const [signInOpen, setSignInOpen] = useState<boolean>(false);
+  const [localStatus, setLocalStatus] = useState<LocalEngineSyncStatus>(() =>
+    localEngine.getStatus(),
+  );
+  const [syncToast, setSyncToast] = useState<LocalSyncToast | null>(null);
+  const isMobileViewport = useIsMobileViewport();
+  const isOnline = localStatus.isOnline;
 
   // Shared filter state
   const [range, setRange] = useState<DateRangePreset>("all");
@@ -165,9 +233,19 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
   // Day Reader Drawer state
   const [selectedDayDate, setSelectedDayDate] = useState<string | null>(null);
+  const [dayHighlight, setDayHighlight] =
+    useState<DayReaderHighlightContext | null>(null);
   const [dayDetail, setDayDetail] = useState<DayDetailResponse | null>(null);
   const [dayLoading, setDayLoading] = useState<boolean>(false);
   const [dayError, setDayError] = useState<ActionableError | null>(null);
+
+  const openDayReader = useCallback(
+    (date: string, highlight: DayReaderHighlightContext | null = null) => {
+      setSelectedDayDate(date);
+      setDayHighlight(highlight);
+    },
+    [],
+  );
 
   // Import, Settings & Ask RAG modal state
   const [importOpen, setImportOpen] = useState<boolean>(false);
@@ -227,6 +305,37 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     }
   }, []);
 
+  // Subscribe to Local-First OPFS engine status, sync toasts, data updates & reconnect auth checks
+  useEffect(() => {
+    const unsubStatus = localEngine.subscribeStatus((st) => setLocalStatus(st));
+    const unsubData = localEngine.subscribeDataChanged(() => {
+      setRefreshTick((t) => t + 1);
+    });
+    const unsubCloud = localEngine.subscribeCloudSync((nextCloud) => {
+      if (nextCloud) setCloudSync(nextCloud);
+    });
+    const unsubAuth = localEngine.subscribeAuthRevalidated((me) => {
+      setAuth(me);
+      if (me.cloudSync) setCloudSync(me.cloudSync);
+    });
+    let toastTimer: number | null = null;
+    const unsubToast = localEngine.subscribeToast((toast) => {
+      setSyncToast(toast);
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => {
+        setSyncToast((cur) => (cur?.id === toast.id ? null : cur));
+      }, 5500);
+    });
+    return () => {
+      unsubStatus();
+      unsubData();
+      unsubCloud();
+      unsubAuth();
+      unsubToast();
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const urlParams =
@@ -252,28 +361,93 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       window.history.replaceState({}, "", nextUrl);
     }
 
-    fetchAuthMe()
-      .then((me) => {
-        if (cancelled) return;
-        setAuth(me);
-        setCloudSync(me.cloudSync);
-        if (explicitDemoParam) {
-          setMode("demo");
-        } else if (me.authRequired && !me.authenticated) {
-          // Signed-out visitors auto-load Demo Mode
-          setMode("demo");
-        } else {
-          setMode("live");
+    const boot = async () => {
+      const browserOffline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+
+      // Instant local-first boot: if this device already holds a cached OPFS DB
+      // for the user, render local tasks immediately while auth & cloud sync run
+      // asynchronously in the background.
+      if (!explicitDemoParam) {
+        const cached = localEngine.getCachedProfile();
+        if (cached.hasLocalDb && (!cached.authRequired || Boolean(cached.user))) {
+          const fastLocal = await localEngine.bootLocalFromCache();
+          if (cancelled) return;
+          if (fastLocal.ready && fastLocal.offlineAuthMe) {
+            setAuth(fastLocal.offlineAuthMe);
+            setCloudSync(fastLocal.offlineAuthMe.cloudSync);
+            setMode("live");
+            setAuthReady(true);
+
+            if (!browserOffline) {
+              void (async () => {
+                try {
+                  const me = await fetchAuthMe();
+                  if (cancelled) return;
+                  await localEngine.bootstrap({ authMe: me, offlineBoot: false });
+                  if (cancelled) return;
+                  setAuth(me);
+                  setCloudSync(me.cloudSync);
+                  if (me.authRequired && !me.authenticated) {
+                    const st = localEngine.getStatus();
+                    if (!st.dirty || st.pendingEditCount === 0) {
+                      setMode("demo");
+                    }
+                  }
+                } catch {
+                  // Network unreachable — keep showing local OPFS state seamlessly
+                }
+              })();
+            }
+            return;
+          }
         }
-      })
-      .catch(() => {
-        // Non-fatal; allow dashboard fetch to surface backend status
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setAuthReady(true);
+      }
+
+      if (!browserOffline) {
+        try {
+          const me = await fetchAuthMe();
+          if (cancelled) return;
+
+          // Always run localEngine.bootstrap even when signed out so cached
+          // unsynced OPFS edits from an expired session are detected & surfaced.
+          if (!explicitDemoParam || me.authenticated || me.authRequired) {
+            await localEngine.bootstrap({ authMe: me, offlineBoot: false });
+          }
+
+          if (cancelled) return;
+          setAuth(me);
+          setCloudSync(me.cloudSync);
+          if (explicitDemoParam) {
+            setMode("demo");
+          } else if (me.authRequired && !me.authenticated) {
+            setMode("demo");
+          } else {
+            setMode("live");
+          }
+          return;
+        } catch {
+          // Network unreachable — fall through to Offline Cold Launch from OPFS
         }
+      }
+
+      const offlineBoot = await localEngine.bootstrap({
+        authMe: null,
+        offlineBoot: true,
       });
+      if (cancelled) return;
+      if (offlineBoot.ready && offlineBoot.offlineAuthMe) {
+        setAuth(offlineBoot.offlineAuthMe);
+        setCloudSync(offlineBoot.offlineAuthMe.cloudSync);
+        setMode("live");
+      }
+    };
+
+    void boot().finally(() => {
+      if (!cancelled) {
+        setAuthReady(true);
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -281,8 +455,18 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
   }, [initialMode]);
 
   // Refresh cloudSync status after Live mutations & poll gently while pending/syncing
+  // (Only needed in Part A server-fallback mode; in OPFS primary mode, localEngine
+  // updates cloudSync via /api/auth/me revalidation and syncNow without racing 401s.)
   useEffect(() => {
-    if (!authReady || !auth?.authRequired || !auth.authenticated) return;
+    if (
+      !authReady ||
+      !auth?.authRequired ||
+      !auth.authenticated ||
+      !isOnline ||
+      localStatus.engineType === "opfs-sahpool"
+    ) {
+      return;
+    }
     let cancelled = false;
     fetchCloudSyncStatus()
       .then((state) => {
@@ -294,10 +478,25 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, auth?.authRequired, auth?.authenticated, refreshTick]);
+  }, [
+    authReady,
+    auth?.authRequired,
+    auth?.authenticated,
+    isOnline,
+    localStatus.engineType,
+    refreshTick,
+  ]);
 
   useEffect(() => {
-    if (!authReady || !auth?.authRequired || !auth.authenticated) return;
+    if (
+      !authReady ||
+      !auth?.authRequired ||
+      !auth.authenticated ||
+      !isOnline ||
+      localStatus.engineType === "opfs-sahpool"
+    ) {
+      return;
+    }
     if (cloudSync?.status !== "dirty" && cloudSync?.status !== "syncing") {
       return;
     }
@@ -309,7 +508,14 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         });
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [authReady, auth?.authRequired, auth?.authenticated, cloudSync?.status]);
+  }, [
+    authReady,
+    auth?.authRequired,
+    auth?.authenticated,
+    isOnline,
+    localStatus.engineType,
+    cloudSync?.status,
+  ]);
 
   // Fetch public config state (mode-isolated so Demo never leaks Live metadata)
   const loadConfig = useCallback(async () => {
@@ -345,9 +551,9 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => ro.disconnect();
   }, []);
 
-  // Fetch dashboard analytics whenever shared or carried-over filters change
+  // Fetch dashboard analytics whenever shared or carried-over filters change (Journal workspace only)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || workspace !== "journal") return;
     const seq = ++dashboardSeqRef.current;
     const controller = new AbortController();
     setDashboardLoading(true);
@@ -418,6 +624,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => controller.abort();
   }, [
     authReady,
+    workspace,
     range,
     dateFrom,
     dateTo,
@@ -448,7 +655,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
 
   // Fetch Explorer results when Explorer tab is active (or filters change)
   useEffect(() => {
-    if (!authReady || activeTab !== "explorer") return;
+    if (!authReady || workspace !== "journal" || activeTab !== "explorer") return;
     const seq = ++explorerSeqRef.current;
     const controller = new AbortController();
     setExplorerLoading(true);
@@ -515,6 +722,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     return () => controller.abort();
   }, [
     authReady,
+    workspace,
     activeTab,
     explorerQueryDebounced,
     explorerBulletTypes,
@@ -922,6 +1130,22 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
     [triggerFullRefresh, loadConfig],
   );
 
+  const handleRecoverPrevSnapshot = useCallback(async () => {
+    setCloudSyncBusy(true);
+    try {
+      const res = await recoverPreviousSnapshotApi();
+      triggerFullRefresh();
+      await loadConfig();
+      setBannerNotice({
+        kind: "success",
+        title: "Previous snapshot recovered",
+        message: res.message,
+      });
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, [triggerFullRefresh, loadConfig]);
+
   const handleClaimLegacyDb = useCallback(async () => {
     setCloudSyncBusy(true);
     setBannerNotice(null);
@@ -1121,6 +1345,16 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         Skip to main content
       </a>
       <HeaderBar
+        workspace={workspace}
+        onWorkspaceChange={(nextWs) => {
+          setWorkspace(nextWs);
+          if (nextWs === "tasks") {
+            setSelectedDayDate(null);
+            setAskRagOpen(false);
+          }
+        }}
+        tasksTab={tasksTab}
+        onTasksTabChange={setTasksTab}
         activeTab={activeTab}
         onTabChange={(tab) => {
           if (tab === "wiki" && activeTab === "wiki") {
@@ -1128,6 +1362,9 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           }
           setActiveTab(tab);
         }}
+        isMobileViewport={isMobileViewport}
+        isOnline={isOnline}
+        localStatus={localStatus}
         mode={mode}
         onModeChange={handleModeChange}
         meta={dashboard?.meta ?? null}
@@ -1147,37 +1384,38 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         onSignOut={() => void handleSignOut()}
       />
 
-      {(activeTab === "overview" || activeTab === "explorer") && (
-        <FilterStrip
-          range={range}
-          dateFrom={dateFrom}
-          dateTo={dateTo}
-          granularity={granularity}
-          showGranularity={activeTab === "overview"}
-          singleDateOverride={activeTab === "explorer" ? explorerSingleDate : ""}
-          moodMode={moodMode}
-          moodFilter={moodFilter}
-          activityIds={activityIds}
-          filterOptions={dashboard?.filterOptions ?? null}
-          hasActiveFilters={hasActiveFilters}
-          onRangeChange={handleRangeChange}
-          onCustomDatesChange={handleCustomDatesChange}
-          onGranularityChange={setGranularity}
-          onMoodModeChange={setMoodMode}
-          onMoodFilterChange={(next) => {
-            setMoodFilter(next);
-            setExplorerPage(1);
-          }}
-          onActivityIdsChange={(ids) => {
-            setActivityIds(ids);
-            setExplorerPage(1);
-          }}
-          onResetFilters={handleResetFilters}
-        />
-      )}
+      {workspace === "journal" &&
+        (activeTab === "overview" || activeTab === "explorer") && (
+          <FilterStrip
+            range={range}
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            granularity={granularity}
+            showGranularity={activeTab === "overview"}
+            singleDateOverride={activeTab === "explorer" ? explorerSingleDate : ""}
+            moodMode={moodMode}
+            moodFilter={moodFilter}
+            activityIds={activityIds}
+            filterOptions={dashboard?.filterOptions ?? null}
+            hasActiveFilters={hasActiveFilters}
+            onRangeChange={handleRangeChange}
+            onCustomDatesChange={handleCustomDatesChange}
+            onGranularityChange={setGranularity}
+            onMoodModeChange={setMoodMode}
+            onMoodFilterChange={(next) => {
+              setMoodFilter(next);
+              setExplorerPage(1);
+            }}
+            onActivityIdsChange={(ids) => {
+              setActivityIds(ids);
+              setExplorerPage(1);
+            }}
+            onResetFilters={handleResetFilters}
+          />
+        )}
 
       <div
-        className={`dc-loading-bar${dashboardLoading || explorerLoading ? " is-active" : ""}`}
+        className={`dc-loading-bar${workspace === "journal" && (dashboardLoading || explorerLoading) ? " is-active" : ""}`}
         aria-hidden="true"
       />
 
@@ -1211,7 +1449,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           </div>
         )}
 
-        {mode === "live" && unmappedCount > 0 && (
+        {workspace === "journal" && mode === "live" && unmappedCount > 0 && (
           <div className="dc-alert is-warning" role="status">
             <div className="dc-alert-content">
               <div className="dc-alert-title">
@@ -1223,17 +1461,19 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 Settings.
               </div>
             </div>
-            <button
-              type="button"
-              className="dc-btn dc-btn-secondary dc-btn-sm"
-              onClick={() => handleOpenSettings("moods")}
-            >
-              Map Moods
-            </button>
+            <div className="dc-alert-actions">
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary dc-btn-sm"
+                onClick={() => handleOpenSettings("moods")}
+              >
+                Map Moods
+              </button>
+            </div>
           </div>
         )}
 
-        {dashboardError && (
+        {workspace === "journal" && dashboardError && (
           <div className="dc-alert is-error" role="alert">
             <div className="dc-alert-content">
               <div className="dc-alert-title">{dashboardError.title}</div>
@@ -1246,17 +1486,28 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 </ul>
               )}
             </div>
-            <button
-              type="button"
-              className="dc-btn dc-btn-secondary dc-btn-sm"
-              onClick={triggerFullRefresh}
-            >
-              Retry
-            </button>
+            <div className="dc-alert-actions">
+              <button
+                type="button"
+                className="dc-btn dc-btn-secondary dc-btn-sm"
+                onClick={triggerFullRefresh}
+              >
+                Retry
+              </button>
+            </div>
           </div>
         )}
 
-        {isLiveEmpty ? (
+        {workspace === "tasks" ? (
+          authReady ? (
+            <TasksWorkspace
+              activeTab={tasksTab}
+              mode={mode}
+              refreshTick={refreshTick}
+              onMutated={triggerFullRefresh}
+            />
+          ) : null
+        ) : isLiveEmpty ? (
           <div className="dc-empty">
             <h2 className="dc-empty-title">No Daylio entries imported yet</h2>
             <p className="dc-empty-body">
@@ -1269,12 +1520,21 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 <button
                   type="button"
                   className="dc-btn dc-btn-primary"
-                  disabled={cloudSyncBusy}
+                  disabled={cloudSyncBusy || !isOnline}
+                  title={
+                    !isOnline
+                      ? "Offline — Importing the server's local database requires internet"
+                      : undefined
+                  }
                   onClick={() => void handleClaimLegacyDb()}
                   data-testid="empty-claim-legacy-btn"
                 >
                   <Icon name="download" size={14} />
-                  {cloudSyncBusy ? "Importing…" : "Import existing local DB"}
+                  {!isOnline
+                    ? "Import local DB (Offline)"
+                    : cloudSyncBusy
+                      ? "Importing…"
+                      : "Import existing local DB"}
                 </button>
               )}
               <button
@@ -1422,7 +1682,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 granularity={granularity}
                 moodMode={moodMode}
                 lifeEventMarkers={dashboard?.lifeEventMarkers ?? []}
-                onSelectDate={(d) => setSelectedDayDate(d)}
+                onSelectDate={(d) => openDayReader(d)}
                 onSelectLifeEvent={handleOpenLifeEvent}
               />
               <MoodDistribution
@@ -1438,7 +1698,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                 calendar={dashboard?.calendar ?? []}
                 moodMode={moodMode}
                 selectedDate={selectedDayDate}
-                onSelectDate={(d) => setSelectedDayDate(d)}
+                onSelectDate={(d) => openDayReader(d)}
               />
               <WeekdayProfile
                 weekdayProfile={dashboard?.weekdayProfile ?? []}
@@ -1455,7 +1715,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
                   activityIds.length > 0 ||
                   dashboard?.meta.carriedFilters,
               )}
-              onSelectDate={(d) => setSelectedDayDate(d)}
+              onSelectDate={(d) => openDayReader(d)}
             />
 
             <div className="dc-row-analytics">
@@ -1521,7 +1781,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             page={explorerPage}
             onPageChange={setExplorerPage}
             filterOptions={dashboard?.filterOptions ?? null}
-            onSelectDate={(d) => setSelectedDayDate(d)}
+            onSelectDate={(d) => openDayReader(d)}
             onClearFilters={() => {
               setExplorerQueryRaw("");
               setExplorerQueryDebounced("");
@@ -1539,9 +1799,10 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           <EntitiesView
             mode={mode}
             moodMode={moodMode}
+            isOnline={isOnline}
             initialSelectedEntityId={selectedEntityId}
             refreshTick={refreshTick}
-            onSelectDate={(d) => setSelectedDayDate(d)}
+            onSelectDate={(d, hl) => openDayReader(d, hl ?? null)}
             onSelectLifeEvent={handleOpenLifeEvent}
             onOpenOrCreateWikiPage={(t, id, wpId) =>
               void handleOpenOrCreateWikiPage(t, id, wpId)
@@ -1572,7 +1833,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             promoteDraft={promoteEventDraft}
             refreshTick={refreshTick}
             onClearPromoteDraft={() => setPromoteEventDraft(null)}
-            onSelectDate={(d) => setSelectedDayDate(d)}
+            onSelectDate={(d) => openDayReader(d)}
             onSelectEntity={handleOpenEntity}
             onOpenOrCreateWikiPage={(t, id, wpId) =>
               void handleOpenOrCreateWikiPage(t, id, wpId)
@@ -1588,33 +1849,37 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             onSelectPageId={setSelectedWikiPageId}
             onOpenEntity={handleOpenEntity}
             onOpenLifeEvent={handleOpenLifeEvent}
-            onOpenDate={(d) => setSelectedDayDate(d)}
+            onOpenDate={(d) => openDayReader(d)}
             onNavigateTab={(t) => setActiveTab(t)}
             onMutated={triggerFullRefresh}
           />
         )}
       </main>
 
-      <button
-        type="button"
-        className="dc-ask-fab"
-        aria-label="Ask your journals (RAG Prompt Generator)"
-        onClick={() => setAskRagOpen(true)}
-        data-testid="floating-ask-btn"
-      >
-        <Icon name="sparkles" size={16} />
-        <span>Ask</span>
-      </button>
+      {workspace === "journal" && (
+        <>
+          <button
+            type="button"
+            className="dc-ask-fab"
+            aria-label="Ask your journals (RAG Prompt Generator)"
+            onClick={() => setAskRagOpen(true)}
+            data-testid="floating-ask-btn"
+          >
+            <Icon name="sparkles" size={16} />
+            <span>Ask</span>
+          </button>
 
-      <AskRagModal
-        open={askRagOpen}
-        mode={mode}
-        moodMode={moodMode}
-        isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
-        onClose={() => setAskRagOpen(false)}
-        onOpenDate={(d) => setSelectedDayDate(d)}
-        onOpenRagSettings={() => handleOpenSettings("rag")}
-      />
+          <AskRagModal
+            open={askRagOpen}
+            mode={mode}
+            moodMode={moodMode}
+            isOnline={isOnline}
+            isTopLayer={!selectedDayDate && !settingsOpen && !importOpen && !signInOpen}
+            onClose={() => setAskRagOpen(false)}
+            onOpenDate={(d) => openDayReader(d)}
+          />
+        </>
+      )}
 
       <DayReaderDrawer
         date={selectedDayDate}
@@ -1626,7 +1891,12 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         mode={mode}
         availableDates={availableDates}
         entitySuggestions={entitySuggestions}
-        onClose={() => setSelectedDayDate(null)}
+        highlight={dayHighlight}
+        onClearHighlight={() => setDayHighlight(null)}
+        onClose={() => {
+          setSelectedDayDate(null);
+          setDayHighlight(null);
+        }}
         onNavigateDate={(d) => setSelectedDayDate(d)}
         onSelectEntity={handleOpenEntity}
         onSelectLifeEvent={handleOpenLifeEvent}
@@ -1638,6 +1908,7 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       <ImportModal
         open={importOpen}
         mode={mode}
+        isOnline={isOnline}
         config={config}
         history={importHistory}
         historyLoading={historyLoading}
@@ -1656,11 +1927,14 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
         open={settingsOpen}
         initialTab={settingsTab}
         mode={mode}
+        isOnline={isOnline}
+        localStatus={localStatus}
         refreshTick={refreshTick}
         config={config}
         auth={auth}
         cloudSync={cloudSync}
         cloudSyncBusy={cloudSyncBusy}
+        syncing={quickSyncing || importBusy !== null}
         onClose={() => setSettingsOpen(false)}
         onConfigUpdated={(next) => setConfig(next)}
         onDataChanged={async (result) => {
@@ -1673,10 +1947,17 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
             await loadImportHistory();
           }
         }}
+        onModeChange={handleModeChange}
         onSwitchToLive={() => handleModeChange("live")}
+        onOpenImport={() => {
+          setSettingsOpen(false);
+          setImportOpen(true);
+        }}
+        onQuickSync={() => void handleQuickSync()}
         onCloudPush={handleCloudPush}
         onCloudPull={handleCloudPull}
         onRestoreBackupFile={handleRestoreBackupFile}
+        onRecoverPrevSnapshot={handleRecoverPrevSnapshot}
         onClaimLegacyDb={handleClaimLegacyDb}
         onOpenSignIn={() => {
           setSettingsOpen(false);
@@ -1694,6 +1975,42 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
           setMode("demo");
         }}
       />
+      {syncToast && (
+        <div
+          className={`dc-sync-toast is-${syncToast.kind}`}
+          role="status"
+          aria-live="polite"
+          data-testid="sync-toast"
+        >
+          <div className="dc-sync-toast-body">
+            <div className="dc-sync-toast-title">{syncToast.title}</div>
+            <div className="dc-sync-toast-msg">{syncToast.message}</div>
+          </div>
+          <button
+            type="button"
+            className="dc-icon-btn"
+            aria-label="Dismiss sync notification"
+            onClick={() => setSyncToast(null)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      )}
+
+      {isMobileViewport && (
+        <MobileBottomNav
+          workspace={workspace}
+          tasksTab={tasksTab}
+          onTasksTabChange={setTasksTab}
+          activeTab={activeTab}
+          onTabChange={(tab) => {
+            if (tab === "wiki" && activeTab === "wiki") {
+              setSelectedWikiPageId(null);
+            }
+            setActiveTab(tab);
+          }}
+        />
+      )}
     </div>
   );
 }

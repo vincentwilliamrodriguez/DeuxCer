@@ -1,10 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { CLOUD_SYNC_DEBOUNCE_MS } from "../../../shared/constants.js";
+import { decideLwwSyncAction } from "../../../shared/lwwSync.js";
 import type {
   CloudSyncActionResponse,
   CloudSyncConflictInfo,
+  CloudSyncHeadResponse,
   CloudSyncManifest,
+  CloudSyncSnapshotPushResponse,
   CloudSyncState,
 } from "../../../shared/types.js";
 import type { AuthDb } from "../auth/authDb.js";
@@ -393,6 +397,8 @@ export class SyncManager {
         schemaVersion: snap.schemaVersion,
       };
 
+      await this.archiveDrivePrevBestEffort(userId, remote !== null);
+
       const uploaded = await this.driveClient!.uploadBackupAndManifest(
         userId,
         snap.gzBuffer,
@@ -757,6 +763,438 @@ export class SyncManager {
         message: `Imported ${extracted.entryCount} entries from your local database${migratedGdriveUrl ? " (including saved Google Drive CSV URL)" : ""}.`,
       };
     });
+  }
+
+  private async archiveDrivePrevBestEffort(
+    userId: string,
+    remoteExists: boolean,
+  ): Promise<boolean> {
+    if (
+      !remoteExists ||
+      !this.driveClient?.uploadPrevBackupGz ||
+      !this.driveClient?.downloadBackupGz
+    ) {
+      return false;
+    }
+    try {
+      const existing = await this.driveClient.downloadBackupGz(userId);
+      if (!existing || existing.data.length === 0) return false;
+      await this.driveClient.uploadPrevBackupGz(userId, existing.data);
+      return true;
+    } catch {
+      // Never block primary sync if rolling prev-copy archival fails
+      return false;
+    }
+  }
+
+  public async getHead(
+    userId: string,
+    googleSub: string,
+    options: { checkRemote?: boolean } = {},
+  ): Promise<CloudSyncHeadResponse> {
+    return this.userDbManager.withUserLock(userId, async () => {
+      const serverTime = this.now().toISOString();
+      const row = this.authDb.getSyncStateRow(userId);
+      const tokens = this.authDb.getDecryptedTokens(userId);
+      const canUseDrive =
+        this.isDriveEnabled() &&
+        Boolean(tokens?.refreshToken || tokens?.accessToken) &&
+        hasDriveAppDataScope(tokens?.tokenScopes);
+
+      let hasRemotePrev = this.userDbManager.hasUserPrevDbFile(googleSub);
+      let remotePrevModifiedAt: string | null = null;
+      if (hasRemotePrev) {
+        try {
+          remotePrevModifiedAt = fs
+            .statSync(this.userDbManager.getUserPrevDbPath(googleSub))
+            .mtime.toISOString();
+        } catch {
+          remotePrevModifiedAt = null;
+        }
+      }
+
+      if (canUseDrive && options.checkRemote !== false) {
+        try {
+          const remote = await this.driveClient!.readManifest(userId);
+          if (this.driveClient!.getPrevBackupMeta) {
+            const prevMeta = await this.driveClient!.getPrevBackupMeta(userId).catch(() => null);
+            if (prevMeta) {
+              hasRemotePrev = true;
+              remotePrevModifiedAt = prevMeta.modifiedTime ?? remotePrevModifiedAt;
+            }
+          }
+          if (remote) {
+            const baseRev = Number(row.base_remote_revision);
+            const isDirty = Number(row.dirty) === 1;
+            const remoteRev = remote.manifest.revision;
+            const alreadyAtRemote =
+              this.userDbManager.hasUserDbFile(googleSub) &&
+              baseRev === remoteRev &&
+              row.remote_sha256 === remote.manifest.sha256;
+
+            // Keep server tenant DB synchronized with Drive when server copy is clean & behind
+            if (!alreadyAtRemote && !isDirty && remoteRev >= baseRev) {
+              await this.pullUnlocked(userId, googleSub, remote);
+            }
+            const freshState = this.getStatus(userId);
+            return {
+              exists: true,
+              revision: remoteRev,
+              sha256: remote.manifest.sha256,
+              entryCount: remote.manifest.entryCount,
+              updatedAt: remote.modifiedTime ?? remote.manifest.updatedAt,
+              serverTime,
+              hasRemotePrev,
+              remotePrevModifiedAt,
+              driveEnabled: true,
+              syncState: freshState,
+            };
+          }
+        } catch {
+          // Fall back to current server tenant metadata on transient Drive lookup error
+        }
+      }
+
+      const tenant = this.userDbManager.getTenant(userId, googleSub);
+      const entryCount = getHealthEntryCount(tenant.db);
+      const rev = Math.max(
+        Number(row.local_revision),
+        Number(row.remote_revision ?? 0),
+        Number(row.base_remote_revision),
+      );
+      const exists = entryCount > 0 || rev > 0;
+      return {
+        exists,
+        revision: exists ? Math.max(1, rev) : 0,
+        sha256: row.remote_sha256,
+        entryCount,
+        updatedAt: row.remote_modified_at ?? row.last_synced_at ?? row.updated_at,
+        serverTime,
+        hasRemotePrev,
+        remotePrevModifiedAt,
+        driveEnabled: canUseDrive,
+        syncState: this.getStatus(userId),
+      };
+    });
+  }
+
+  public async exportSnapshotWithMeta(
+    userId: string,
+    googleSub: string,
+  ): Promise<{
+    gzBuffer: Buffer;
+    revision: number;
+    sha256: string;
+    entryCount: number;
+    updatedAt: string;
+    serverTime: string;
+    hasPrev: boolean;
+  }> {
+    return this.userDbManager.withUserLock(userId, async () => {
+      const tenant = this.userDbManager.getTenant(userId, googleSub);
+      const snap = createCompressedSnapshot(tenant.db, this.now);
+      const row = this.authDb.getSyncStateRow(userId);
+      const rev = Math.max(
+        1,
+        Number(row.remote_revision ?? 0),
+        Number(row.base_remote_revision),
+        Number(row.local_revision),
+      );
+      const canonicalSha256 =
+        Number(row.dirty) === 0 && row.remote_sha256
+          ? row.remote_sha256
+          : snap.sha256;
+      return {
+        gzBuffer: snap.gzBuffer,
+        revision: rev,
+        sha256: canonicalSha256,
+        entryCount: snap.entryCount,
+        updatedAt: row.remote_modified_at ?? row.last_synced_at ?? snap.createdAt,
+        serverTime: this.now().toISOString(),
+        hasPrev: this.userDbManager.hasUserPrevDbFile(googleSub),
+      };
+    });
+  }
+
+  /**
+   * Accepts a local-first SQLite-WASM OPFS `.db.gz` snapshot from a client device,
+   * arbitrates with Last-Write-Wins (LWW) if another device pushed a newer copy,
+   * quietly archives a 1-copy rolling previous snapshot before overwriting, and
+   * updates Google Drive `appDataFolder` when connected.
+   */
+  public async pushLwwSnapshot(
+    userId: string,
+    googleSub: string,
+    buffer: Buffer,
+    options: {
+      clientUpdatedAt?: string | null;
+      baseRemoteRevision?: number;
+      force?: boolean;
+    } = {},
+  ): Promise<CloudSyncSnapshotPushResponse> {
+    this.clearDebounceTimer(userId);
+    return this.userDbManager.withUserLock(userId, async () => {
+      const serverNow = this.now();
+      const serverTime = serverNow.toISOString();
+      const extracted = validateAndExtractBackupBuffer(buffer);
+      let cleanupDone = false;
+      const safeCleanup = () => {
+        if (!cleanupDone) {
+          cleanupDone = true;
+          extracted.cleanup();
+        }
+      };
+
+      try {
+        const row = this.authDb.getSyncStateRow(userId);
+        const tokens = this.authDb.getDecryptedTokens(userId);
+        const canUseDrive =
+          this.isDriveEnabled() &&
+          Boolean(tokens?.refreshToken || tokens?.accessToken) &&
+          hasDriveAppDataScope(tokens?.tokenScopes);
+
+        let remoteManifest: {
+          manifest: CloudSyncManifest;
+          modifiedTime: string | null;
+        } | null = null;
+        if (canUseDrive) {
+          remoteManifest = await this.driveClient!.readManifest(userId);
+        }
+
+        const currentServerRev = Math.max(
+          Number(row.remote_revision ?? 0),
+          Number(row.base_remote_revision),
+          Number(row.local_revision),
+        );
+        const effectiveRemoteRev = remoteManifest
+          ? Math.max(remoteManifest.manifest.revision, currentServerRev)
+          : currentServerRev;
+        const effectiveRemoteUpdatedAt =
+          remoteManifest?.modifiedTime ??
+          remoteManifest?.manifest.updatedAt ??
+          row.remote_modified_at ??
+          row.last_synced_at ??
+          row.updated_at;
+        const effectiveRemoteSha =
+          remoteManifest?.manifest.sha256 ?? row.remote_sha256;
+
+        const baseRev = Math.max(0, Math.floor(options.baseRemoteRevision ?? 0));
+
+        if (!options.force && effectiveRemoteRev > baseRev) {
+          const decision = decideLwwSyncAction({
+            hasLocalDb: true,
+            localDirty: true,
+            localEntryCount: extracted.entryCount,
+            localUpdatedAt: options.clientUpdatedAt ?? serverTime,
+            baseRemoteRevision: baseRev,
+            localSyncedSha256: null,
+            remoteExists: true,
+            remoteRevision: effectiveRemoteRev,
+            remoteUpdatedAt: effectiveRemoteUpdatedAt,
+            remoteSha256: effectiveRemoteSha,
+          });
+
+          if (decision.winner === "remote") {
+            // Pull latest from Drive into server tenant if Drive is ahead so client can pull it next
+            if (
+              remoteManifest &&
+              remoteManifest.manifest.revision > Number(row.base_remote_revision)
+            ) {
+              await this.pullUnlocked(userId, googleSub, {
+                fileId: "remote",
+                manifest: remoteManifest.manifest,
+                modifiedTime: remoteManifest.modifiedTime,
+              });
+            }
+            const tenant = this.userDbManager.getTenant(userId, googleSub);
+            const remoteEntryCount =
+              remoteManifest?.manifest.entryCount ??
+              getHealthEntryCount(tenant.db);
+            return {
+              winner: "remote",
+              isLwwOverride: true,
+              prevSnapshotSaved: false,
+              revision: effectiveRemoteRev,
+              sha256: effectiveRemoteSha,
+              entryCount: remoteEntryCount,
+              updatedAt: effectiveRemoteUpdatedAt ?? serverTime,
+              serverTime,
+              syncState: this.getStatus(userId),
+              message: "Newer cloud copy available; client will pull and keep a local previous snapshot.",
+            };
+          }
+        }
+
+        const isLwwOverride = !options.force && effectiveRemoteRev > baseRev;
+
+        // Replace server tenant DB, quietly saving local rolling prev.db if overwriting an existing DB
+        const hadExistingDb = this.userDbManager.hasUserDbFile(googleSub);
+        const reopened = await this.userDbManager.replaceUserDatabaseFileUnlocked(
+          userId,
+          googleSub,
+          extracted.dbPath,
+          { savePrevCopy: hadExistingDb },
+        );
+        safeCleanup();
+
+        const snap = createCompressedSnapshot(reopened.db, this.now);
+        const nextRev = Math.max(effectiveRemoteRev, baseRev) + 1;
+        let prevSnapshotSaved = hadExistingDb;
+
+        if (canUseDrive) {
+          const archivedDrive = await this.archiveDrivePrevBestEffort(
+            userId,
+            remoteManifest !== null,
+          );
+          prevSnapshotSaved = prevSnapshotSaved || archivedDrive;
+
+          const manifest: CloudSyncManifest = {
+            version: 1,
+            revision: nextRev,
+            sha256: snap.sha256,
+            sizeBytes: snap.sizeBytes,
+            entryCount: snap.entryCount,
+            updatedAt: snap.createdAt,
+            schemaVersion: snap.schemaVersion,
+          };
+
+          const uploaded = await this.driveClient!.uploadBackupAndManifest(
+            userId,
+            snap.gzBuffer,
+            manifest,
+          );
+
+          const syncState = this.authDb.updateSyncState(
+            userId,
+            {
+              status: "synced",
+              dirty: false,
+              localRevision: nextRev,
+              baseRemoteRevision: nextRev,
+              remoteRevision: nextRev,
+              remoteSha256: snap.sha256,
+              remoteModifiedAt: uploaded.modifiedTime,
+              remoteSizeBytes: snap.sizeBytes,
+              remoteEntryCount: snap.entryCount,
+              lastPushedAt: snap.createdAt,
+              lastSyncedAt: snap.createdAt,
+              conflict: null,
+              lastError: null,
+            },
+            true,
+          );
+
+          return {
+            winner: "local",
+            isLwwOverride,
+            prevSnapshotSaved,
+            revision: nextRev,
+            sha256: snap.sha256,
+            entryCount: snap.entryCount,
+            updatedAt: uploaded.modifiedTime,
+            serverTime,
+            syncState,
+            message: isLwwOverride
+              ? "Synced — newer copy applied"
+              : `Synced ${snap.entryCount} entries (rev ${nextRev}).`,
+          };
+        }
+
+        const syncState = this.authDb.updateSyncState(
+          userId,
+          {
+            status: "synced",
+            dirty: false,
+            localRevision: nextRev,
+            baseRemoteRevision: nextRev,
+            remoteRevision: nextRev,
+            remoteSha256: snap.sha256,
+            remoteModifiedAt: snap.createdAt,
+            remoteSizeBytes: snap.sizeBytes,
+            remoteEntryCount: snap.entryCount,
+            lastPushedAt: snap.createdAt,
+            lastSyncedAt: snap.createdAt,
+            conflict: null,
+            lastError: null,
+          },
+          this.isDriveEnabled(),
+        );
+
+        return {
+          winner: "local",
+          isLwwOverride,
+          prevSnapshotSaved,
+          revision: nextRev,
+          sha256: snap.sha256,
+          entryCount: snap.entryCount,
+          updatedAt: snap.createdAt,
+          serverTime,
+          syncState,
+          message: isLwwOverride
+            ? "Synced — newer copy applied"
+            : `Synced ${snap.entryCount} entries (rev ${nextRev}).`,
+        };
+      } finally {
+        safeCleanup();
+      }
+    });
+  }
+
+  public async downloadPrevSnapshotGz(
+    userId: string,
+    googleSub: string,
+  ): Promise<{ gzBuffer: Buffer; source: "drive" | "server" } | null> {
+    return this.userDbManager.withUserLock(userId, async () => {
+      const tokens = this.authDb.getDecryptedTokens(userId);
+      const canUseDrive =
+        this.isDriveEnabled() &&
+        Boolean(tokens?.refreshToken || tokens?.accessToken) &&
+        hasDriveAppDataScope(tokens?.tokenScopes);
+
+      if (canUseDrive && this.driveClient?.downloadPrevBackupGz) {
+        try {
+          const prev = await this.driveClient.downloadPrevBackupGz(userId);
+          if (prev && prev.data.length > 0) {
+            return { gzBuffer: prev.data, source: "drive" };
+          }
+        } catch {
+          // Fall back to server rolling prev.db if Drive download fails
+        }
+      }
+
+      const prevPath = this.userDbManager.getUserPrevDbPath(googleSub);
+      if (fs.existsSync(prevPath)) {
+        const raw = fs.readFileSync(prevPath);
+        return { gzBuffer: zlib.gzipSync(raw, { level: 6 }), source: "server" };
+      }
+
+      return null;
+    });
+  }
+
+  public async recoverPrevSnapshot(
+    userId: string,
+    googleSub: string,
+  ): Promise<CloudSyncActionResponse> {
+    const prev = await this.downloadPrevSnapshotGz(userId, googleSub);
+    if (!prev) {
+      throw new HttpDomainError(
+        makeNotFoundError(
+          "No previous snapshot available",
+          "There is no rolling previous safety snapshot stored for this account yet.",
+        ),
+      );
+    }
+
+    const res = await this.pushLwwSnapshot(userId, googleSub, prev.gzBuffer, {
+      force: true,
+    });
+    return {
+      action: "recover_prev",
+      syncState: res.syncState ?? this.getStatus(userId),
+      importedEntries: res.entryCount,
+      message: `Recovered previous snapshot (${res.entryCount} entries from ${prev.source}).`,
+    };
   }
 
   public close(): void {

@@ -27,7 +27,6 @@ import {
 import { initializeDatabase } from "./db/connection.js";
 import { UserDbManager } from "./db/userDbManager.js";
 import type { NerModelAdapter } from "./entities/nerExtractor.js";
-import type { RagEmbeddingAdapter } from "./rag/ragEmbeddings.js";
 import { getHealthEntryCount } from "./repositories/entriesRepository.js";
 import { createDeuxCerRouter } from "./router.js";
 import {
@@ -47,8 +46,6 @@ export interface CreateAppOptions {
   now?: () => Date;
   demoDbFactory?: () => DatabaseSync;
   nerAdapter?: NerModelAdapter;
-  embeddingAdapter?: RagEmbeddingAdapter;
-  ollamaFetch?: typeof fetch;
   gdriveFetch?: typeof fetch;
   oauthFetch?: typeof fetch;
   driveFetch?: typeof fetch;
@@ -88,6 +85,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
   const oauthConfig = getGoogleOAuthConfig(options.oauthConfig);
 
   let singleDb: DatabaseSync | null = null;
+  let singleDbPath: string | null = null;
   let authDb: AuthDb | null = null;
   let userDbManager: UserDbManager | null = null;
   let syncManager: SyncManager | null = null;
@@ -104,7 +102,6 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       dataDir,
       now: nowFn,
       nerAdapter: options.nerAdapter,
-      embeddingAdapter: options.embeddingAdapter,
       onJobCompleted: (userId) => {
         const user = authDb?.getUserById(userId);
         if (user && syncManagerRef) {
@@ -143,6 +140,7 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     syncManagerRef = syncManager;
   } else {
     const dbPath = getDbPath(options.dbPath);
+    singleDbPath = dbPath;
     singleDb = initializeDatabase(dbPath);
   }
 
@@ -232,14 +230,16 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
     createDeuxCerRouter({
       authMode,
       db: singleDb ?? undefined,
+      singleDbPath: singleDbPath ?? undefined,
+      onSingleDbReplaced: (nextDb) => {
+        singleDb = nextDb;
+      },
       authDb,
       userDbManager,
       syncManager,
       now: nowFn,
       demoDbFactory: options.demoDbFactory,
       nerAdapter: options.nerAdapter,
-      embeddingAdapter: options.embeddingAdapter,
-      ollamaFetch: options.ollamaFetch,
       gdriveFetch: options.gdriveFetch,
     }),
   );
@@ -249,7 +249,23 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
   const indexHtmlPath = path.join(clientDistDir, "index.html");
 
   if (fs.existsSync(indexHtmlPath)) {
-    app.use(express.static(clientDistDir));
+    app.use(
+      express.static(clientDistDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === "sw.js" ||
+            base === "precache-manifest.json" ||
+            base === "manifest.webmanifest"
+          ) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+          if (base.endsWith(".wasm")) {
+            res.setHeader("Content-Type", "application/wasm");
+          }
+        },
+      }),
+    );
     app.get("/{*splat}", (req: Request, res: Response, next) => {
       if (req.path.startsWith("/api/")) {
         next();

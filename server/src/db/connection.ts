@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { withTransaction } from "../../../shared/sqlDb.js";
 import { applyMigrations } from "./schema.js";
 import { seedBuiltinDefaults } from "./seed.js";
+
+export { withTransaction };
 
 /**
  * Opens a SQLite database via Node's built-in node:sqlite module,
@@ -21,25 +24,6 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
   db.exec("PRAGMA foreign_keys = ON;");
   return db;
-}
-
-/**
- * Executes a synchronous callback inside an explicit SQLite transaction.
- */
-export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN;");
-  try {
-    const result = fn();
-    db.exec("COMMIT;");
-    return result;
-  } catch (err) {
-    try {
-      db.exec("ROLLBACK;");
-    } catch {
-      // Ignore rollback errors if transaction was already closed.
-    }
-    throw err;
-  }
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import {
   DEFAULT_MIN_SAMPLE,
   LOW_CORRELATION_SAMPLE_THRESHOLD,
@@ -369,7 +369,7 @@ function getActiveMood(entry: DashboardEntryRow, moodMode: MoodMode): number {
 // ---------------------------------------------------------------------------
 
 function buildFilterOptions(
-  db: DatabaseSync,
+  db: SqlDb,
   minDate: string | null,
   maxDate: string | null,
 ): { filterOptions: FilterOptions; unmappedMoodCount: number } {
@@ -1118,7 +1118,7 @@ function extractRefSnippet(
 }
 
 function buildJournalReferenceGraph(
-  db: DatabaseSync,
+  db: SqlDb,
   bounds: { minDate: string | null; maxDate: string | null },
   allDates: readonly string[],
   uniqueFilteredDates: ReadonlySet<string>,
@@ -1229,7 +1229,7 @@ function buildJournalReferenceGraph(
 // ---------------------------------------------------------------------------
 
 export function buildDashboardResponse(
-  db: DatabaseSync,
+  db: SqlDb,
   query: DashboardQuery = {},
   now: Date = new Date(),
 ): DashboardResponse {

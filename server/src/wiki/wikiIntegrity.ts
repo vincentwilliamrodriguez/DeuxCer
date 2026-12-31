@@ -1,7 +1,7 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { SqlDb } from "../../../shared/sqlDb.js";
 import type { WikiTargetType } from "../../../shared/types.js";
 
-export function hasWikiTables(db: DatabaseSync): boolean {
+export function hasWikiTables(db: SqlDb): boolean {
   const row = db
     .prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'wiki_pages'",
@@ -11,7 +11,7 @@ export function hasWikiTables(db: DatabaseSync): boolean {
 }
 
 export function getWikiPageIdForTarget(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
 ): number | null {
@@ -29,7 +29,7 @@ export function getWikiPageIdForTarget(
  * cleans up any incoming `wiki_links` referencing `(targetType, targetId)`.
  */
 export function cleanupWikiOnTargetDelete(
-  db: DatabaseSync,
+  db: SqlDb,
   targetType: WikiTargetType,
   targetId: number,
 ): void {
@@ -50,7 +50,7 @@ export function cleanupWikiOnTargetDelete(
  *   timestamped pre-merge snapshot in `wiki_revisions` on target so no writing is lost.
  */
 export function reconcileWikiOnEntityMerge(
-  db: DatabaseSync,
+  db: SqlDb,
   sourceEntityId: number,
   sourceEntityName: string,
   targetEntityId: number,

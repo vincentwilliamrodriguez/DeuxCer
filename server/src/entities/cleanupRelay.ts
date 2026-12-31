@@ -1,5 +1,5 @@
-import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import { randomUuid } from "../../../shared/cryptoUtils.js";
+import { withTransaction, type SqlDb } from "../../../shared/sqlDb.js";
 import {
   CLEANUP_ACTION_TYPES,
   CLEANUP_CONFIDENCE_LEVELS,
@@ -29,8 +29,7 @@ import {
   makeBadRequestError,
   makeConflictError,
   makeNotFoundError,
-} from "../config.js";
-import { withTransaction } from "../db/connection.js";
+} from "../../../shared/errors.js";
 import {
   buildMinimalContextSnippet,
   detectLocalNoiseReason,
@@ -143,7 +142,7 @@ function matchesPriorityTier(
   }
 }
 
-function loadEntitiesWithCounts(db: DatabaseSync): LoadedEntityRow[] {
+function loadEntitiesWithCounts(db: SqlDb): LoadedEntityRow[] {
   const rows = db
     .prepare(
       `SELECT
@@ -186,7 +185,7 @@ function loadEntitiesWithCounts(db: DatabaseSync): LoadedEntityRow[] {
   }));
 }
 
-function loadAliasesMap(db: DatabaseSync): Map<number, string[]> {
+function loadAliasesMap(db: SqlDb): Map<number, string[]> {
   const rows = db
     .prepare("SELECT entity_id, alias_text FROM entity_aliases ORDER BY alias_text ASC")
     .all() as Array<{ entity_id: number; alias_text: string }>;
@@ -201,7 +200,7 @@ function loadAliasesMap(db: DatabaseSync): Map<number, string[]> {
 }
 
 function loadSampleBulletTextByEntity(
-  db: DatabaseSync,
+  db: SqlDb,
   entityIds: readonly number[],
 ): Map<number, string> {
   const out = new Map<number, string>();
@@ -230,7 +229,7 @@ function loadSampleBulletTextByEntity(
  * Generates a prioritized, locally pre-filtered, pre-clustered Entity Cleanup Prompt Relay batch.
  */
 export function buildCleanupBatch(
-  db: DatabaseSync,
+  db: SqlDb,
   options: {
     priorityTier?: CleanupPriorityTier;
     privacyMode?: CleanupPrivacyMode;
@@ -690,7 +689,7 @@ function extractJsonText(raw: string): string {
 }
 
 export function previewCleanupPlan(
-  db: DatabaseSync,
+  db: SqlDb,
   rawJson: string,
 ): CleanupRelayPreviewResponse {
   const errors: string[] = [];
@@ -999,7 +998,7 @@ function parseBatchRecord(row: {
 }
 
 export function applyCleanupPlan(
-  db: DatabaseSync,
+  db: SqlDb,
   req: CleanupRelayApplyRequest,
   now: () => Date = () => new Date(),
 ): CleanupRelayApplyResponse {
@@ -1012,7 +1011,7 @@ export function applyCleanupPlan(
     );
   }
 
-  const batchId = crypto.randomUUID();
+  const batchId = randomUuid();
   const nowIso = now().toISOString();
   const relayMode =
     req.relayMode === "ollama" || req.relayMode === "api" ? req.relayMode : "relay";
@@ -1367,7 +1366,7 @@ export function applyCleanupPlan(
 }
 
 export function listCleanupBatches(
-  db: DatabaseSync,
+  db: SqlDb,
   limit = 20,
 ): CleanupBatchRecord[] {
   const rows = db
@@ -1395,7 +1394,7 @@ export function listCleanupBatches(
  * Transactionally rolls back a previously applied Entity Cleanup batch using its saved snapshot.
  */
 export function undoCleanupBatch(
-  db: DatabaseSync,
+  db: SqlDb,
   batchId: string,
   now: () => Date = () => new Date(),
 ): CleanupBatchUndoResponse {

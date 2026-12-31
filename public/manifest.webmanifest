@@ -1,0 +1,40 @@
+{
+  "id": "/",
+  "name": "DeuxCer — Second Brain & Journal Analytics",
+  "short_name": "DeuxCer",
+  "description": "Offline-first Daylio second brain, journal analytics, personal wiki, and glass-box RAG prompt generator.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "theme_color": "#0b120e",
+  "background_color": "#0b120e",
+  "categories": ["lifestyle", "productivity", "personalization"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
