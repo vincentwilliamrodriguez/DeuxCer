@@ -22,6 +22,7 @@ export interface TaskRowProps {
   onComplete: (task: TaskRecord) => void;
   onUncomplete?: (task: TaskRecord) => void;
   onOpenDetail: (task: TaskRecord) => void;
+  onOpenProjectDetail?: (projectId: number) => void;
   onQuickUpdate?: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onAddSubtaskQuickCapture?: (parentTask: TaskRecord) => void;
 }
@@ -45,6 +46,7 @@ export function TaskRow({
   onComplete,
   onUncomplete,
   onOpenDetail,
+  onOpenProjectDetail,
   onQuickUpdate,
   onAddSubtaskQuickCapture,
 }: TaskRowProps) {
@@ -163,22 +165,47 @@ export function TaskRow({
 
           {hasMeta && (
             <div className="dc-task-meta-inline">
-              {showProject && projectDisplay && (
-                <span className="dc-task-meta-item dc-task-meta-project">
-                  {task.projectEmoji ? (
-                    <span className="dc-project-emoji" aria-hidden="true">
-                      {task.projectEmoji}
-                    </span>
-                  ) : (
-                    <span
-                      className="dc-task-color-dot"
-                      style={{ background: task.projectColorHex ?? "#10b981" }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>{projectDisplay}</span>
-                </span>
-              )}
+              {showProject && projectDisplay &&
+                (onOpenProjectDetail && task.effectiveProjectId ? (
+                  <button
+                    type="button"
+                    className="dc-task-meta-item dc-task-meta-project dc-task-project-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenProjectDetail(task.effectiveProjectId!);
+                    }}
+                    title={`Open ${task.projectName || projectDisplay}`}
+                    data-testid={`task-project-btn-${task.id}`}
+                  >
+                    {task.projectEmoji ? (
+                      <span className="dc-project-emoji" aria-hidden="true">
+                        {task.projectEmoji}
+                      </span>
+                    ) : (
+                      <span
+                        className="dc-task-color-dot"
+                        style={{ background: task.projectColorHex ?? "#10b981" }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{projectDisplay}</span>
+                  </button>
+                ) : (
+                  <span className="dc-task-meta-item dc-task-meta-project">
+                    {task.projectEmoji ? (
+                      <span className="dc-project-emoji" aria-hidden="true">
+                        {task.projectEmoji}
+                      </span>
+                    ) : (
+                      <span
+                        className="dc-task-color-dot"
+                        style={{ background: task.projectColorHex ?? "#10b981" }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{projectDisplay}</span>
+                  </span>
+                ))}
 
               {task.taskType !== "general" && (
                 <span className="dc-task-meta-item">

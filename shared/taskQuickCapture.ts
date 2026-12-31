@@ -25,6 +25,7 @@ export interface QuickCaptureProjectCandidate {
   name: string;
   code: string;
   status?: string;
+  defaultPriority?: TaskPriority;
   updatedAt?: string;
 }
 

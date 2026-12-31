@@ -341,17 +341,25 @@ export function QuickCaptureFab({
 
     const tokens: string[] = [];
     if (initialPreset) {
+      let presetProjDefaultPrio: TaskPriority | null = null;
       if (initialPreset.projectId) {
         const proj = activeProjectsRef.current.find(
           (p) => p.id === initialPreset.projectId,
         );
-        if (proj) tokens.push(formatProjectToken(proj));
+        if (proj) {
+          tokens.push(formatProjectToken(proj));
+          if (proj.defaultPriority && proj.defaultPriority !== "none") {
+            presetProjDefaultPrio = proj.defaultPriority;
+          }
+        }
       }
       if (initialPreset.parentTask) {
         tokens.push(formatParentToken(initialPreset.parentTask.title));
       }
       if (initialPreset.priority && initialPreset.priority !== "none") {
         tokens.push(`!${initialPreset.priority}`);
+      } else if (presetProjDefaultPrio) {
+        tokens.push(`!${presetProjDefaultPrio}`);
       }
       if (initialPreset.taskType && initialPreset.taskType !== "general") {
         tokens.push(`#${initialPreset.taskType}`);
@@ -469,13 +477,27 @@ export function QuickCaptureFab({
       | "taskType"
       | "effort",
     replacement: string | null,
+    selectedProjectDefaultPriority?: TaskPriority,
   ) => {
-    const next = upsertQuickCaptureToken(
+    let next = upsertQuickCaptureToken(
       rawText,
       kind,
       replacement,
       parseOptions,
     );
+    if (
+      kind === "project" &&
+      selectedProjectDefaultPriority &&
+      selectedProjectDefaultPriority !== "none" &&
+      parsed.priority === null
+    ) {
+      next = upsertQuickCaptureToken(
+        next,
+        "priority",
+        `!${selectedProjectDefaultPriority}`,
+        parseOptions,
+      );
+    }
     setRawText(next);
     setActivePicker(null);
     setError(null);
@@ -496,8 +518,24 @@ export function QuickCaptureFab({
     const after = rawText.slice(autocomplete.matchEnd);
     const trailing = after.length > 0 && !after.startsWith(" ") ? ` ${after}` : after;
     const inserted = `${opt.token}${trailing.length === 0 ? " " : ""}`;
-    const next = `${before}${inserted}${trailing}`;
-    const nextCaret = before.length + opt.token.length + (trailing.length === 0 ? 1 : 0);
+    let next = `${before}${inserted}${trailing}`;
+    let nextCaret = before.length + opt.token.length + (trailing.length === 0 ? 1 : 0);
+
+    if (autocomplete.kind === "project" && parsed.priority === null) {
+      const projId = opt.key.startsWith("proj-") ? Number(opt.key.slice(5)) : NaN;
+      const proj = Number.isFinite(projId)
+        ? activeProjects.find((p) => p.id === projId)
+        : undefined;
+      if (proj?.defaultPriority && proj.defaultPriority !== "none") {
+        next = upsertQuickCaptureToken(
+          next,
+          "priority",
+          `!${proj.defaultPriority}`,
+          parseOptions,
+        );
+      }
+    }
+
     setRawText(next);
     setAcDismissed(false);
     setError(null);
@@ -505,8 +543,9 @@ export function QuickCaptureFab({
       const el = inputRef.current;
       if (el) {
         el.focus();
-        el.setSelectionRange(nextCaret, nextCaret);
-        setCaretPos(nextCaret);
+        const safeCaret = Math.min(nextCaret, next.length);
+        el.setSelectionRange(safeCaret, safeCaret);
+        setCaretPos(safeCaret);
       }
     });
   };
@@ -653,7 +692,12 @@ export function QuickCaptureFab({
             emoji: p.emoji || undefined,
             colorDot: !p.emoji ? p.colorHex || "#10b981" : undefined,
             isSelected: parsed.projectId === p.id,
-            onSelect: () => updateToken("project", formatProjectToken(p)),
+            onSelect: () =>
+              updateToken(
+                "project",
+                formatProjectToken(p),
+                p.defaultPriority,
+              ),
           })),
         ],
       };
@@ -693,8 +737,16 @@ export function QuickCaptureFab({
           stars: TASK_PRIORITY_ASTERISKS[p] || undefined,
           starClass: `is-prio-${p}`,
           isSelected: (parsed.priority ?? "none") === p,
-          onSelect: () =>
-            updateToken("priority", p === "none" ? null : `!${p}`),
+          onSelect: () => {
+            const hasProjDefault = Boolean(
+              effectiveProject?.defaultPriority &&
+                effectiveProject.defaultPriority !== "none",
+            );
+            updateToken(
+              "priority",
+              p === "none" ? (hasProjDefault ? "!none" : null) : `!${p}`,
+            );
+          },
         })),
       };
     }
@@ -970,15 +1022,18 @@ export function QuickCaptureFab({
                   onClick={() => toggleChipPicker("date")}
                   data-testid="qc-chip-date"
                 >
-                  <span>{dateChipLabel}</span> ▾
+                  <span className="dc-qc-chip-label">{dateChipLabel}</span>
+                  <span className="dc-qc-chip-caret" aria-hidden="true">▾</span>
                 </button>
                 <button
                   type="button"
                   className={`dc-chip dc-qc-chip${activePicker === "project" || effectiveProject ? " is-active" : ""}`}
                   onClick={() => toggleChipPicker("project")}
+                  title={effectiveProject ? (effectiveProject.code || effectiveProject.name) : "Project"}
                   data-testid="qc-chip-project"
                 >
-                  <span>{projectChipLabel}</span> ▾
+                  <span className="dc-qc-chip-label">{projectChipLabel}</span>
+                  <span className="dc-qc-chip-caret" aria-hidden="true">▾</span>
                 </button>
                 <button
                   type="button"
@@ -986,7 +1041,8 @@ export function QuickCaptureFab({
                   onClick={() => toggleChipPicker("parent")}
                   data-testid="qc-chip-parent"
                 >
-                  <span>{parentChipLabel}</span> ▾
+                  <span className="dc-qc-chip-label">{parentChipLabel}</span>
+                  <span className="dc-qc-chip-caret" aria-hidden="true">▾</span>
                 </button>
                 <button
                   type="button"
@@ -995,15 +1051,15 @@ export function QuickCaptureFab({
                   data-testid="qc-chip-priority"
                 >
                   <span
-                    className={
+                    className={`dc-qc-chip-label${
                       parsed.priority && parsed.priority !== "none"
-                        ? `dc-prio-stars is-prio-${parsed.priority}`
-                        : undefined
-                    }
+                        ? ` dc-prio-stars is-prio-${parsed.priority}`
+                        : ""
+                    }`}
                   >
                     {priorityChipLabel}
-                  </span>{" "}
-                  ▾
+                  </span>
+                  <span className="dc-qc-chip-caret" aria-hidden="true">▾</span>
                 </button>
                 <button
                   type="button"
@@ -1011,7 +1067,8 @@ export function QuickCaptureFab({
                   onClick={() => toggleChipPicker("type")}
                   data-testid="qc-chip-type"
                 >
-                  <span>{typeChipLabel}</span> ▾
+                  <span className="dc-qc-chip-label">{typeChipLabel}</span>
+                  <span className="dc-qc-chip-caret" aria-hidden="true">▾</span>
                 </button>
                 <button
                   type="button"
@@ -1019,7 +1076,8 @@ export function QuickCaptureFab({
                   onClick={() => toggleChipPicker("effort")}
                   data-testid="qc-chip-effort"
                 >
-                  <span>{effortChipLabel}</span> ▾
+                  <span className="dc-qc-chip-label">{effortChipLabel}</span>
+                  <span className="dc-qc-chip-caret" aria-hidden="true">▾</span>
                 </button>
               </div>
 

@@ -365,6 +365,45 @@ export function DeuxCerModule({ initialMode }: DeuxCerModuleProps) {
       const browserOffline =
         typeof navigator !== "undefined" && navigator.onLine === false;
 
+      // Instant local-first boot: if this device already holds a cached OPFS DB
+      // for the user, render local tasks immediately while auth & cloud sync run
+      // asynchronously in the background.
+      if (!explicitDemoParam) {
+        const cached = localEngine.getCachedProfile();
+        if (cached.hasLocalDb && (!cached.authRequired || Boolean(cached.user))) {
+          const fastLocal = await localEngine.bootLocalFromCache();
+          if (cancelled) return;
+          if (fastLocal.ready && fastLocal.offlineAuthMe) {
+            setAuth(fastLocal.offlineAuthMe);
+            setCloudSync(fastLocal.offlineAuthMe.cloudSync);
+            setMode("live");
+            setAuthReady(true);
+
+            if (!browserOffline) {
+              void (async () => {
+                try {
+                  const me = await fetchAuthMe();
+                  if (cancelled) return;
+                  await localEngine.bootstrap({ authMe: me, offlineBoot: false });
+                  if (cancelled) return;
+                  setAuth(me);
+                  setCloudSync(me.cloudSync);
+                  if (me.authRequired && !me.authenticated) {
+                    const st = localEngine.getStatus();
+                    if (!st.dirty || st.pendingEditCount === 0) {
+                      setMode("demo");
+                    }
+                  }
+                } catch {
+                  // Network unreachable — keep showing local OPFS state seamlessly
+                }
+              })();
+            }
+            return;
+          }
+        }
+      }
+
       if (!browserOffline) {
         try {
           const me = await fetchAuthMe();

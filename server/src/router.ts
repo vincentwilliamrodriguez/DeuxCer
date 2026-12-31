@@ -2991,6 +2991,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const dateTo = firstQueryString(req.query.dateTo);
         const q = firstQueryString(req.query.q);
         const localToday = firstQueryString(req.query.localToday);
+        const completedDate = firstQueryString(req.query.completedDate);
 
         sendOk(
           res,
@@ -3006,6 +3007,7 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
               dateTo: dateTo || undefined,
               q: q || undefined,
               localToday: localToday || undefined,
+              completedDate: completedDate || undefined,
             },
             nowFn,
           ),

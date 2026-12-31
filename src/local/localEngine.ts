@@ -466,6 +466,58 @@ class LocalFirstEngine {
   }
 
   /**
+   * Immediately boots the OPFS SQLite-WASM worker from cached profile data
+   * with zero network requests so local tasks render at 0 ms on reopen.
+   */
+  public async bootLocalFromCache(): Promise<{
+    ready: boolean;
+    offlineAuthMe: AuthMeResponse | null;
+  }> {
+    this.isOnline = getBrowserOnlineStatus();
+    this.cache = readOfflineCache();
+    const canBoot =
+      this.cache.hasLocalDb &&
+      (!this.cache.authRequired || Boolean(this.cache.user));
+    if (!canBoot) {
+      return { ready: false, offlineAuthMe: null };
+    }
+
+    const opfsOk = await this.ensureWorkerInitialized();
+    if (!opfsOk) {
+      return { ready: false, offlineAuthMe: null };
+    }
+
+    const syntheticAuth: AuthMeResponse = {
+      authenticated: true,
+      authRequired: this.cache.authRequired,
+      googleOAuthConfigured: this.cache.googleOAuthConfigured,
+      user: this.cache.user,
+      cloudSync: this.cache.authRequired
+        ? {
+            status: this.cache.dirty ? "dirty" : "synced",
+            enabled: true,
+            dirty: this.cache.dirty,
+            pendingChanges: this.cache.dirty,
+            lastSyncedAt: this.cache.lastSyncedAt,
+            lastPulledAt: this.cache.lastSyncedAt,
+            lastPushedAt: this.cache.lastSyncedAt,
+            localRevision:
+              this.cache.baseRemoteRevision + (this.cache.dirty ? 1 : 0),
+            remoteRevision: this.cache.baseRemoteRevision || null,
+            remoteModifiedAt: this.cache.lastSyncedAt,
+            remoteSizeBytes: null,
+            conflict: null,
+            lastError: null,
+          }
+        : null,
+      legacyLocalDbAvailable: false,
+      localDevHandoffAvailable: false,
+    };
+    this.emitStatus();
+    return { ready: true, offlineAuthMe: syntheticAuth };
+  }
+
+  /**
    * Boots the local-first OPFS SQLite-WASM engine after `/api/auth/me`
    * (or from cached offline profile when launching in Airplane Mode).
    */
@@ -589,6 +641,12 @@ class LocalFirstEngine {
       };
     }
 
+    const hadLocalDbForSameUser =
+      this.cache.hasLocalDb &&
+      (!this.cache.userId ||
+        !activeUserId ||
+        this.cache.userId === activeUserId);
+
     // Strict tenant isolation in OPFS: if a different Google user signed in on
     // the same browser, wipe the previous user's OPFS DB before pulling theirs.
     if (
@@ -622,10 +680,15 @@ class LocalFirstEngine {
       });
     }
 
-    // Initial LWW synchronization with server/Drive so fresh contexts pull
-    // existing data and offline-edited devices reconcile seamlessly.
+    // When this browser already has a cached OPFS DB for the current user,
+    // render local data immediately and reconcile with cloud in the background.
+    // Fresh contexts / switched accounts still wait for the initial pull.
     if (this.isOnline) {
-      await this.syncNow({ trigger: "boot" });
+      if (hadLocalDbForSameUser) {
+        void this.syncNow({ trigger: "boot" });
+      } else {
+        await this.syncNow({ trigger: "boot" });
+      }
     }
 
     return {

@@ -57,6 +57,7 @@ describe("ingestion and migrations", () => {
         "006_remove_semantic_and_ollama",
         "007_tasks_module",
         "007b_task_project_emoji",
+        "007c_task_project_default_priority",
       ]);
 
       const row = db

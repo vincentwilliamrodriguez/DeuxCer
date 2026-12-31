@@ -1792,8 +1792,27 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.getByTestId("mode-demo").click();
     await expect(page.getByTestId("overdue-banner")).toBeVisible();
     await expect(page.getByTestId("assessments-countdown-strip")).toBeVisible();
-    // Unified Today shows Completed today directly below Active (no Active/Done subtab)
+    // Unified Today shows Completed today directly below Active with selectable date picker
     await expect(page.getByTestId("today-done-list")).toBeVisible();
+    await page.getByTestId("completed-date-trigger").click();
+    await expect(page.getByTestId("task-date-popover")).toBeVisible();
+    await expect(page.getByTestId("date-popover-yesterday")).toBeVisible();
+    await expect(page.getByTestId("date-popover-last-week")).toBeVisible();
+    await expect(page.getByTestId("date-popover-tomorrow")).toHaveCount(0);
+    await expect(page.getByTestId("date-popover-clear")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    // Clicking a main task's project indicator inside "Scheduled for today" opens ProjectDetailDrawer without switching tabs
+    await page
+      .getByTestId("today-active-list")
+      .locator('[data-testid^="task-project-btn-"]')
+      .first()
+      .click();
+    await expect(page.getByTestId("project-detail-drawer")).toBeVisible();
+    await expect(page.getByTestId("tab-today")).toHaveAttribute("aria-selected", "true");
+    await page.getByTestId("project-drawer-close").click();
+    await expect(page.getByTestId("project-detail-drawer")).toBeHidden();
+
     // Subtasks are expanded by default on Today
     await expect(page.locator('[data-testid^="task-subtasks-list-"]').first()).toBeVisible();
     // Toggle subtasks closed then open again
@@ -1828,12 +1847,15 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.getByTestId("toggle-archived-projects").click();
     await expect(page.getByTestId("projects-sidebar")).toContainText("App Development");
 
-    // Deep-link ?tab=projects&mode=demo auto-selects first active project (NOT "No Project")
+    // Deep-link ?tab=projects&mode=demo renders clean directory grid; clicking a card opens ProjectDetailDrawer
     await page.goto(`${baseUrl}?tab=projects&mode=demo`);
-    await expect(page.getByTestId("project-detail-pane")).toContainText(
+    await expect(page.getByTestId("project-detail-drawer")).toHaveCount(0);
+    await page.locator('[data-testid^="project-card-"]').first().click();
+    await expect(page.getByTestId("project-detail-drawer")).toBeVisible();
+    await expect(page.getByTestId("project-detail-drawer")).toContainText(
       /Data Structures|Applied Statistics|DeuxCer|Health/i,
     );
-    await expect(page.locator(".dc-project-detail-title")).not.toHaveText("No Project");
+    await page.getByTestId("project-drawer-close").click();
 
     // Switch to Journal -> verify ZERO task controls or Quick Capture FAB
     await page.getByTestId("workspace-journal").click();
@@ -1872,21 +1894,34 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await expect(page.getByTestId("projects-sidebar")).toContainText("Spring 2027");
 
     await page.getByTestId("new-project-btn").click();
+    await expect(page.getByTestId("project-detail-drawer")).toBeVisible();
     await page.getByTestId("project-name-input").fill("Networking 1");
     await page.getByTestId("project-code-input").fill("CIT 2201");
     await page.getByTestId("project-term-select").click();
     await page.getByRole("option", { name: "Spring 2027" }).click();
     await page.getByTestId("project-submit-btn").click();
-    await expect(page.getByTestId("project-detail-pane")).toContainText("Networking 1");
+    await expect(page.getByTestId("project-detail-drawer")).toContainText("Networking 1");
 
-    // 1a. Spaced project code inserts quoted @"CIT 2201" via + Add Task, AND manual @CIT 2201 keeps title clean
+    // 1a-i. Edit project in-place replaces drawer with Back arrow & sets default priority to High
+    await page.getByTestId("edit-project-btn").click();
+    await expect(page.getByTestId("project-drawer-back-btn")).toBeVisible();
+    await expect(page.getByTestId("project-drawer-close")).toHaveCount(0);
+    await page.getByTestId("project-default-priority-select").click();
+    await page.getByRole("option", { name: /High/i }).click();
+    await expect(page.getByTestId("project-autosave-status")).toContainText("Saved");
+    await page.getByTestId("project-drawer-back-btn").click();
+    await expect(page.getByTestId("project-detail-default-priority")).toContainText("***");
+
+    // 1a-ii. Spaced project code inserts quoted @"CIT 2201" + default !high via + Add Task, manual @CIT 2201 keeps title clean & allows override
     await page.getByTestId("project-add-task-btn").click();
-    await expect(page.getByTestId("quick-capture-input")).toHaveValue(' @"CIT 2201"');
+    await expect(page.getByTestId("quick-capture-input")).toHaveValue(' @"CIT 2201" !high');
     await page.getByTestId("quick-capture-input").fill("Testing @CIT 2201");
     await expect(page.getByTestId("qc-chip-project")).toContainText("CIT 2201");
     await page.getByTestId("quick-capture-submit").click();
     await expect(page.getByTestId("project-task-list")).toContainText("Testing");
+    await expect(page.getByTestId("project-task-list")).toContainText("***");
     await expect(page.getByTestId("project-task-list")).not.toContainText("Testing 2201");
+    await page.getByTestId("project-drawer-close").click();
 
     await page.getByTestId("new-project-btn").click();
     await page.getByTestId("project-name-input").fill("Operating Systems");
@@ -1898,8 +1933,8 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.getByTestId("project-term-select").click();
     await page.getByRole("option", { name: "Spring 2027" }).click();
     await page.getByTestId("project-submit-btn").click();
-    await expect(page.getByTestId("project-detail-pane")).toContainText("Operating Systems");
-    await expect(page.getByTestId("project-detail-pane")).toContainText("💻");
+    await expect(page.getByTestId("project-detail-drawer")).toContainText("Operating Systems");
+    await expect(page.getByTestId("project-detail-drawer")).toContainText("💻");
 
     // 1b. Contextual "+ Add Task" inside Project opens Quick Capture pre-filled with @CS301 and cursor before @
     await page.getByTestId("project-add-task-btn").click();
@@ -1908,6 +1943,7 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     const caretPos = await projQcInput.evaluate((el) => (el as HTMLInputElement).selectionStart);
     expect(caretPos).toBe(0);
     await page.keyboard.press("Escape");
+    await page.getByTestId("project-drawer-close").click();
 
     // 2. Return to Today and capture a recurring Assessment via circular + Quick Capture FAB
     await page.getByTestId("tab-today").click();
@@ -2063,6 +2099,14 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await expect(page.getByTestId("drawer-autosave-status")).toContainText("Saved");
     await page.getByTestId("task-drawer-close").click();
     await page.getByTestId("tab-today").click();
+    await expect(page.getByTestId("today-done-list")).toContainText("Draft lab notes");
+
+    // 6b. Switch Completed date picker to Yesterday -> shows empty note, switch back to Today
+    await page.getByTestId("completed-date-trigger").click();
+    await page.getByTestId("date-popover-yesterday").click();
+    await expect(page.getByTestId("completed-empty-note")).toContainText(/yesterday/i);
+    await page.getByTestId("completed-date-trigger").click();
+    await page.getByTestId("date-popover-today").click();
     await expect(page.getByTestId("today-done-list")).toContainText("Draft lab notes");
 
     // 7. Inline calendar popover on Today task date

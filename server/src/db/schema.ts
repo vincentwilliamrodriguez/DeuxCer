@@ -11,6 +11,7 @@ import {
   SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
   SCHEMA_VERSION_PHASE6_TASKS,
   SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+  SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY,
 } from "../../../shared/constants.js";
 import { countWords } from "../../../shared/moodMath.js";
 
@@ -575,6 +576,24 @@ function ensureTaskProjectEmojiColumn(db: SqlDb): void {
   }
 }
 
+function ensureTaskProjectDefaultPriorityColumn(db: SqlDb): void {
+  const table = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_projects'",
+    )
+    .get();
+  if (!table) return;
+  const cols = db
+    .prepare("PRAGMA table_info(task_projects)")
+    .all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("default_priority")) {
+    db.exec(
+      "ALTER TABLE task_projects ADD COLUMN default_priority TEXT NOT NULL DEFAULT 'none' CHECK(default_priority IN ('urgent','high','medium','low','none'));",
+    );
+  }
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: SCHEMA_VERSION_PHASE1,
@@ -622,6 +641,11 @@ export const MIGRATIONS: readonly Migration[] = [
     version: SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
     sql: "-- Handled idempotently in afterSql so pre-existing columns never fail.",
     afterSql: ensureTaskProjectEmojiColumn,
+  },
+  {
+    version: SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY,
+    sql: "-- Handled idempotently in afterSql so pre-existing columns never fail.",
+    afterSql: ensureTaskProjectDefaultPriorityColumn,
   },
 ];
 
@@ -675,6 +699,7 @@ export function applyMigrations(
   // task_projects.emoji exist on DBs initialized with an earlier build.
   ensureTaskCompletionUndoColumns(db);
   ensureTaskProjectEmojiColumn(db);
+  ensureTaskProjectDefaultPriorityColumn(db);
 
   return newlyApplied;
 }

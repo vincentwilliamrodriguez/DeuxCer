@@ -37,6 +37,7 @@ export interface TasksUpcomingViewProps {
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
+  onOpenProjectDetail: (projectId: number) => void;
   onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
   onOpenQuickCaptureWithPreset: (preset: {
@@ -59,6 +60,7 @@ export function TasksUpcomingView({
   onCompleteTask,
   onUncompleteTask,
   onOpenTaskDetail,
+  onOpenProjectDetail,
   onQuickUpdateTask,
   onAddSubtaskQuickCapture,
   onOpenQuickCaptureWithPreset,
@@ -285,6 +287,7 @@ export function TasksUpcomingView({
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
+                  onOpenProjectDetail={onOpenProjectDetail}
                   onQuickUpdate={onQuickUpdateTask}
                   onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                 />
@@ -309,6 +312,7 @@ export function TasksUpcomingView({
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
+                  onOpenProjectDetail={onOpenProjectDetail}
                   onQuickUpdate={onQuickUpdateTask}
                   onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                 />
@@ -391,6 +395,7 @@ export function TasksUpcomingView({
                       onComplete={onCompleteTask}
                       onUncomplete={onUncompleteTask}
                       onOpenDetail={onOpenTaskDetail}
+                      onOpenProjectDetail={onOpenProjectDetail}
                       onQuickUpdate={onQuickUpdateTask}
                       onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                     />

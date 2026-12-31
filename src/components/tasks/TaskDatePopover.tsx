@@ -8,6 +8,7 @@ export interface TaskDatePopoverProps {
   value: string | null;
   localToday: string;
   label: string;
+  mode?: "schedule" | "past";
   onSelect: (isoDate: string | null) => void;
   onClose: () => void;
 }
@@ -47,6 +48,7 @@ export function TaskDatePopover({
   value,
   localToday,
   label,
+  mode = "schedule",
   onSelect,
   onClose,
 }: TaskDatePopoverProps) {
@@ -126,6 +128,8 @@ export function TaskDatePopover({
 
   const localTomorrow = useMemo(() => addDaysIso(localToday, 1), [localToday]);
   const nextWeek = useMemo(() => addDaysIso(localToday, 7), [localToday]);
+  const localYesterday = useMemo(() => addDaysIso(localToday, -1), [localToday]);
+  const lastWeek = useMemo(() => addDaysIso(localToday, -7), [localToday]);
 
   const calendarCells = useMemo(() => {
     const firstDayWeekday = new Date(Date.UTC(view.year, view.month, 1)).getUTCDay();
@@ -166,39 +170,72 @@ export function TaskDatePopover({
     >
       <div className="dc-date-popover-title">{label}</div>
 
-      <div className="dc-date-popover-shortcuts">
-        <button
-          type="button"
-          className={`dc-date-shortcut-btn${value === localToday ? " is-active" : ""}`}
-          onClick={() => handlePick(localToday)}
-          data-testid="date-popover-today"
-        >
-          Today
-        </button>
-        <button
-          type="button"
-          className={`dc-date-shortcut-btn${value === localTomorrow ? " is-active" : ""}`}
-          onClick={() => handlePick(localTomorrow)}
-          data-testid="date-popover-tomorrow"
-        >
-          Tomorrow
-        </button>
-        <button
-          type="button"
-          className={`dc-date-shortcut-btn${value === nextWeek ? " is-active" : ""}`}
-          onClick={() => handlePick(nextWeek)}
-          data-testid="date-popover-next-week"
-        >
-          +7d
-        </button>
-        <button
-          type="button"
-          className={`dc-date-shortcut-btn${value === null ? " is-active" : ""}`}
-          onClick={() => handlePick(null)}
-          data-testid="date-popover-clear"
-        >
-          Clear
-        </button>
+      <div
+        className={`dc-date-popover-shortcuts${mode === "past" ? " is-past" : ""}`}
+      >
+        {mode === "past" ? (
+          <>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === localToday ? " is-active" : ""}`}
+              onClick={() => handlePick(localToday)}
+              data-testid="date-popover-today"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === localYesterday ? " is-active" : ""}`}
+              onClick={() => handlePick(localYesterday)}
+              data-testid="date-popover-yesterday"
+            >
+              Yesterday
+            </button>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === lastWeek ? " is-active" : ""}`}
+              onClick={() => handlePick(lastWeek)}
+              data-testid="date-popover-last-week"
+            >
+              -7d
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === localToday ? " is-active" : ""}`}
+              onClick={() => handlePick(localToday)}
+              data-testid="date-popover-today"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === localTomorrow ? " is-active" : ""}`}
+              onClick={() => handlePick(localTomorrow)}
+              data-testid="date-popover-tomorrow"
+            >
+              Tomorrow
+            </button>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === nextWeek ? " is-active" : ""}`}
+              onClick={() => handlePick(nextWeek)}
+              data-testid="date-popover-next-week"
+            >
+              +7d
+            </button>
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${value === null ? " is-active" : ""}`}
+              onClick={() => handlePick(null)}
+              data-testid="date-popover-clear"
+            >
+              Clear
+            </button>
+          </>
+        )}
       </div>
 
       <div className="dc-date-popover-head">

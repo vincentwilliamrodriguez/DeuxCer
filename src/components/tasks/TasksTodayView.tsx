@@ -1,9 +1,10 @@
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
   TASK_TYPE_LABELS,
 } from "../../../shared/constants.js";
+import { addDaysIso } from "../../../shared/taskRecurrence.js";
 import type {
   TaskCompletionRecord,
   TaskRecord,
@@ -16,10 +17,13 @@ import {
   formatTimeFromIso,
 } from "../../utils/taskDates.js";
 import { Icon } from "../Icon.js";
+import { TaskDatePopover } from "./TaskDatePopover.js";
 import { TaskRow } from "./TaskRow.js";
 
 export interface TasksTodayViewProps {
   localToday: string;
+  completedDate: string;
+  onCompletedDateChange: (nextDate: string) => void;
   activeTasks: TaskRecord[];
   overdueTasks: TaskRecord[];
   doneCompletions: TaskCompletionRecord[];
@@ -32,6 +36,7 @@ export interface TasksTodayViewProps {
   onUncompleteTask: (task: TaskRecord) => void;
   onUndoCompletion: (completion: TaskCompletionRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
+  onOpenProjectDetail: (projectId: number) => void;
   onOpenAssessmentById: (taskId: number) => void;
   onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
@@ -54,6 +59,8 @@ type DoneGroup =
 
 export function TasksTodayView({
   localToday,
+  completedDate,
+  onCompletedDateChange,
   activeTasks,
   overdueTasks,
   doneCompletions,
@@ -66,11 +73,24 @@ export function TasksTodayView({
   onUncompleteTask,
   onUndoCompletion,
   onOpenTaskDetail,
+  onOpenProjectDetail,
   onOpenAssessmentById,
   onQuickUpdateTask,
   onAddSubtaskQuickCapture,
   onOpenQuickCapture,
 }: TasksTodayViewProps) {
+  const completedDateBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [completedPickerAnchor, setCompletedPickerAnchor] =
+    useState<HTMLElement | null>(null);
+
+  const localYesterday = useMemo(() => addDaysIso(localToday, -1), [localToday]);
+  const completedDateLabel =
+    completedDate === localToday
+      ? "today"
+      : completedDate === localYesterday
+        ? "yesterday"
+        : formatTaskDateLabel(completedDate, localToday) || completedDate;
+
   const activeCount = activeTasks.length + overdueTasks.length;
   const doneCount = doneCompletions.length;
 
@@ -273,6 +293,7 @@ export function TasksTodayView({
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
+                  onOpenProjectDetail={onOpenProjectDetail}
                   onQuickUpdate={onQuickUpdateTask}
                   onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                 />
@@ -302,6 +323,7 @@ export function TasksTodayView({
                     onComplete={onCompleteTask}
                     onUncomplete={onUncompleteTask}
                     onOpenDetail={onOpenTaskDetail}
+                    onOpenProjectDetail={onOpenProjectDetail}
                     onQuickUpdate={onQuickUpdateTask}
                     onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
                   />
@@ -348,16 +370,33 @@ export function TasksTodayView({
           ) : null}
         </div>
 
-        {doneCompletions.length > 0 && (
-          <div
-            className="dc-tasks-group dc-today-done-section"
-            data-testid="today-done-list"
-          >
-            <div className="dc-tasks-group-head">
-              <span>Completed today</span>
-              <span className="dc-mono">{doneCompletions.length}</span>
-            </div>
+        <div
+          className="dc-tasks-group dc-today-done-section"
+          data-testid="today-done-list"
+        >
+          <div className="dc-tasks-group-head">
+            <span className="dc-completed-head-wrap">
+              <span>Completed</span>
+              <button
+                ref={completedDateBtnRef}
+                type="button"
+                className="dc-completed-date-trigger"
+                aria-label={`Change completed tasks date (currently ${completedDateLabel})`}
+                aria-expanded={Boolean(completedPickerAnchor)}
+                onClick={(e) => {
+                  const btn = e.currentTarget;
+                  setCompletedPickerAnchor((prev) => (prev ? null : btn));
+                }}
+                data-testid="completed-date-trigger"
+              >
+                <span>{completedDateLabel}</span>
+                <Icon name="chevronDown" size={12} />
+              </button>
+            </span>
+            <span className="dc-mono">{doneCompletions.length}</span>
+          </div>
 
+          {doneCompletions.length > 0 ? (
             <div className="dc-task-list">
               {doneGroups.map((group) => {
                 const renderDoneSubtasks = (subs: TaskCompletionRecord[]) => (
@@ -461,26 +500,38 @@ export function TasksTodayView({
                           </div>
                           {parentProjLabel && (
                             <div className="dc-task-meta-inline">
-                              <span className="dc-task-meta-item dc-task-meta-project">
-                                {parent.projectEmoji ? (
-                                  <span
-                                    className="dc-project-emoji"
-                                    aria-hidden="true"
-                                  >
-                                    {parent.projectEmoji}
-                                  </span>
-                                ) : (
-                                  <span
-                                    className="dc-task-color-dot"
-                                    style={{
-                                      background:
-                                        parent.projectColorHex ?? "#10b981",
-                                    }}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span>{parentProjLabel}</span>
-                              </span>
+                              {parent.effectiveProjectId ? (
+                                <button
+                                  type="button"
+                                  className="dc-task-meta-item dc-task-meta-project dc-task-project-btn"
+                                  onClick={() =>
+                                    onOpenProjectDetail(parent.effectiveProjectId!)
+                                  }
+                                >
+                                  {parent.projectEmoji ? (
+                                    <span
+                                      className="dc-project-emoji"
+                                      aria-hidden="true"
+                                    >
+                                      {parent.projectEmoji}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="dc-task-color-dot"
+                                      style={{
+                                        background:
+                                          parent.projectColorHex ?? "#10b981",
+                                      }}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <span>{parentProjLabel}</span>
+                                </button>
+                              ) : (
+                                <span className="dc-task-meta-item dc-task-meta-project">
+                                  <span>{parentProjLabel}</span>
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -548,19 +599,38 @@ export function TasksTodayView({
                           )}
                         </div>
                         <div className="dc-task-meta-inline">
-                          {projLabel && (
-                            <span className="dc-task-meta-item dc-task-meta-project">
-                              {comp.snapshotProjectEmoji && (
-                                <span
-                                  className="dc-project-emoji"
-                                  aria-hidden="true"
-                                >
-                                  {comp.snapshotProjectEmoji}
-                                </span>
-                              )}
-                              <span>{projLabel}</span>
-                            </span>
-                          )}
+                          {projLabel &&
+                            (comp.snapshotProjectId ? (
+                              <button
+                                type="button"
+                                className="dc-task-meta-item dc-task-meta-project dc-task-project-btn"
+                                onClick={() =>
+                                  onOpenProjectDetail(comp.snapshotProjectId!)
+                                }
+                              >
+                                {comp.snapshotProjectEmoji && (
+                                  <span
+                                    className="dc-project-emoji"
+                                    aria-hidden="true"
+                                  >
+                                    {comp.snapshotProjectEmoji}
+                                  </span>
+                                )}
+                                <span>{projLabel}</span>
+                              </button>
+                            ) : (
+                              <span className="dc-task-meta-item dc-task-meta-project">
+                                {comp.snapshotProjectEmoji && (
+                                  <span
+                                    className="dc-project-emoji"
+                                    aria-hidden="true"
+                                  >
+                                    {comp.snapshotProjectEmoji}
+                                  </span>
+                                )}
+                                <span>{projLabel}</span>
+                              </span>
+                            ))}
                           {comp.snapshotTaskType !== "general" && (
                             <span className="dc-task-meta-item">
                               {TASK_TYPE_LABELS[comp.snapshotTaskType]}
@@ -586,8 +656,30 @@ export function TasksTodayView({
                 );
               })}
             </div>
-          </div>
-        )}
+          ) : (
+            <div
+              className="dc-completed-empty"
+              data-testid="completed-empty-note"
+            >
+              No tasks completed{" "}
+              {completedDate === localToday
+                ? "today"
+                : `on ${completedDateLabel}`}
+            </div>
+          )}
+        </div>
+
+        <TaskDatePopover
+          anchorEl={completedPickerAnchor}
+          value={completedDate}
+          localToday={localToday}
+          label="Completed date"
+          mode="past"
+          onSelect={(iso) => {
+            if (iso) onCompletedDateChange(iso);
+          }}
+          onClose={() => setCompletedPickerAnchor(null)}
+        />
       </div>
     </section>
   );

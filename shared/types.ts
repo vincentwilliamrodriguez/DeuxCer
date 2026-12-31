@@ -1829,6 +1829,7 @@ export interface TaskProjectSummaryRecord {
   status: TaskProjectStatus;
   code: string;
   emoji: string;
+  defaultPriority: TaskPriority;
   colorHex: string;
   notes: string;
   sortOrder: number;
@@ -1861,6 +1862,7 @@ export interface CreateTaskProjectRequest {
   status?: TaskProjectStatus;
   code?: string;
   emoji?: string;
+  defaultPriority?: TaskPriority;
   colorHex?: string;
   notes?: string;
   sortOrder?: number;
@@ -1873,6 +1875,7 @@ export interface UpdateTaskProjectRequest {
   status?: TaskProjectStatus;
   code?: string;
   emoji?: string;
+  defaultPriority?: TaskPriority;
   colorHex?: string;
   notes?: string;
   sortOrder?: number;
@@ -1959,6 +1962,7 @@ export interface TasksListQuery {
   dateTo?: string;
   q?: string;
   localToday?: string;
+  completedDate?: string;
   includeArchived?: boolean;
   mode?: DataMode;
 }

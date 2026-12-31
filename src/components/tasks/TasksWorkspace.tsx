@@ -42,14 +42,15 @@ import {
 import type { TasksViewTab } from "../HeaderBar.js";
 import { Icon } from "../Icon.js";
 import {
+  ProjectDetailDrawer,
+  type OpenProjectDrawerKey,
+} from "./ProjectDetailDrawer.js";
+import {
   QuickCaptureFab,
   type QuickCaptureLaunchPreset,
 } from "./QuickCaptureFab.js";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.js";
-import {
-  TasksProjectsView,
-  type SelectedProjectKey,
-} from "./TasksProjectsView.js";
+import { TasksProjectsView } from "./TasksProjectsView.js";
 import { TasksTodayView } from "./TasksTodayView.js";
 import { TasksTomorrowView } from "./TasksTomorrowView.js";
 import {
@@ -112,8 +113,17 @@ export function TasksWorkspace({
   }, []);
 
   const [includeArchived, setIncludeArchived] = useState(false);
-  const [selectedProjectKey, setSelectedProjectKey] =
-    useState<SelectedProjectKey>(null);
+  const [openProjectKey, setOpenProjectKey] =
+    useState<OpenProjectDrawerKey>(null);
+  const [completedDate, setCompletedDate] = useState<string>(() =>
+    getLocalTodayIso(),
+  );
+  const prevLocalTodayRef = useRef<string>(localToday);
+  useEffect(() => {
+    const prevToday = prevLocalTodayRef.current;
+    prevLocalTodayRef.current = localToday;
+    setCompletedDate((cur) => (cur === prevToday ? localToday : cur));
+  }, [localToday]);
 
   const [upcomingFilters, setUpcomingFilters] = useState<TasksUpcomingFilters>({
     q: "",
@@ -139,7 +149,6 @@ export function TasksWorkspace({
 
   const [terms, setTerms] = useState<TaskTermRecord[]>([]);
   const [projects, setProjects] = useState<TaskProjectSummaryRecord[]>([]);
-  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [noProjectCounts, setNoProjectCounts] =
     useState<TaskNoProjectCounts>(EMPTY_NO_PROJECT);
   const [parentTaskCandidates, setParentTaskCandidates] = useState<
@@ -171,15 +180,15 @@ export function TasksWorkspace({
   // Clear mode-scoped UI state when switching Demo <-> Live so Demo IDs never bleed into Live
   useEffect(() => {
     setEditingTask(null);
+    setOpenProjectKey(null);
     setQuickCaptureOpen(false);
     setQuickCapturePreset(null);
     setUndoToast(null);
-    setSelectedProjectKey(null);
-    setProjectsLoaded(false);
     setTasksByTab({});
     setParentTaskCandidates([]);
+    setCompletedDate(localToday);
     undoMapRef.current.clear();
-  }, [mode]);
+  }, [mode, localToday]);
 
   const currentTabResponse = tasksByTab[activeTab] ?? null;
 
@@ -241,11 +250,9 @@ export function TasksWorkspace({
               updatedAt: t.updatedAt,
             })),
         );
-        setProjectsLoaded(true);
       })
       .catch((err: unknown) => {
         if (metaSeqRef.current !== seq) return;
-        setProjectsLoaded(true);
         setTasksError(
           err instanceof Error ? err.message : "Failed to load task projects.",
         );
@@ -285,6 +292,7 @@ export function TasksWorkspace({
             ? upcomingQueryDebounced.trim()
             : undefined,
         localToday,
+        completedDate: activeTab === "today" ? completedDate : undefined,
         mode,
       },
       controller.signal,
@@ -335,14 +343,15 @@ export function TasksWorkspace({
     upcomingFilters.taskType,
     upcomingQueryDebounced,
     localToday,
+    completedDate,
     mode,
     refreshTick,
     localTick,
   ]);
 
-  // Fetch Project Tasks when on Projects tab
+  // Fetch Project Tasks whenever ProjectDetailDrawer is open on a project or "none" (any tab!)
   useEffect(() => {
-    if (activeTab !== "projects" || selectedProjectKey === null) return;
+    if (openProjectKey === null || openProjectKey === "new") return;
     const seq = ++projTasksSeqRef.current;
     const controller = new AbortController();
     setProjectTasksLoading(true);
@@ -350,7 +359,7 @@ export function TasksWorkspace({
     fetchTasks(
       {
         view: "project",
-        projectId: selectedProjectKey,
+        projectId: openProjectKey,
         localToday,
         mode,
       },
@@ -383,7 +392,7 @@ export function TasksWorkspace({
       });
 
     return () => controller.abort();
-  }, [activeTab, selectedProjectKey, localToday, mode, refreshTick, localTick]);
+  }, [openProjectKey, localToday, mode, refreshTick, localTick]);
 
   // Cleanup toast timer
   useEffect(() => {
@@ -716,6 +725,8 @@ export function TasksWorkspace({
       {activeTab === "today" ? (
         <TasksTodayView
           localToday={localToday}
+          completedDate={completedDate}
+          onCompletedDateChange={setCompletedDate}
           activeTasks={currentTabResponse?.tasks ?? []}
           overdueTasks={currentTabResponse?.overdueTasks ?? []}
           doneCompletions={currentTabResponse?.todayDoneCompletions ?? []}
@@ -728,6 +739,7 @@ export function TasksWorkspace({
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onUndoCompletion={(c) => void handleUndoCompletion(c)}
           onOpenTaskDetail={setEditingTask}
+          onOpenProjectDetail={(projectId) => setOpenProjectKey(projectId)}
           onOpenAssessmentById={(id) => void handleOpenAssessmentById(id)}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
           onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
@@ -743,6 +755,7 @@ export function TasksWorkspace({
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
+          onOpenProjectDetail={(projectId) => setOpenProjectKey(projectId)}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
           onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
           onOpenQuickCaptureForTomorrow={() =>
@@ -762,6 +775,7 @@ export function TasksWorkspace({
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
+          onOpenProjectDetail={(projectId) => setOpenProjectKey(projectId)}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
           onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
           onOpenQuickCaptureWithPreset={(preset) => openQuickCapture(preset)}
@@ -771,32 +785,43 @@ export function TasksWorkspace({
           localToday={localToday}
           terms={terms}
           projects={projects}
-          projectsLoaded={projectsLoaded}
           noProjectCounts={noProjectCounts}
           includeArchived={includeArchived}
           onToggleIncludeArchived={() => setIncludeArchived((v) => !v)}
-          selectedProjectKey={selectedProjectKey}
-          onSelectProjectKey={setSelectedProjectKey}
-          projectTasks={projectTasks}
-          projectTasksLoading={projectTasksLoading}
+          activeProjectKey={openProjectKey}
+          onOpenProjectDetail={(key) => setOpenProjectKey(key)}
           readOnly={readOnly}
           onCreateTerm={handleCreateTerm}
           onUpdateTerm={handleUpdateTerm}
           onArchiveTerm={handleArchiveTerm}
           onDeleteTerm={handleDeleteTerm}
-          onCreateProject={handleCreateProject}
-          onUpdateProject={handleUpdateProject}
-          onDeleteProject={handleDeleteProject}
-          onOpenQuickCaptureForProject={(projectId) =>
-            openQuickCapture(projectId ? { projectId } : null)
-          }
-          onCompleteTask={(t) => void handleCompleteTask(t)}
-          onUncompleteTask={(t) => void handleUncompleteTask(t)}
-          onOpenTaskDetail={setEditingTask}
-          onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
-          onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
         />
       )}
+
+      <ProjectDetailDrawer
+        projectKey={openProjectKey}
+        projects={projects}
+        terms={terms}
+        noProjectCounts={noProjectCounts}
+        projectTasks={projectTasks}
+        projectTasksLoading={projectTasksLoading}
+        localToday={localToday}
+        readOnly={readOnly}
+        stackDisabled={Boolean(editingTask || quickCaptureOpen)}
+        onClose={() => setOpenProjectKey(null)}
+        onSwitchToProjectKey={(key) => setOpenProjectKey(key)}
+        onCreateProject={handleCreateProject}
+        onUpdateProject={handleUpdateProject}
+        onDeleteProject={handleDeleteProject}
+        onOpenQuickCaptureForProject={(projectId) =>
+          openQuickCapture(projectId ? { projectId } : null)
+        }
+        onCompleteTask={(t) => void handleCompleteTask(t)}
+        onUncompleteTask={(t) => void handleUncompleteTask(t)}
+        onOpenTaskDetail={setEditingTask}
+        onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
+        onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
+      />
 
       <TaskDetailDrawer
         task={editingTask}

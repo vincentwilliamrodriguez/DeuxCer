@@ -2130,6 +2130,7 @@ export function fetchTasks(
   appendIfDefined(params, "dateTo", query.dateTo);
   appendIfDefined(params, "q", query.q);
   appendIfDefined(params, "localToday", query.localToday);
+  appendIfDefined(params, "completedDate", query.completedDate);
   appendIfDefined(params, "mode", query.mode);
   const qs = params.toString();
   return requestEnvelope<TasksListResponse>(

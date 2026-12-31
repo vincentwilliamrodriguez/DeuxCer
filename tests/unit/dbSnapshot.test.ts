@@ -54,7 +54,7 @@ describe("sync/dbSnapshot unit tests", () => {
       expect(snap.entryCount).toBe(1);
       expect(snap.sizeBytes).toBeGreaterThan(0);
       expect(snap.sha256).toHaveLength(64);
-      expect(snap.schemaVersion).toBe("007b_task_project_emoji");
+      expect(snap.schemaVersion).toBe("007c_task_project_default_priority");
 
       // Live DB still retains its background_jobs row
       const liveJobs = db

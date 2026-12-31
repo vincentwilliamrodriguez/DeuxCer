@@ -725,6 +725,11 @@ function buildProjectSummaryRow(
     status: String(projectRow.status) as TaskProjectStatus,
     code: String(projectRow.code ?? ""),
     emoji: String(projectRow.emoji ?? ""),
+    defaultPriority:
+      typeof projectRow.default_priority === "string" &&
+      TASK_PRIORITIES.includes(projectRow.default_priority as TaskPriority)
+        ? (projectRow.default_priority as TaskPriority)
+        : "none",
     colorHex: String(projectRow.color_hex ?? "#10b981"),
     notes: String(projectRow.notes ?? ""),
     sortOrder: Number(projectRow.sort_order ?? 0),
@@ -835,6 +840,9 @@ export function createTaskProject(
 
   const code = (input.code ?? "").trim();
   const emoji = (input.emoji ?? "").trim().slice(0, 16);
+  const defaultPriority = input.defaultPriority
+    ? assertEnum(input.defaultPriority, TASK_PRIORITIES, "defaultPriority")
+    : "none";
   const colorHex = (input.colorHex ?? "#10b981").trim() || "#10b981";
   const notes = (input.notes ?? "").trim();
   const sortOrder = Number.isFinite(input.sortOrder) ? Number(input.sortOrder) : 0;
@@ -842,10 +850,10 @@ export function createTaskProject(
 
   const res = db
     .prepare(
-      `INSERT INTO task_projects (name, kind, term_id, status, code, emoji, color_hex, notes, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO task_projects (name, kind, term_id, status, code, emoji, default_priority, color_hex, notes, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(name, kind, termId, status, code, emoji, colorHex, notes, sortOrder, nowIso, nowIso);
+    .run(name, kind, termId, status, code, emoji, defaultPriority, colorHex, notes, sortOrder, nowIso, nowIso);
 
   const row = db
     .prepare(
@@ -898,6 +906,13 @@ export function updateTaskProject(
     input.emoji !== undefined
       ? input.emoji.trim().slice(0, 16)
       : String(existing.emoji ?? "");
+  const defaultPriority: TaskPriority =
+    input.defaultPriority !== undefined
+      ? assertEnum(input.defaultPriority, TASK_PRIORITIES, "defaultPriority")
+      : typeof existing.default_priority === "string" &&
+          TASK_PRIORITIES.includes(existing.default_priority as TaskPriority)
+        ? (existing.default_priority as TaskPriority)
+        : "none";
   const colorHex =
     input.colorHex !== undefined
       ? input.colorHex.trim() || "#10b981"
@@ -909,9 +924,9 @@ export function updateTaskProject(
 
   db.prepare(
     `UPDATE task_projects
-     SET name = ?, kind = ?, term_id = ?, status = ?, code = ?, emoji = ?, color_hex = ?, notes = ?, sort_order = ?, updated_at = ?
+     SET name = ?, kind = ?, term_id = ?, status = ?, code = ?, emoji = ?, default_priority = ?, color_hex = ?, notes = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
-  ).run(name, kind, termId, status, code, emoji, colorHex, notes, sortOrder, nowIso, id);
+  ).run(name, kind, termId, status, code, emoji, defaultPriority, colorHex, notes, sortOrder, nowIso, id);
 
   const row = db
     .prepare(
@@ -1104,8 +1119,12 @@ export function listTasks(
     unschedRows.map(mapTaskRow).sort(compareTasksByUrgency),
   );
 
-  // Today -> Done completions (earliest to latest), including live parentTask
-  // for completed subtasks so subtasks never stand alone in Completed today.
+  // Today -> Done completions (earliest to latest), supporting optional `completedDate`
+  // so users can browse past completion logs directly from the Today view.
+  const completedDate =
+    query.completedDate && isValidIsoDate(query.completedDate.trim())
+      ? query.completedDate.trim()
+      : localToday;
   const compRows = db
     .prepare(
       `SELECT tc.*,
@@ -1118,7 +1137,7 @@ export function listTasks(
        WHERE tc.completed_date = ?
        ORDER BY tc.completed_at ASC, tc.id ASC`,
     )
-    .all(localToday);
+    .all(completedDate);
   const mappedCompletions = compRows.map(mapCompletionRow);
   const parentIdsForCompletions = Array.from(
     new Set(
@@ -1200,9 +1219,6 @@ export function createTask(
   const status = input.status
     ? assertEnum(input.status, TASK_STATUSES, "status")
     : "todo";
-  const priority = input.priority
-    ? assertEnum(input.priority, TASK_PRIORITIES, "priority")
-    : "none";
   const taskType = input.taskType
     ? assertEnum(input.taskType, TASK_TYPES, "taskType")
     : "general";
@@ -1235,6 +1251,23 @@ export function createTask(
   }
 
   if (projectId !== null) assertProjectExists(db, projectId);
+
+  let priority: TaskPriority;
+  if (input.priority !== undefined) {
+    priority = assertEnum(input.priority, TASK_PRIORITIES, "priority");
+  } else if (projectId !== null) {
+    const projRow = db
+      .prepare("SELECT default_priority FROM task_projects WHERE id = ?")
+      .get(projectId);
+    priority =
+      projRow &&
+      typeof projRow.default_priority === "string" &&
+      TASK_PRIORITIES.includes(projRow.default_priority as TaskPriority)
+        ? (projRow.default_priority as TaskPriority)
+        : "none";
+  } else {
+    priority = "none";
+  }
 
   const doDate = normalizeOptionalDate(input.doDate, "doDate");
   const dueDate = normalizeOptionalDate(input.dueDate, "dueDate");
@@ -1331,7 +1364,7 @@ export function quickCaptureTask(
     {
       title: finalTitle,
       status: ov.status ?? "todo",
-      priority: ov.priority ?? parsed.priority ?? "none",
+      priority: ov.priority !== undefined ? ov.priority : (parsed.priority ?? undefined),
       projectId: resolvedProjectId,
       parentTaskId: resolvedParentTaskId,
       doDate: ov.doDate !== undefined ? ov.doDate : parsed.doDate,

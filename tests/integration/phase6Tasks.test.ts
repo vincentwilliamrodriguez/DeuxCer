@@ -28,6 +28,7 @@ import {
   SCHEMA_VERSION_PHASE4_RAG,
   SCHEMA_VERSION_PHASE6_TASKS,
   SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+  SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY,
   SCHEMA_VERSION_REMOVE_SEMANTIC_OLLAMA,
 } from "../../shared/constants.js";
 import type {
@@ -127,6 +128,7 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
       expect(applied).toEqual([
         SCHEMA_VERSION_PHASE6_TASKS,
         SCHEMA_VERSION_PHASE6B_PROJECT_EMOJI,
+        SCHEMA_VERSION_PHASE6C_PROJECT_DEFAULT_PRIORITY,
       ]);
       expect(applyMigrations(db, fixedNow)).toEqual([]);
 
@@ -138,6 +140,7 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
         db.prepare("PRAGMA table_info(task_projects)").all() as Array<{ name: string }>
       ).map((r) => r.name);
       expect(projCols).toContain("emoji");
+      expect(projCols).toContain("default_priority");
 
       expect(taskCols).toContain("do_date");
       expect(taskCols).toContain("due_date");
@@ -611,6 +614,77 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
       // Subtask completion carries parentTaskId and live parentTask record
       expect(doneList[1]?.parentTaskId).toBe(parent.id);
       expect(doneList[1]?.parentTask?.title).toBe("Capstone Presentation");
+
+      // Completed date filter returns only completions logged on that date
+      const yestDone = listTasks(
+        db,
+        { view: "today", localToday, completedDate: "2026-12-30" },
+        advancingNow,
+      ).todayDoneCompletions;
+      expect(yestDone).toHaveLength(0);
+      const cPrev = completeTask(db, subTomorrow.id, "2026-12-30", advancingNow);
+      const yestDoneAfter = listTasks(
+        db,
+        { view: "today", localToday, completedDate: "2026-12-30" },
+        advancingNow,
+      ).todayDoneCompletions;
+      expect(yestDoneAfter.map((c) => c.id)).toEqual([cPrev.completion.id]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("inherits project default_priority on create and Quick Capture while allowing manual override including !none", async () => {
+    const db = openDatabase(":memory:");
+    try {
+      applyMigrations(db, fixedNow);
+      seedBuiltinDefaults(db);
+
+      const { createTaskProject, createTask, quickCaptureTask } = await import(
+        "../../server/src/repositories/tasksRepository.js"
+      );
+
+      const proj = createTaskProject(
+        db,
+        { name: "Compiler Lab", code: "CS401", defaultPriority: "high" },
+        fixedNow,
+      );
+      expect(proj.defaultPriority).toBe("high");
+
+      const inherited = createTask(
+        db,
+        { title: "Build lexer", projectId: proj.id, doDate: localToday },
+        fixedNow,
+      );
+      expect(inherited.priority).toBe("high");
+
+      const overridden = createTask(
+        db,
+        { title: "Read preface", projectId: proj.id, priority: "none", doDate: localToday },
+        fixedNow,
+      );
+      expect(overridden.priority).toBe("none");
+
+      const qcInherited = quickCaptureTask(
+        db,
+        { rawText: "Write parser @CS401", localToday },
+        fixedNow,
+      );
+      expect(qcInherited.task.priority).toBe("high");
+
+      const qcOverrideLow = quickCaptureTask(
+        db,
+        { rawText: "Format comments @CS401 !low", localToday },
+        fixedNow,
+      );
+      expect(qcOverrideLow.task.priority).toBe("low");
+
+      const qcOverrideNone = quickCaptureTask(
+        db,
+        { rawText: "Optional reading @CS401 !none", localToday },
+        fixedNow,
+      );
+      expect(qcOverrideNone.task.priority).toBe("none");
     } finally {
       db.close();
     }

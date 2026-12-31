@@ -12,6 +12,7 @@ export interface TasksTomorrowViewProps {
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
+  onOpenProjectDetail: (projectId: number) => void;
   onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
   onOpenQuickCaptureForTomorrow: () => void;
@@ -26,6 +27,7 @@ export function TasksTomorrowView({
   onCompleteTask,
   onUncompleteTask,
   onOpenTaskDetail,
+  onOpenProjectDetail,
   onQuickUpdateTask,
   onAddSubtaskQuickCapture,
   onOpenQuickCaptureForTomorrow,
@@ -57,6 +59,7 @@ export function TasksTomorrowView({
                 onComplete={onCompleteTask}
                 onUncomplete={onUncompleteTask}
                 onOpenDetail={onOpenTaskDetail}
+                onOpenProjectDetail={onOpenProjectDetail}
                 onQuickUpdate={onQuickUpdateTask}
                 onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
               />
