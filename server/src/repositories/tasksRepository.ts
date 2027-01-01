@@ -34,6 +34,8 @@ import {
 } from "../../../shared/taskRecurrence.js";
 import type {
   ArchiveTaskTermResponse,
+  BatchTasksRequest,
+  BatchTasksResponse,
   CompleteTaskResponse,
   CreateTaskProjectRequest,
   CreateTaskRequest,
@@ -42,6 +44,7 @@ import type {
   QuickCaptureTaskResponse,
   RescheduleOverdueRequest,
   RescheduleOverdueResponse,
+  TaskBatchAction,
   TaskCompletionRecord,
   TaskNoProjectCounts,
   TaskPriority,
@@ -1601,6 +1604,105 @@ export function deleteTask(
   return { deletedId: id };
 }
 
+function completeTaskCore(
+  db: SqlDb,
+  id: number,
+  localToday: string,
+  nowDate: Date,
+  nowIso: string,
+): CompleteTaskResponse {
+  const task = getTaskRecordOrThrow(db, id);
+
+  const restoreStatus = task.status;
+  const restoreDoDate = task.doDate;
+  const restoreDueDate = task.dueDate;
+  const restoreCompletedAt = task.completedAt;
+
+  const wasOverdue =
+    task.dueDate !== null ? (task.dueDate < localToday ? 1 : 0) : null;
+
+  const createdDateMs = Date.parse(task.createdAt);
+  const cycleTimeDays = Number.isNaN(createdDateMs)
+    ? null
+    : Math.max(
+        0,
+        Math.round(((nowDate.getTime() - createdDateMs) / 86_400_000) * 10) / 10,
+      );
+
+  const compRes = db
+    .prepare(
+      `INSERT INTO task_completions (
+         task_id, task_title_snapshot, completed_at, completed_date, due_date_snapshot,
+         was_overdue, cycle_time_days, snapshot_project_id, snapshot_project_name,
+         snapshot_priority, snapshot_task_type, snapshot_is_recurring, snapshot_is_subtask,
+         prev_status, prev_do_date, prev_due_date, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      task.id,
+      task.title,
+      nowIso,
+      localToday,
+      task.dueDate,
+      wasOverdue,
+      cycleTimeDays,
+      task.effectiveProjectId,
+      task.projectName ?? "No Project",
+      task.priority,
+      task.taskType,
+      task.isRecurring ? 1 : 0,
+      task.parentTaskId !== null ? 1 : 0,
+      restoreStatus,
+      restoreDoDate,
+      restoreDueDate,
+      nowIso,
+    );
+
+  const completionId = Number(compRes.lastInsertRowid);
+
+  if (task.isRecurring) {
+    const nextDates = computeNextRecurringDates({
+      doDate: task.doDate,
+      dueDate: task.dueDate,
+      completedDate: localToday,
+      recurInterval: task.recurInterval,
+      recurUnit: task.recurUnit,
+      recurDays: task.recurDays,
+    });
+    if (nextDates) {
+      db.prepare(
+        `UPDATE tasks
+         SET status = 'todo', do_date = ?, due_date = ?, completed_at = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(nextDates.nextDoDate, nextDates.nextDueDate, nowIso, nowIso, task.id);
+    }
+  } else {
+    db.prepare(
+      `UPDATE tasks
+       SET status = 'done', completed_at = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(nowIso, nowIso, task.id);
+  }
+
+  const updatedTask = getTaskRecordOrThrow(db, task.id);
+  const compRow = db
+    .prepare("SELECT * FROM task_completions WHERE id = ?")
+    .get(completionId)!;
+
+  return {
+    task: updatedTask,
+    completion: mapCompletionRow(compRow),
+    undoPayload: {
+      completionId,
+      restoreStatus,
+      restoreDoDate,
+      restoreDueDate,
+      restoreCompletedAt,
+    },
+    undoToken: randomUuid(),
+  };
+}
+
 export function completeTask(
   db: SqlDb,
   id: number,
@@ -1611,98 +1713,9 @@ export function completeTask(
   const nowDate = now();
   const nowIso = nowDate.toISOString();
 
-  return withTransaction(db, () => {
-    const task = getTaskRecordOrThrow(db, id);
-
-    const restoreStatus = task.status;
-    const restoreDoDate = task.doDate;
-    const restoreDueDate = task.dueDate;
-    const restoreCompletedAt = task.completedAt;
-
-    const wasOverdue =
-      task.dueDate !== null ? (task.dueDate < localToday ? 1 : 0) : null;
-
-    const createdDateMs = Date.parse(task.createdAt);
-    const cycleTimeDays = Number.isNaN(createdDateMs)
-      ? null
-      : Math.max(
-          0,
-          Math.round(((nowDate.getTime() - createdDateMs) / 86_400_000) * 10) / 10,
-        );
-
-    const compRes = db
-      .prepare(
-        `INSERT INTO task_completions (
-           task_id, task_title_snapshot, completed_at, completed_date, due_date_snapshot,
-           was_overdue, cycle_time_days, snapshot_project_id, snapshot_project_name,
-           snapshot_priority, snapshot_task_type, snapshot_is_recurring, snapshot_is_subtask,
-           prev_status, prev_do_date, prev_due_date, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        task.id,
-        task.title,
-        nowIso,
-        localToday,
-        task.dueDate,
-        wasOverdue,
-        cycleTimeDays,
-        task.effectiveProjectId,
-        task.projectName ?? "No Project",
-        task.priority,
-        task.taskType,
-        task.isRecurring ? 1 : 0,
-        task.parentTaskId !== null ? 1 : 0,
-        restoreStatus,
-        restoreDoDate,
-        restoreDueDate,
-        nowIso,
-      );
-
-    const completionId = Number(compRes.lastInsertRowid);
-
-    if (task.isRecurring) {
-      const nextDates = computeNextRecurringDates({
-        doDate: task.doDate,
-        dueDate: task.dueDate,
-        completedDate: localToday,
-        recurInterval: task.recurInterval,
-        recurUnit: task.recurUnit,
-        recurDays: task.recurDays,
-      });
-      if (nextDates) {
-        db.prepare(
-          `UPDATE tasks
-           SET status = 'todo', do_date = ?, due_date = ?, completed_at = ?, updated_at = ?
-           WHERE id = ?`,
-        ).run(nextDates.nextDoDate, nextDates.nextDueDate, nowIso, nowIso, task.id);
-      }
-    } else {
-      db.prepare(
-        `UPDATE tasks
-         SET status = 'done', completed_at = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(nowIso, nowIso, task.id);
-    }
-
-    const updatedTask = getTaskRecordOrThrow(db, task.id);
-    const compRow = db
-      .prepare("SELECT * FROM task_completions WHERE id = ?")
-      .get(completionId)!;
-
-    return {
-      task: updatedTask,
-      completion: mapCompletionRow(compRow),
-      undoPayload: {
-        completionId,
-        restoreStatus,
-        restoreDoDate,
-        restoreDueDate,
-        restoreCompletedAt,
-      },
-      undoToken: randomUuid(),
-    };
-  });
+  return withTransaction(db, () =>
+    completeTaskCore(db, id, localToday, nowDate, nowIso),
+  );
 }
 
 export function uncompleteTask(
@@ -1845,5 +1858,257 @@ export function rescheduleOverdueTasks(
     ).run(targetDate, nowIso, ...taskIds);
 
     return { updatedCount: taskIds.length, taskIds };
+  });
+}
+
+const TASK_BATCH_ACTIONS: readonly TaskBatchAction[] = [
+  "complete",
+  "reschedule",
+  "set_project",
+  "set_priority",
+  "duplicate",
+  "delete",
+];
+
+function cloneTaskRowAsOpen(
+  db: SqlDb,
+  row: Record<string, unknown>,
+  parentTaskId: number | null,
+  nowIso: string,
+): number {
+  const res = db
+    .prepare(
+      `INSERT INTO tasks (
+         title, status, priority, project_id, parent_task_id, do_date, due_date,
+         task_type, effort_minutes, description, recur_interval, recur_unit, recur_days_json,
+         completed_at, import_batch_id, notion_page_id, sort_order, created_at, updated_at
+       ) VALUES (?, 'todo', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+    )
+    .run(
+      String(row.title),
+      String(row.priority),
+      row.project_id === null || row.project_id === undefined
+        ? null
+        : Number(row.project_id),
+      parentTaskId,
+      row.do_date ? String(row.do_date) : null,
+      row.due_date ? String(row.due_date) : null,
+      String(row.task_type),
+      row.effort_minutes === null || row.effort_minutes === undefined
+        ? null
+        : Number(row.effort_minutes),
+      String(row.description ?? ""),
+      row.recur_interval === null || row.recur_interval === undefined
+        ? null
+        : Number(row.recur_interval),
+      row.recur_unit ? String(row.recur_unit) : null,
+      String(row.recur_days_json ?? "[]"),
+      Number(row.sort_order ?? 0),
+      nowIso,
+      nowIso,
+    );
+  return Number(res.lastInsertRowid);
+}
+
+/**
+ * Phase 7 — Atomic task-only batch operations (`complete`, `reschedule`,
+ * `set_project`, `set_priority`, `duplicate`, `delete`).
+ * Works identically for `1` or `N >= 1` task IDs inside a single transaction.
+ */
+export function batchUpdateTasks(
+  db: SqlDb,
+  input: BatchTasksRequest,
+  now: () => Date = () => new Date(),
+): BatchTasksResponse {
+  const action = assertEnum(input.action, TASK_BATCH_ACTIONS, "batch action");
+  const rawIds = Array.isArray(input.taskIds) ? input.taskIds : [];
+  const taskIds = Array.from(
+    new Set(
+      rawIds
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  );
+  if (taskIds.length === 0) {
+    throw new HttpDomainError(
+      makeBadRequestError(
+        "No tasks selected",
+        "Select at least one task before applying a batch action.",
+      ),
+    );
+  }
+
+  const nowDate = now();
+  const nowIso = nowDate.toISOString();
+  const localToday = resolveLocalToday(input.localToday, now);
+  const placeholders = taskIds.map(() => "?").join(",");
+
+  return withTransaction(db, () => {
+    const existingRows = db
+      .prepare(`SELECT * FROM tasks WHERE id IN (${placeholders}) ORDER BY id ASC`)
+      .all(...taskIds);
+
+    if (existingRows.length === 0) {
+      return { affectedCount: 0, taskIds: [] };
+    }
+
+    const existingIds = existingRows.map((r) => Number(r.id));
+    const existingIdSet = new Set(existingIds);
+
+    if (action === "complete") {
+      // Complete subtasks before parents for tidy completion order
+      const ordered = [...existingRows].sort((a, b) => {
+        const aIsSub = a.parent_task_id !== null && a.parent_task_id !== undefined;
+        const bIsSub = b.parent_task_id !== null && b.parent_task_id !== undefined;
+        if (aIsSub !== bIsSub) return aIsSub ? -1 : 1;
+        return Number(a.id) - Number(b.id);
+      });
+      const completedIds: number[] = [];
+      for (const row of ordered) {
+        if (String(row.status) === "done") continue;
+        const id = Number(row.id);
+        completeTaskCore(db, id, localToday, nowDate, nowIso);
+        completedIds.push(id);
+      }
+      return { affectedCount: completedIds.length, taskIds: completedIds };
+    }
+
+    if (action === "reschedule") {
+      const sets: string[] = [];
+      const params: SqlInputValue[] = [];
+      if (input.clearDoDate) {
+        sets.push("do_date = NULL");
+      } else if (input.doDate !== undefined) {
+        const nextDo = normalizeOptionalDate(input.doDate, "doDate");
+        sets.push("do_date = ?");
+        params.push(nextDo);
+      }
+      if (input.clearDueDate) {
+        sets.push("due_date = NULL");
+      } else if (input.dueDate !== undefined) {
+        const nextDue = normalizeOptionalDate(input.dueDate, "dueDate");
+        sets.push("due_date = ?");
+        params.push(nextDue);
+      }
+      if (sets.length === 0) {
+        throw new HttpDomainError(
+          makeBadRequestError(
+            "No date specified",
+            "Provide a Do date, Due date, or clear flag to reschedule.",
+          ),
+        );
+      }
+      sets.push("updated_at = ?");
+      params.push(nowIso);
+      const exPlaceholders = existingIds.map(() => "?").join(",");
+      db.prepare(
+        `UPDATE tasks SET ${sets.join(", ")} WHERE id IN (${exPlaceholders})`,
+      ).run(...params, ...existingIds);
+      return { affectedCount: existingIds.length, taskIds: existingIds };
+    }
+
+    if (action === "set_project") {
+      const targetProjectId =
+        input.projectId === undefined || input.projectId === null
+          ? null
+          : Number(input.projectId);
+      if (targetProjectId !== null) assertProjectExists(db, targetProjectId);
+
+      const updateStmt = db.prepare(
+        "UPDATE tasks SET project_id = ?, updated_at = ? WHERE id = ?",
+      );
+      for (const row of existingRows) {
+        const id = Number(row.id);
+        const parentId =
+          row.parent_task_id === null || row.parent_task_id === undefined
+            ? null
+            : Number(row.parent_task_id);
+        // Preserve parent inheritance if both parent and child are moved together
+        const nextProj =
+          parentId !== null && existingIdSet.has(parentId)
+            ? null
+            : targetProjectId;
+        updateStmt.run(nextProj, nowIso, id);
+      }
+      return { affectedCount: existingIds.length, taskIds: existingIds };
+    }
+
+    if (action === "set_priority") {
+      const priority = assertEnum(input.priority, TASK_PRIORITIES, "priority");
+      const exPlaceholders = existingIds.map(() => "?").join(",");
+      db.prepare(
+        `UPDATE tasks SET priority = ?, updated_at = ? WHERE id IN (${exPlaceholders})`,
+      ).run(priority, nowIso, ...existingIds);
+      return { affectedCount: existingIds.length, taskIds: existingIds };
+    }
+
+    if (action === "duplicate") {
+      const topLevelRows = existingRows.filter(
+        (r) => r.parent_task_id === null || r.parent_task_id === undefined,
+      );
+      const orphanSubtaskRows = existingRows.filter(
+        (r) =>
+          r.parent_task_id !== null &&
+          r.parent_task_id !== undefined &&
+          !existingIdSet.has(Number(r.parent_task_id)),
+      );
+
+      const createdTaskIds: number[] = [];
+      const childQuery = db.prepare(
+        "SELECT * FROM tasks WHERE parent_task_id = ? ORDER BY sort_order ASC, id ASC",
+      );
+
+      for (const parentRow of topLevelRows) {
+        const oldParentId = Number(parentRow.id);
+        const newParentId = cloneTaskRowAsOpen(db, parentRow, null, nowIso);
+        createdTaskIds.push(newParentId);
+
+        // Clone ALL child subtasks under the cloned parent (deduplicated even if selected)
+        const children = childQuery.all(oldParentId);
+        for (const childRow of children) {
+          const newChildId = cloneTaskRowAsOpen(
+            db,
+            childRow,
+            newParentId,
+            nowIso,
+          );
+          createdTaskIds.push(newChildId);
+        }
+      }
+
+      for (const subRow of orphanSubtaskRows) {
+        const newSubId = cloneTaskRowAsOpen(
+          db,
+          subRow,
+          Number(subRow.parent_task_id),
+          nowIso,
+        );
+        createdTaskIds.push(newSubId);
+      }
+
+      return {
+        affectedCount: createdTaskIds.length,
+        taskIds: existingIds,
+        createdTaskIds,
+      };
+    }
+
+    // action === "delete"
+    const topIds = existingRows
+      .filter((r) => r.parent_task_id === null || r.parent_task_id === undefined)
+      .map((r) => Number(r.id));
+    const subIds = existingRows
+      .filter((r) => r.parent_task_id !== null && r.parent_task_id !== undefined)
+      .map((r) => Number(r.id));
+
+    if (topIds.length > 0) {
+      const topPh = topIds.map(() => "?").join(",");
+      db.prepare(`DELETE FROM tasks WHERE id IN (${topPh})`).run(...topIds);
+    }
+    if (subIds.length > 0) {
+      const subPh = subIds.map(() => "?").join(",");
+      db.prepare(`DELETE FROM tasks WHERE id IN (${subPh})`).run(...subIds);
+    }
+    return { affectedCount: existingIds.length, taskIds: existingIds };
   });
 }

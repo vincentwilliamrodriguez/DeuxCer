@@ -35,6 +35,12 @@ export interface ProjectDetailDrawerProps {
   localToday: string;
   readOnly: boolean;
   stackDisabled?: boolean;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelectMode?: () => void;
+  onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   onClose: () => void;
   onSwitchToProjectKey: (key: number | "none") => void;
   onCreateProject: (
@@ -85,6 +91,12 @@ export function ProjectDetailDrawer({
   localToday,
   readOnly,
   stackDisabled = false,
+  selectMode = false,
+  selectedIds,
+  onToggleSelectMode,
+  onToggleSelectTask,
+  revealedTaskId = null,
+  onRevealTask,
   onClose,
   onSwitchToProjectKey,
   onCreateProject,
@@ -743,30 +755,47 @@ export function ProjectDetailDrawer({
               className="dc-project-drawer-content"
               data-testid="project-detail-pane"
             >
-              {selectedProject && !readOnly && (
+              {!readOnly && (selectedProject || projectTasks.length > 0) && (
                 <div className="dc-project-drawer-actions">
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-secondary dc-btn-sm"
-                    onClick={() => {
-                      populateFormFromProject(selectedProject);
-                      setConfirmDelete(false);
-                      setEditing(true);
-                    }}
-                    data-testid="edit-project-btn"
-                  >
-                    <Icon name="edit" size={13} />
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-sm"
-                    onClick={() => setConfirmDelete(true)}
-                    data-testid="delete-project-btn"
-                  >
-                    <Icon name="trash" size={13} />
-                    Delete
-                  </button>
+                  {onToggleSelectMode && projectTasks.some((t) => t.status !== "done") && (
+                    <button
+                      type="button"
+                      className={`dc-icon-btn dc-select-toggle-btn${selectMode ? " is-active" : ""}`}
+                      aria-label={selectMode ? "Exit select mode" : "Select tasks"}
+                      title={selectMode ? "Exit select mode" : "Select tasks"}
+                      aria-pressed={selectMode}
+                      onClick={onToggleSelectMode}
+                      data-testid="project-select-toggle"
+                    >
+                      <Icon name="checkSquare" size={14} />
+                    </button>
+                  )}
+                  {selectedProject && (
+                    <>
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-secondary dc-btn-sm"
+                        onClick={() => {
+                          populateFormFromProject(selectedProject);
+                          setConfirmDelete(false);
+                          setEditing(true);
+                        }}
+                        data-testid="edit-project-btn"
+                      >
+                        <Icon name="edit" size={13} />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-quiet dc-btn-sm"
+                        onClick={() => setConfirmDelete(true)}
+                        data-testid="delete-project-btn"
+                      >
+                        <Icon name="trash" size={13} />
+                        Delete
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -869,6 +898,11 @@ export function ProjectDetailDrawer({
                         localToday={localToday}
                         readOnly={readOnly}
                         showProject={false}
+                        selectMode={selectMode}
+                        selectedIds={selectedIds}
+                        onToggleSelect={onToggleSelectTask}
+                        revealedTaskId={revealedTaskId}
+                        onRevealTask={onRevealTask}
                         onComplete={onCompleteTask}
                         onUncomplete={onUncompleteTask}
                         onOpenDetail={onOpenTaskDetail}

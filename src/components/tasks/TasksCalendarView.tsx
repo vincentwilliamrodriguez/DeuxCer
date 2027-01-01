@@ -66,6 +66,11 @@ export interface TasksCalendarViewProps {
   tasks: TaskRecord[];
   loading: boolean;
   readOnly: boolean;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   hasActiveFilters: boolean;
   activeFilterPreset: {
     projectId?: number;
@@ -91,6 +96,11 @@ export function TasksCalendarView({
   tasks,
   loading,
   readOnly,
+  selectMode = false,
+  selectedIds,
+  onToggleSelectTask,
+  revealedTaskId = null,
+  onRevealTask,
   hasActiveFilters,
   activeFilterPreset,
   onCompleteTask,
@@ -414,6 +424,11 @@ export function TasksCalendarView({
                   task={task}
                   localToday={localToday}
                   readOnly={readOnly}
+                  selectMode={selectMode}
+                  selectedIds={selectedIds}
+                  onToggleSelect={onToggleSelectTask}
+                  revealedTaskId={revealedTaskId}
+                  onRevealTask={onRevealTask}
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}

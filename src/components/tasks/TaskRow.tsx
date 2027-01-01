@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   TASK_PRIORITY_ASTERISKS,
   TASK_PRIORITY_LABELS,
@@ -19,6 +19,11 @@ export interface TaskRowProps {
   localToday: string;
   readOnly: boolean;
   showProject?: boolean;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelect?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   onComplete: (task: TaskRecord) => void;
   onUncomplete?: (task: TaskRecord) => void;
   onOpenDetail: (task: TaskRecord) => void;
@@ -43,6 +48,11 @@ export function TaskRow({
   localToday,
   readOnly,
   showProject = true,
+  selectMode = false,
+  selectedIds,
+  onToggleSelect,
+  revealedTaskId = null,
+  onRevealTask,
   onComplete,
   onUncomplete,
   onOpenDetail,
@@ -52,6 +62,8 @@ export function TaskRow({
 }: TaskRowProps) {
   const [expanded, setExpanded] = useState(true);
   const [datePicker, setDatePicker] = useState<DatePickerState | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const heldRef = useRef(false);
 
   const isDone = task.status === "done";
   const overdue = isTaskOverdue(task, localToday);
@@ -68,6 +80,12 @@ export function TaskRow({
   const priorityStars = TASK_PRIORITY_ASTERISKS[task.priority];
   const projectDisplay = task.projectCode || task.projectName;
 
+  const isSelected = Boolean(selectMode && !isDone && selectedIds?.has(task.id));
+  const isRevealed = Boolean(
+    revealedTaskId === task.id ||
+      (datePicker && datePicker.targetTask.id === task.id),
+  );
+
   const hasMeta =
     (showProject && Boolean(projectDisplay)) ||
     Boolean(priorityStars) ||
@@ -76,7 +94,56 @@ export function TaskRow({
     Boolean(effortLabel) ||
     Boolean(recurSummary);
 
-  const handleCheckClick = () => {
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const handleRowPointerDown = (
+    targetId: number,
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (selectMode || e.pointerType !== "touch") return;
+    heldRef.current = false;
+    clearHoldTimer();
+    holdTimerRef.current = window.setTimeout(() => {
+      heldRef.current = true;
+      onRevealTask?.(targetId);
+    }, 260);
+  };
+
+  const handleRowPointerEnd = () => {
+    clearHoldTimer();
+  };
+
+  const handleRowClick = (
+    targetTask: TaskRecord,
+    e: React.MouseEvent<HTMLDivElement>,
+  ) => {
+    if (selectMode && targetTask.status !== "done" && onToggleSelect) {
+      onToggleSelect(targetTask, e.shiftKey);
+      return;
+    }
+    if (heldRef.current) {
+      heldRef.current = false;
+      return;
+    }
+    // Only toggle reveal when tapping the row background (not buttons inside)
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest("button")) return;
+    if (onRevealTask) {
+      onRevealTask(revealedTaskId === targetTask.id ? null : targetTask.id);
+    }
+  };
+
+  const handleCheckClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (selectMode && !isDone && onToggleSelect) {
+      onToggleSelect(task, e.shiftKey);
+      return;
+    }
     if (readOnly) return;
     if (isDone) {
       onUncomplete?.(task);
@@ -90,6 +157,13 @@ export function TaskRow({
     field: "doDate" | "dueDate",
     e: React.MouseEvent<HTMLButtonElement>,
   ) => {
+    if (selectMode) {
+      e.stopPropagation();
+      if (targetTask.status !== "done" && onToggleSelect) {
+        onToggleSelect(targetTask, e.shiftKey);
+      }
+      return;
+    }
     if (readOnly || !onQuickUpdate) return;
     e.stopPropagation();
     const btn = e.currentTarget;
@@ -104,38 +178,75 @@ export function TaskRow({
 
   return (
     <div
-      className={`dc-task-item${isDone ? " is-done" : ""}${overdue ? " is-overdue" : ""}`}
+      className={[
+        "dc-task-item",
+        isDone ? "is-done" : "",
+        overdue ? "is-overdue" : "",
+        selectMode ? "is-select-mode" : "",
+        isSelected ? "is-selected-batch" : "",
+        isRevealed ? "is-revealed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-testid={`task-row-${task.id}`}
     >
-      <div className="dc-task-row">
-        <button
-          type="button"
-          className={`dc-task-check is-prio-${task.priority}${isDone ? " is-checked" : ""}`}
-          aria-label={
-            isDone
-              ? `Mark "${task.title}" incomplete`
-              : `Complete "${task.title}"`
-          }
-          disabled={readOnly}
-          onClick={handleCheckClick}
-          data-testid={`task-check-${task.id}`}
-        >
-          {isDone && <Icon name="check" size={11} />}
-        </button>
+      <div
+        className="dc-task-row"
+        onPointerDown={(e) => handleRowPointerDown(task.id, e)}
+        onPointerUp={handleRowPointerEnd}
+        onPointerCancel={handleRowPointerEnd}
+        onPointerLeave={handleRowPointerEnd}
+        onClick={(e) => handleRowClick(task, e)}
+      >
+        {selectMode && !isDone ? (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isSelected}
+            className={`dc-task-select-check${isSelected ? " is-checked" : ""}`}
+            aria-label={`Select "${task.title}"`}
+            onClick={handleCheckClick}
+            data-testid={`select-task-${task.id}`}
+          >
+            {isSelected && <Icon name="check" size={11} />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`dc-task-check is-prio-${task.priority}${isDone ? " is-checked" : ""}`}
+            aria-label={
+              isDone
+                ? `Mark "${task.title}" incomplete`
+                : `Complete "${task.title}"`
+            }
+            disabled={readOnly}
+            onClick={handleCheckClick}
+            data-testid={`task-check-${task.id}`}
+          >
+            {isDone && <Icon name="check" size={11} />}
+          </button>
+        )}
 
         <div className="dc-task-main">
           <div className="dc-task-title-line">
             <button
               type="button"
               className="dc-task-title-btn"
-              onClick={() => onOpenDetail(task)}
+              onClick={(e) => {
+                if (selectMode && !isDone && onToggleSelect) {
+                  e.stopPropagation();
+                  onToggleSelect(task, e.shiftKey);
+                  return;
+                }
+                onOpenDetail(task);
+              }}
               data-testid={`task-open-${task.id}`}
             >
               {task.title}
             </button>
             {priorityStars && (
               <span
-                className={`dc-prio-stars is-prio-${task.priority}`}
+                className={`dc-prio-stars dc-dim-meta is-prio-${task.priority}`}
                 title={`${TASK_PRIORITY_LABELS[task.priority]} priority`}
                 aria-label={`${TASK_PRIORITY_LABELS[task.priority]} priority`}
                 data-testid={`task-priority-${task.id}`}
@@ -146,9 +257,12 @@ export function TaskRow({
             {hasSubtasks && (
               <button
                 type="button"
-                className="dc-task-subtask-toggle dc-mono"
+                className="dc-task-subtask-toggle dc-dim-meta dc-mono"
                 aria-expanded={expanded}
-                onClick={() => setExpanded((v) => !v)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpanded((v) => !v);
+                }}
                 data-testid={`task-subtasks-toggle-${task.id}`}
                 title={expanded ? "Collapse subtasks" : "Expand subtasks"}
               >
@@ -164,9 +278,10 @@ export function TaskRow({
           </div>
 
           {hasMeta && (
-            <div className="dc-task-meta-inline">
-              {showProject && projectDisplay &&
-                (onOpenProjectDetail && task.effectiveProjectId ? (
+            <div className="dc-task-meta-inline dc-dim-meta">
+              {showProject &&
+                projectDisplay &&
+                (onOpenProjectDetail && task.effectiveProjectId && !selectMode ? (
                   <button
                     type="button"
                     className="dc-task-meta-item dc-task-meta-project dc-task-project-btn"
@@ -242,7 +357,7 @@ export function TaskRow({
           {doLabel && (
             <button
               type="button"
-              className={`dc-task-date-btn dc-mono${
+              className={`dc-task-date-btn dc-dim-meta dc-mono${
                 !isDone && task.doDate && task.doDate < localToday
                   ? " is-overdue"
                   : task.doDate === localToday
@@ -260,7 +375,7 @@ export function TaskRow({
           {dueLabel && (
             <button
               type="button"
-              className={`dc-task-date-btn dc-mono is-due${
+              className={`dc-task-date-btn dc-dim-meta dc-mono is-due${
                 !isDone && task.dueDate && task.dueDate < localToday
                   ? " is-overdue"
                   : task.dueDate === localToday
@@ -275,10 +390,10 @@ export function TaskRow({
               Due {dueLabel}
             </button>
           )}
-          {!doLabel && !dueLabel && !readOnly && onQuickUpdate && (
+          {!doLabel && !dueLabel && !readOnly && onQuickUpdate && !selectMode && (
             <button
               type="button"
-              className="dc-task-date-btn is-empty-date"
+              className="dc-task-date-btn dc-dim-meta is-empty-date"
               onClick={(e) => openDatePicker(task, "doDate", e)}
               aria-label="Set Do or Due date"
               title="Set Do or Due date"
@@ -300,45 +415,89 @@ export function TaskRow({
             const subDoLabel = formatTaskDateLabel(sub.doDate, localToday);
             const subDueLabel = formatTaskDateLabel(sub.dueDate, localToday);
             const subStars = TASK_PRIORITY_ASTERISKS[sub.priority];
+            const subSelected = Boolean(
+              selectMode && !subDone && selectedIds?.has(sub.id),
+            );
+            const subRevealed = Boolean(
+              revealedTaskId === sub.id ||
+                (datePicker && datePicker.targetTask.id === sub.id),
+            );
             return (
               <div
                 key={sub.id}
-                className={`dc-task-subtask-row${subDone ? " is-done" : ""}`}
+                className={[
+                  "dc-task-subtask-row",
+                  subDone ? "is-done" : "",
+                  subSelected ? "is-selected-batch" : "",
+                  subRevealed ? "is-revealed" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
                 data-testid={`subtask-row-${sub.id}`}
+                onPointerDown={(e) => handleRowPointerDown(sub.id, e)}
+                onPointerUp={handleRowPointerEnd}
+                onPointerCancel={handleRowPointerEnd}
+                onPointerLeave={handleRowPointerEnd}
+                onClick={(e) => handleRowClick(sub, e)}
               >
-                <button
-                  type="button"
-                  className={`dc-task-check is-sm is-prio-${sub.priority}${subDone ? " is-checked" : ""}`}
-                  aria-label={
-                    subDone
-                      ? `Mark subtask "${sub.title}" incomplete`
-                      : `Complete subtask "${sub.title}"`
-                  }
-                  disabled={readOnly}
-                  onClick={() => {
-                    if (readOnly) return;
-                    if (subDone) {
-                      onUncomplete?.(sub);
-                    } else {
-                      onComplete(sub);
+                {selectMode && !subDone ? (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={subSelected}
+                    className={`dc-task-select-check is-sm${subSelected ? " is-checked" : ""}`}
+                    aria-label={`Select subtask "${sub.title}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleSelect?.(sub, e.shiftKey);
+                    }}
+                    data-testid={`select-task-${sub.id}`}
+                  >
+                    {subSelected && <Icon name="check" size={10} />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`dc-task-check is-sm is-prio-${sub.priority}${subDone ? " is-checked" : ""}`}
+                    aria-label={
+                      subDone
+                        ? `Mark subtask "${sub.title}" incomplete`
+                        : `Complete subtask "${sub.title}"`
                     }
-                  }}
-                  data-testid={`task-check-${sub.id}`}
-                >
-                  {subDone && <Icon name="check" size={10} />}
-                </button>
+                    disabled={readOnly}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (readOnly) return;
+                      if (subDone) {
+                        onUncomplete?.(sub);
+                      } else {
+                        onComplete(sub);
+                      }
+                    }}
+                    data-testid={`task-check-${sub.id}`}
+                  >
+                    {subDone && <Icon name="check" size={10} />}
+                  </button>
+                )}
                 <div className="dc-task-subtask-main">
                   <button
                     type="button"
                     className="dc-task-subtask-title"
-                    onClick={() => onOpenDetail(sub)}
+                    onClick={(e) => {
+                      if (selectMode && !subDone && onToggleSelect) {
+                        e.stopPropagation();
+                        onToggleSelect(sub, e.shiftKey);
+                        return;
+                      }
+                      onOpenDetail(sub);
+                    }}
                     data-testid={`task-open-${sub.id}`}
                   >
                     {sub.title}
                   </button>
                   {subStars && (
                     <span
-                      className={`dc-prio-stars is-prio-${sub.priority}`}
+                      className={`dc-prio-stars dc-dim-meta is-prio-${sub.priority}`}
                       title={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
                       aria-label={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
                     >
@@ -347,14 +506,14 @@ export function TaskRow({
                   )}
                 </div>
                 {sub.effortMinutes && (
-                  <span className="dc-task-meta-item dc-mono">
+                  <span className="dc-task-meta-item dc-dim-meta dc-mono">
                     ~{formatEffortMinutes(sub.effortMinutes)}
                   </span>
                 )}
-                {(subDoLabel || (!subDueLabel && !readOnly && onQuickUpdate)) && (
+                {(subDoLabel || (!subDueLabel && !readOnly && onQuickUpdate && !selectMode)) && (
                   <button
                     type="button"
-                    className={`dc-task-date-btn is-sm dc-mono${
+                    className={`dc-task-date-btn dc-dim-meta is-sm dc-mono${
                       !subDone && sub.doDate && sub.doDate < localToday
                         ? " is-overdue"
                         : sub.doDate === localToday
@@ -384,7 +543,7 @@ export function TaskRow({
                 {subDueLabel && (
                   <button
                     type="button"
-                    className={`dc-task-date-btn is-sm is-due dc-mono${
+                    className={`dc-task-date-btn dc-dim-meta is-sm is-due dc-mono${
                       !subDone && sub.dueDate && sub.dueDate < localToday
                         ? " is-overdue"
                         : sub.dueDate === localToday
@@ -407,7 +566,7 @@ export function TaskRow({
             );
           })}
 
-          {!readOnly && onAddSubtaskQuickCapture && (
+          {!readOnly && onAddSubtaskQuickCapture && !selectMode && (
             <button
               type="button"
               className="dc-task-add-wide-btn is-subtask"

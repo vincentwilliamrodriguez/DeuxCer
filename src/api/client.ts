@@ -6,6 +6,8 @@ import type {
   ArchiveTaskTermResponse,
   AuthMeResponse,
   BackgroundJobRecord,
+  BatchTasksRequest,
+  BatchTasksResponse,
   BlocklistAddRequest,
   BulkDeleteEntitiesRequest,
   BulkDeleteEntitiesResponse,
@@ -2259,4 +2261,20 @@ export function rescheduleOverdueTasksApi(
       body: JSON.stringify(body),
     },
   );
+}
+
+export function batchUpdateTasksApi(
+  body: BatchTasksRequest,
+): Promise<BatchTasksResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<BatchTasksResponse>(
+      "batchUpdateTasks",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<BatchTasksResponse>(`${API_BASE}/tasks/batch`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }

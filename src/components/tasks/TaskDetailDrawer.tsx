@@ -29,6 +29,7 @@ import { formatTaskDateLabel } from "../../utils/taskDates.js";
 import { DropdownSelect } from "../DropdownSelect.js";
 import { Icon } from "../Icon.js";
 import { TaskDatePopover } from "./TaskDatePopover.js";
+import { TaskRow } from "./TaskRow.js";
 
 export interface TaskDetailDrawerProps {
   task: TaskRecord | null;
@@ -37,11 +38,18 @@ export interface TaskDetailDrawerProps {
   localToday: string;
   readOnly: boolean;
   quickCaptureOpen?: boolean;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelectMode?: () => void;
+  onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   onClose: () => void;
   onSave: (id: number, body: UpdateTaskRequest) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
   onComplete: (task: TaskRecord) => void;
   onUncomplete: (task: TaskRecord) => void;
+  onQuickUpdate?: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onOpenQuickCaptureForSubtask: (parentTask: TaskRecord) => void;
   onSelectSubtask: (subtask: TaskRecord) => void;
 }
@@ -72,11 +80,18 @@ export function TaskDetailDrawer({
   localToday,
   readOnly,
   quickCaptureOpen = false,
+  selectMode = false,
+  selectedIds,
+  onToggleSelectMode,
+  onToggleSelectTask,
+  revealedTaskId = null,
+  onRevealTask,
   onClose,
   onSave,
   onDelete,
   onComplete,
   onUncomplete,
+  onQuickUpdate,
   onOpenQuickCaptureForSubtask,
   onSelectSubtask,
 }: TaskDetailDrawerProps) {
@@ -238,8 +253,11 @@ export function TaskDetailDrawer({
   }, [flushAutoSave, onClose]);
 
   useModalFocusTrap(Boolean(task), drawerRef, {
-    enabled: !quickCaptureOpen && !drawerDatePicker,
-    onEscape: handleClose,
+    enabled: !quickCaptureOpen && !drawerDatePicker && !selectMode,
+    onEscape: () => {
+      if (document.querySelector(".dc-date-popover")) return;
+      handleClose();
+    },
   });
 
   const projectOptions = useMemo(
@@ -763,65 +781,93 @@ export function TaskDetailDrawer({
             />
           </label>
 
-          {task.parentTaskId === null && (
-            <div className="dc-field dc-drawer-subtasks">
-              <div className="dc-drawer-subtasks-head">
-                <span className="dc-field-label">
-                  Subtasks ({task.subtaskCompletedCount}/{task.subtaskCount})
-                </span>
-              </div>
-              {(task.subtasks ?? []).length > 0 && (
-                <div className="dc-drawer-subtasks-list">
-                  {(task.subtasks ?? []).map((sub) => {
-                    const subDone = sub.status === "done";
-                    return (
-                      <div
-                        key={sub.id}
-                        className={`dc-task-subtask-row${subDone ? " is-done" : ""}`}
-                      >
-                        <button
-                          type="button"
-                          className={`dc-task-check is-sm is-prio-${sub.priority}${subDone ? " is-checked" : ""}`}
-                          disabled={readOnly}
-                          aria-label={
-                            subDone
-                              ? `Mark subtask "${sub.title}" incomplete`
-                              : `Complete subtask "${sub.title}"`
-                          }
-                          onClick={() => {
-                            if (readOnly) return;
-                            if (subDone) onUncomplete(sub);
-                            else onComplete(sub);
-                          }}
-                        >
-                          {subDone && <Icon name="check" size={10} />}
-                        </button>
-                        <button
-                          type="button"
-                          className="dc-task-subtask-title"
-                          onClick={() => onSelectSubtask(sub)}
-                        >
-                          {sub.title}
-                        </button>
-                      </div>
-                    );
-                  })}
+          {task.parentTaskId === null && (() => {
+            const subtasks = task.subtasks ?? [];
+            const sortedSubtasks = [
+              ...subtasks.filter((s) => s.status !== "done"),
+              ...subtasks.filter((s) => s.status === "done"),
+            ];
+            const hasOpenSubtasks = subtasks.some((s) => s.status !== "done");
+            return (
+              <div className="dc-field dc-drawer-subtasks">
+                <div className="dc-drawer-subtasks-head">
+                  <span className="dc-field-label">
+                    Subtasks ({task.subtaskCompletedCount}/{task.subtaskCount})
+                  </span>
+                  {!readOnly && onToggleSelectMode && hasOpenSubtasks && (
+                    <button
+                      type="button"
+                      className={`dc-icon-btn dc-select-toggle-btn${selectMode ? " is-active" : ""}`}
+                      aria-label={
+                        selectMode ? "Exit select mode" : "Select subtasks"
+                      }
+                      title={
+                        selectMode ? "Exit select mode" : "Select subtasks"
+                      }
+                      aria-pressed={selectMode}
+                      onClick={onToggleSelectMode}
+                      data-testid="drawer-subtasks-select-toggle"
+                    >
+                      <Icon name="checkSquare" size={14} />
+                    </button>
+                  )}
                 </div>
-              )}
 
-              {!readOnly && (
-                <button
-                  type="button"
-                  className="dc-task-add-wide-btn is-subtask"
-                  onClick={() => onOpenQuickCaptureForSubtask(task)}
-                  data-testid="drawer-add-subtask-trigger"
-                >
-                  <Icon name="plus" size={12} />
-                  <span>Add Task</span>
-                </button>
-              )}
-            </div>
-          )}
+                {sortedSubtasks.length > 0 ? (
+                  <div className="dc-tasks-group">
+                    <div
+                      className="dc-task-list"
+                      data-testid="drawer-subtasks-list"
+                    >
+                      {sortedSubtasks.map((sub) => (
+                        <TaskRow
+                          key={sub.id}
+                          task={sub}
+                          localToday={localToday}
+                          readOnly={readOnly}
+                          showProject={false}
+                          selectMode={selectMode}
+                          selectedIds={selectedIds}
+                          onToggleSelect={onToggleSelectTask}
+                          revealedTaskId={revealedTaskId}
+                          onRevealTask={onRevealTask}
+                          onComplete={onComplete}
+                          onUncomplete={onUncomplete}
+                          onOpenDetail={onSelectSubtask}
+                          onQuickUpdate={onQuickUpdate}
+                        />
+                      ))}
+                    </div>
+
+                    {!readOnly && !selectMode && (
+                      <button
+                        type="button"
+                        className="dc-task-add-wide-btn"
+                        onClick={() => onOpenQuickCaptureForSubtask(task)}
+                        data-testid="drawer-add-subtask-trigger"
+                      >
+                        <Icon name="plus" size={13} />
+                        <span>Add Task</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  !readOnly &&
+                  !selectMode && (
+                    <button
+                      type="button"
+                      className="dc-task-add-wide-btn"
+                      onClick={() => onOpenQuickCaptureForSubtask(task)}
+                      data-testid="drawer-add-subtask-trigger"
+                    >
+                      <Icon name="plus" size={13} />
+                      <span>Add Task</span>
+                    </button>
+                  )
+                )}
+              </div>
+            );
+          })()}
 
           <TaskDatePopover
             anchorEl={drawerDatePicker?.anchorEl ?? null}

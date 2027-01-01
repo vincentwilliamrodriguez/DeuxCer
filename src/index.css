@@ -7678,6 +7678,13 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
   border-top: 1px solid var(--dc-border-hairline);
 }
 
+.dc-drawer-subtasks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .dc-drawer-subtasks-list {
   display: grid;
   gap: 4px;
@@ -8460,6 +8467,264 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
     flex-wrap: nowrap;
     gap: 3px;
     min-height: 7px;
+  }
+}
+
+/* =========================================================================
+   Subtle TaskRow Metadata Dimming & Phase 7 Bulk Task Editing (`Select` Mode)
+   ========================================================================= */
+
+.dc-select-toggle-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dc-select-toggle-btn.is-active {
+  color: var(--dc-accent-text);
+  background: var(--dc-accent-soft);
+  border-color: var(--dc-accent-border);
+}
+
+/* Subtle secondary metadata at rest (checkbox & title stay at opacity: 1) */
+.dc-task-item .dc-dim-meta {
+  opacity: 0.48;
+  transition: opacity 0.14s ease;
+}
+
+.dc-task-item .dc-task-date-btn.is-overdue.dc-dim-meta {
+  opacity: 0.72;
+}
+
+@media (hover: hover) {
+  .dc-task-item:hover .dc-task-row .dc-dim-meta,
+  .dc-task-subtask-row:hover .dc-dim-meta {
+    opacity: 1;
+  }
+}
+
+.dc-task-item:focus-within .dc-task-row .dc-dim-meta,
+.dc-task-item.is-revealed > .dc-task-row .dc-dim-meta,
+.dc-task-subtask-row:focus-within .dc-dim-meta,
+.dc-task-subtask-row.is-revealed .dc-dim-meta,
+.dc-task-item.is-select-mode .dc-dim-meta {
+  opacity: 1;
+}
+
+/* Select Mode Checkbox & Row Highlight */
+.dc-task-select-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid var(--dc-border-strong);
+  background: transparent;
+  color: #06140e;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  margin-top: 1px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.dc-task-select-check.is-sm {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  margin-top: 0;
+}
+
+.dc-task-select-check.is-checked {
+  background: var(--dc-accent);
+  border-color: var(--dc-accent);
+}
+
+.dc-task-item.is-select-mode .dc-task-row,
+.dc-task-item.is-select-mode .dc-task-subtask-row {
+  cursor: pointer;
+}
+
+.dc-task-item.is-selected-batch {
+  background: rgba(16, 185, 129, 0.08);
+  box-shadow: inset 2px 0 0 var(--dc-accent);
+}
+
+.dc-task-subtask-row.is-selected-batch {
+  background: rgba(16, 185, 129, 0.09);
+  border-radius: 6px;
+}
+
+/* Sticky Bottom Bulk Action Bar */
+.dc-batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 125;
+  width: min(520px, calc(100vw - 24px));
+  display: grid;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.dc-batch-bar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  border: 1px solid var(--dc-border-strong);
+  background: rgba(14, 24, 19, 0.96);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
+}
+
+.dc-batch-count {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-border-control);
+  background: var(--dc-bg-raised);
+  color: var(--dc-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.dc-batch-count.is-active {
+  border-color: var(--dc-accent-border);
+  background: var(--dc-accent-soft);
+  color: var(--dc-accent-text);
+}
+
+.dc-batch-actions {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dc-batch-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 44px;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dc-text-secondary);
+  font-family: var(--dc-font-sans);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.dc-batch-action-btn:hover:not(:disabled),
+.dc-batch-action-btn.is-open {
+  background: var(--dc-bg-hover);
+  color: var(--dc-text-primary);
+  border-color: var(--dc-border-hairline);
+}
+
+.dc-batch-action-btn.is-danger:hover:not(:disabled),
+.dc-batch-action-btn.is-danger.is-open {
+  color: #e4a3a3;
+  background: rgba(201, 114, 114, 0.14);
+  border-color: rgba(201, 114, 114, 0.28);
+}
+
+.dc-batch-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.dc-batch-action-caption {
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.dc-batch-util {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-left: 6px;
+  border-left: 1px solid var(--dc-border-hairline);
+}
+
+.dc-batch-util-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dc-batch-util-btn.is-active {
+  color: var(--dc-accent-text);
+  background: var(--dc-accent-soft);
+}
+
+.dc-batch-popover {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: var(--dc-radius-card);
+  border: 1px solid var(--dc-border-strong);
+  background: var(--dc-bg-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+.dc-alert.is-error.dc-batch-confirm {
+  background: linear-gradient(rgba(224, 82, 82, 0.14), rgba(224, 82, 82, 0.14)),
+    var(--dc-bg-card);
+  background-color: var(--dc-bg-card);
+  border-color: rgba(224, 82, 82, 0.36);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+}
+
+@media (max-width: 768px) {
+  .dc-batch-bar {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 16px);
+  }
+}
+
+@media (max-width: 460px) {
+  .dc-batch-bar-inner {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .dc-batch-action-btn {
+    min-width: 36px;
+    padding: 4px 3px;
+  }
+
+  .dc-batch-action-caption {
+    font-size: 9px;
+  }
+
+  .dc-batch-util {
+    padding-left: 4px;
   }
 }
 

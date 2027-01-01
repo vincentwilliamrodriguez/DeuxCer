@@ -39,6 +39,12 @@ export interface TasksUpcomingViewProps {
   readOnly: boolean;
   viewMode: UpcomingViewMode;
   onViewModeChange: (mode: UpcomingViewMode) => void;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelectMode?: () => void;
+  onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
@@ -64,6 +70,12 @@ export function TasksUpcomingView({
   readOnly,
   viewMode,
   onViewModeChange,
+  selectMode = false,
+  selectedIds,
+  onToggleSelectMode,
+  onToggleSelectTask,
+  revealedTaskId = null,
+  onRevealTask,
   onCompleteTask,
   onUncompleteTask,
   onOpenTaskDetail,
@@ -222,6 +234,19 @@ export function TasksUpcomingView({
               <Icon name="calendar" size={14} />
             </button>
           </div>
+          {!readOnly && onToggleSelectMode && (
+            <button
+              type="button"
+              className={`dc-icon-btn dc-select-toggle-btn${selectMode ? " is-active" : ""}`}
+              aria-label={selectMode ? "Exit select mode" : "Select tasks"}
+              title={selectMode ? "Exit select mode" : "Select tasks"}
+              aria-pressed={selectMode}
+              onClick={onToggleSelectMode}
+              data-testid="tasks-select-toggle"
+            >
+              <Icon name="checkSquare" size={14} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -311,6 +336,11 @@ export function TasksUpcomingView({
           tasks={tasks}
           loading={loading}
           readOnly={readOnly}
+          selectMode={selectMode}
+          selectedIds={selectedIds}
+          onToggleSelectTask={onToggleSelectTask}
+          revealedTaskId={revealedTaskId}
+          onRevealTask={onRevealTask}
           hasActiveFilters={hasActiveFilters}
           activeFilterPreset={activeFilterPreset}
           onCompleteTask={onCompleteTask}
@@ -340,6 +370,11 @@ export function TasksUpcomingView({
                   task={task}
                   localToday={localToday}
                   readOnly={readOnly}
+                  selectMode={selectMode}
+                  selectedIds={selectedIds}
+                  onToggleSelect={onToggleSelectTask}
+                  revealedTaskId={revealedTaskId}
+                  onRevealTask={onRevealTask}
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
@@ -365,6 +400,11 @@ export function TasksUpcomingView({
                   task={task}
                   localToday={localToday}
                   readOnly={readOnly}
+                  selectMode={selectMode}
+                  selectedIds={selectedIds}
+                  onToggleSelect={onToggleSelectTask}
+                  revealedTaskId={revealedTaskId}
+                  onRevealTask={onRevealTask}
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
@@ -448,6 +488,11 @@ export function TasksUpcomingView({
                       task={task}
                       localToday={localToday}
                       readOnly={readOnly}
+                      selectMode={selectMode}
+                      selectedIds={selectedIds}
+                      onToggleSelect={onToggleSelectTask}
+                      revealedTaskId={revealedTaskId}
+                      onRevealTask={onRevealTask}
                       onComplete={onCompleteTask}
                       onUncomplete={onUncompleteTask}
                       onOpenDetail={onOpenTaskDetail}

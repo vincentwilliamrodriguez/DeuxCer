@@ -8,6 +8,7 @@ import type {
   DataMode,
   TaskCompletionRecord,
   TaskNoProjectCounts,
+  TaskPriority,
   TaskProjectSummaryRecord,
   TaskRecord,
   TasksListResponse,
@@ -18,6 +19,7 @@ import type {
 } from "../../../shared/types.js";
 import {
   archiveTaskTermApi,
+  batchUpdateTasksApi,
   completeTaskApi,
   createTaskProjectApi,
   createTaskTermApi,
@@ -49,6 +51,7 @@ import {
   QuickCaptureFab,
   type QuickCaptureLaunchPreset,
 } from "./QuickCaptureFab.js";
+import { TaskBatchBar } from "./TaskBatchBar.js";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.js";
 import { TasksProjectsView } from "./TasksProjectsView.js";
 import { TasksTodayView } from "./TasksTodayView.js";
@@ -157,6 +160,9 @@ export function TasksWorkspace({
   const [parentTaskCandidates, setParentTaskCandidates] = useState<
     QuickCaptureParentTaskCandidate[]
   >([]);
+  const [allTasksMap, setAllTasksMap] = useState<Map<number, TaskRecord>>(
+    () => new Map(),
+  );
   const [projectTasks, setProjectTasks] = useState<TaskRecord[]>([]);
   const [projectTasksLoading, setProjectTasksLoading] = useState(false);
 
@@ -166,6 +172,15 @@ export function TasksWorkspace({
     useState<QuickCaptureLaunchPreset | null>(null);
   const [reschedulingOverdue, setReschedulingOverdue] = useState(false);
   const [undoToast, setUndoToast] = useState<TaskUndoToastState | null>(null);
+
+  // Phase 7 — Select Mode (Task-only Bulk Editing) & Subtle Row Reveal
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(
+    () => new Set(),
+  );
+  const [batchBusy, setBatchBusy] = useState(false);
+  const lastSelectedTaskIdRef = useRef<number | null>(null);
+  const [revealedTaskId, setRevealedTaskId] = useState<number | null>(null);
 
   const [localTick, setLocalTick] = useState(0);
   const undoMapRef = useRef<Map<number, CompleteTaskUndoPayload>>(new Map());
@@ -189,9 +204,36 @@ export function TasksWorkspace({
     setUndoToast(null);
     setTasksByTab({});
     setParentTaskCandidates([]);
+    setAllTasksMap(new Map());
     setCompletedDate(localToday);
+    setSelectMode(false);
+    setSelectedTaskIds(new Set());
+    lastSelectedTaskIdRef.current = null;
+    setRevealedTaskId(null);
     undoMapRef.current.clear();
   }, [mode, localToday]);
+
+  // Reset Select mode whenever switching tabs, List/Calendar, or opening/closing drawers
+  const editingTaskId = editingTask?.id ?? null;
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedTaskIds(new Set());
+    lastSelectedTaskIdRef.current = null;
+    setRevealedTaskId(null);
+  }, [activeTab, upcomingViewMode, openProjectKey, editingTaskId]);
+
+  // Tapping outside any task row clears mobile reveal state
+  useEffect(() => {
+    if (revealedTaskId === null) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.closest(".dc-task-item")) {
+        setRevealedTaskId(null);
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, [revealedTaskId]);
 
   const effectiveUpcomingView: TasksViewTab | "calendar" =
     activeTab === "upcoming" && upcomingViewMode === "calendar"
@@ -208,7 +250,7 @@ export function TasksWorkspace({
   );
 
   const handleOpenSubtaskQuickCapture = useCallback(
-    (parentTask: TaskRecord) => {
+    (parentTask: TaskRecord, defaultDoDate?: string | null) => {
       openQuickCapture({
         parentTask: {
           id: parentTask.id,
@@ -216,6 +258,7 @@ export function TasksWorkspace({
           priority: parentTask.priority,
           projectId: parentTask.effectiveProjectId,
         },
+        ...(defaultDoDate !== undefined ? { doDate: defaultDoDate } : {}),
       });
     },
     [openQuickCapture],
@@ -252,6 +295,16 @@ export function TasksWorkspace({
         setTerms(termsRes.terms);
         setProjects(projectsRes.projects);
         setNoProjectCounts(projectsRes.noProjectCounts);
+        const fullMap = new Map<number, TaskRecord>();
+        for (const t of allRes.tasks) {
+          fullMap.set(t.id, t);
+          if (t.subtasks) {
+            for (const sub of t.subtasks) {
+              fullMap.set(sub.id, sub);
+            }
+          }
+        }
+        setAllTasksMap(fullMap);
         setParentTaskCandidates(
           allRes.tasks
             .filter((t) => t.parentTaskId === null && t.status !== "done")
@@ -315,20 +368,6 @@ export function TasksWorkspace({
       .then((res) => {
         if (tasksSeqRef.current !== seq) return;
         setTasksByTab((prev) => ({ ...prev, [requestView]: res }));
-        setEditingTask((prev) => {
-          if (!prev) return null;
-          const all = [
-            ...res.tasks,
-            ...res.overdueTasks,
-            ...res.unscheduledTasks,
-          ];
-          for (const t of all) {
-            if (t.id === prev.id) return t;
-            const sub = t.subtasks?.find((s) => s.id === prev.id);
-            if (sub) return sub;
-          }
-          return prev;
-        });
       })
       .catch((err: unknown) => {
         if (
@@ -384,15 +423,6 @@ export function TasksWorkspace({
       .then((res) => {
         if (projTasksSeqRef.current !== seq) return;
         setProjectTasks(res.tasks);
-        setEditingTask((prev) => {
-          if (!prev) return null;
-          for (const t of res.tasks) {
-            if (t.id === prev.id) return t;
-            const sub = t.subtasks?.find((s) => s.id === prev.id);
-            if (sub) return sub;
-          }
-          return prev;
-        });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -720,6 +750,179 @@ export function TasksWorkspace({
     [bumpTasks],
   );
 
+  const resolvedEditingTask = useMemo(
+    () => (editingTask ? allTasksMap.get(editingTask.id) ?? editingTask : null),
+    [editingTask, allTasksMap],
+  );
+
+  // Build ordered visible open tasks (for Select All & Shift+Click range select)
+  const visibleSourceTasks = useMemo<TaskRecord[]>(() => {
+    if (resolvedEditingTask && resolvedEditingTask.parentTaskId === null) {
+      return resolvedEditingTask.subtasks ?? [];
+    }
+    if (openProjectKey !== null && openProjectKey !== "new") {
+      return projectTasks;
+    }
+    if (activeTab === "today") {
+      return [
+        ...(currentTabResponse?.overdueTasks ?? []),
+        ...(currentTabResponse?.tasks ?? []),
+      ];
+    }
+    if (activeTab === "tomorrow") {
+      return currentTabResponse?.tasks ?? [];
+    }
+    if (activeTab === "upcoming") {
+      return [
+        ...(currentTabResponse?.tasks ?? []),
+        ...(upcomingViewMode === "list"
+          ? (currentTabResponse?.unscheduledTasks ?? [])
+          : []),
+      ];
+    }
+    return [];
+  }, [
+    resolvedEditingTask,
+    openProjectKey,
+    projectTasks,
+    activeTab,
+    currentTabResponse,
+    upcomingViewMode,
+  ]);
+
+  const { visibleSelectableIds, taskByIdMap } = useMemo(() => {
+    const ids: number[] = [];
+    const seen = new Set<number>();
+    const map = new Map<number, TaskRecord>();
+    const push = (t: TaskRecord) => {
+      if (t.status === "done") return;
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        ids.push(t.id);
+      }
+      map.set(t.id, t);
+    };
+    for (const t of visibleSourceTasks) {
+      push(t);
+      if (t.subtasks && t.subtasks.length > 0) {
+        for (const sub of t.subtasks) {
+          push(sub);
+        }
+      }
+    }
+    return { visibleSelectableIds: ids, taskByIdMap: map };
+  }, [visibleSourceTasks]);
+
+  const allVisibleSelected =
+    visibleSelectableIds.length > 0 &&
+    visibleSelectableIds.every((id) => selectedTaskIds.has(id));
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedTaskIds(new Set());
+    lastSelectedTaskIdRef.current = null;
+  }, []);
+
+  const toggleSelectMode = useCallback(() => {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedTaskIds(new Set());
+        lastSelectedTaskIdRef.current = null;
+      } else {
+        setRevealedTaskId(null);
+      }
+      return !prev;
+    });
+  }, []);
+
+  const handleToggleSelectTask = useCallback(
+    (task: TaskRecord, shiftKey: boolean) => {
+      if (task.status === "done") return;
+      const collectWithOpenChildren = (t: TaskRecord): number[] => {
+        const out = [t.id];
+        if (t.parentTaskId === null && t.subtasks && t.subtasks.length > 0) {
+          for (const sub of t.subtasks) {
+            if (sub.status !== "done") out.push(sub.id);
+          }
+        }
+        return out;
+      };
+
+      setSelectedTaskIds((prev) => {
+        const next = new Set(prev);
+        const anchorId = lastSelectedTaskIdRef.current;
+
+        if (shiftKey && anchorId !== null) {
+          const aIdx = visibleSelectableIds.indexOf(anchorId);
+          const bIdx = visibleSelectableIds.indexOf(task.id);
+          if (aIdx !== -1 && bIdx !== -1) {
+            const start = Math.min(aIdx, bIdx);
+            const end = Math.max(aIdx, bIdx);
+            for (let i = start; i <= end; i++) {
+              const id = visibleSelectableIds[i]!;
+              next.add(id);
+              const rec = taskByIdMap.get(id);
+              if (rec) {
+                for (const cid of collectWithOpenChildren(rec)) {
+                  next.add(cid);
+                }
+              }
+            }
+            return next;
+          }
+        }
+
+        const groupIds = collectWithOpenChildren(task);
+        if (next.has(task.id)) {
+          for (const gid of groupIds) next.delete(gid);
+        } else {
+          for (const gid of groupIds) next.add(gid);
+        }
+        return next;
+      });
+      lastSelectedTaskIdRef.current = task.id;
+    },
+    [visibleSelectableIds, taskByIdMap],
+  );
+
+  const handleSelectAllToggle = useCallback(() => {
+    if (allVisibleSelected) {
+      setSelectedTaskIds(new Set());
+      lastSelectedTaskIdRef.current = null;
+    } else {
+      setSelectedTaskIds(new Set(visibleSelectableIds));
+    }
+  }, [allVisibleSelected, visibleSelectableIds]);
+
+  const runBatchAction = useCallback(
+    async (
+      payload: Omit<Parameters<typeof batchUpdateTasksApi>[0], "taskIds">,
+      exitAfter: boolean,
+    ) => {
+      if (readOnly || selectedTaskIds.size === 0) return;
+      setBatchBusy(true);
+      setTasksError(null);
+      try {
+        await batchUpdateTasksApi({
+          ...payload,
+          taskIds: Array.from(selectedTaskIds),
+          localToday,
+        });
+        if (exitAfter) {
+          exitSelectMode();
+        }
+        bumpTasks();
+      } catch (err) {
+        setTasksError(
+          err instanceof Error ? err.message : "Batch action failed.",
+        );
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [readOnly, selectedTaskIds, localToday, exitSelectMode, bumpTasks],
+  );
+
   return (
     <div className="dc-tasks-workspace" data-testid="tasks-workspace">
       {tasksError && (
@@ -749,6 +952,12 @@ export function TasksWorkspace({
           upcomingAssessments={currentTabResponse?.upcomingAssessments ?? []}
           loading={tasksLoading && !currentTabResponse}
           readOnly={readOnly}
+          selectMode={selectMode}
+          selectedIds={selectedTaskIds}
+          onToggleSelectMode={toggleSelectMode}
+          onToggleSelectTask={handleToggleSelectTask}
+          revealedTaskId={revealedTaskId}
+          onRevealTask={setRevealedTaskId}
           reschedulingOverdue={reschedulingOverdue}
           onRescheduleOverdue={() => void handleRescheduleOverdue()}
           onCompleteTask={(t) => void handleCompleteTask(t)}
@@ -768,12 +977,20 @@ export function TasksWorkspace({
           tasks={currentTabResponse?.tasks ?? []}
           loading={tasksLoading && !currentTabResponse}
           readOnly={readOnly}
+          selectMode={selectMode}
+          selectedIds={selectedTaskIds}
+          onToggleSelectMode={toggleSelectMode}
+          onToggleSelectTask={handleToggleSelectTask}
+          revealedTaskId={revealedTaskId}
+          onRevealTask={setRevealedTaskId}
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
           onOpenProjectDetail={(projectId) => setOpenProjectKey(projectId)}
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
-          onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
+          onAddSubtaskQuickCapture={(parent) =>
+            handleOpenSubtaskQuickCapture(parent, localTomorrow)
+          }
           onOpenQuickCaptureForTomorrow={() =>
             openQuickCapture({ doDate: localTomorrow })
           }
@@ -790,6 +1007,12 @@ export function TasksWorkspace({
           readOnly={readOnly}
           viewMode={upcomingViewMode}
           onViewModeChange={setUpcomingViewMode}
+          selectMode={selectMode}
+          selectedIds={selectedTaskIds}
+          onToggleSelectMode={toggleSelectMode}
+          onToggleSelectTask={handleToggleSelectTask}
+          revealedTaskId={revealedTaskId}
+          onRevealTask={setRevealedTaskId}
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}
@@ -825,7 +1048,13 @@ export function TasksWorkspace({
         projectTasksLoading={projectTasksLoading}
         localToday={localToday}
         readOnly={readOnly}
-        stackDisabled={Boolean(editingTask || quickCaptureOpen)}
+        stackDisabled={Boolean(editingTask || quickCaptureOpen || selectMode)}
+        selectMode={selectMode}
+        selectedIds={selectedTaskIds}
+        onToggleSelectMode={toggleSelectMode}
+        onToggleSelectTask={handleToggleSelectTask}
+        revealedTaskId={revealedTaskId}
+        onRevealTask={setRevealedTaskId}
         onClose={() => setOpenProjectKey(null)}
         onSwitchToProjectKey={(key) => setOpenProjectKey(key)}
         onCreateProject={handleCreateProject}
@@ -842,31 +1071,78 @@ export function TasksWorkspace({
       />
 
       <TaskDetailDrawer
-        task={editingTask}
+        task={resolvedEditingTask}
         projects={projects}
         parentTaskCandidates={parentTaskCandidates}
         localToday={localToday}
         readOnly={readOnly}
         quickCaptureOpen={quickCaptureOpen}
+        selectMode={selectMode}
+        selectedIds={selectedTaskIds}
+        onToggleSelectMode={toggleSelectMode}
+        onToggleSelectTask={handleToggleSelectTask}
+        revealedTaskId={revealedTaskId}
+        onRevealTask={setRevealedTaskId}
         onClose={() => setEditingTask(null)}
         onSave={handleSaveTask}
         onDelete={handleDeleteTask}
         onComplete={(t) => void handleCompleteTask(t)}
         onUncomplete={(t) => void handleUncompleteTask(t)}
+        onQuickUpdate={(t, patch) => void handleQuickUpdateTask(t, patch)}
         onOpenQuickCaptureForSubtask={handleOpenSubtaskQuickCapture}
         onSelectSubtask={setEditingTask}
       />
 
-      <QuickCaptureFab
-        open={quickCaptureOpen}
-        initialPreset={quickCapturePreset}
+      {!selectMode && (
+        <QuickCaptureFab
+          open={quickCaptureOpen}
+          initialPreset={quickCapturePreset}
+          localToday={localToday}
+          projects={projects}
+          parentTaskCandidates={parentTaskCandidates}
+          readOnly={readOnly}
+          onOpen={() => openQuickCapture(null)}
+          onClose={() => setQuickCaptureOpen(false)}
+          onSubmit={handleQuickCaptureSubmit}
+        />
+      )}
+
+      <TaskBatchBar
+        selectMode={selectMode}
+        selectedCount={selectedTaskIds.size}
+        totalSelectableCount={visibleSelectableIds.length}
+        allVisibleSelected={allVisibleSelected}
+        busy={batchBusy}
         localToday={localToday}
         projects={projects}
-        parentTaskCandidates={parentTaskCandidates}
-        readOnly={readOnly}
-        onOpen={() => openQuickCapture(null)}
-        onClose={() => setQuickCaptureOpen(false)}
-        onSubmit={handleQuickCaptureSubmit}
+        onSelectAllToggle={handleSelectAllToggle}
+        onExitSelectMode={exitSelectMode}
+        onComplete={() => void runBatchAction({ action: "complete" }, true)}
+        onReschedule={(field, iso) => {
+          if (field === "dueDate") {
+            void runBatchAction(
+              iso === null
+                ? { action: "reschedule", clearDueDate: true }
+                : { action: "reschedule", dueDate: iso },
+              false,
+            );
+          } else {
+            void runBatchAction(
+              iso === null
+                ? { action: "reschedule", clearDoDate: true }
+                : { action: "reschedule", doDate: iso },
+              false,
+            );
+          }
+        }}
+        onSetProject={(projectId) =>
+          void runBatchAction({ action: "set_project", projectId }, false)
+        }
+        onSetPriority={(priority) =>
+          void runBatchAction({ action: "set_priority", priority }, false)
+        }
+        onDuplicate={() => void runBatchAction({ action: "duplicate" }, true)}
+        onDelete={() => void runBatchAction({ action: "delete" }, true)}
       />
 
       {undoToast && (

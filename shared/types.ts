@@ -2077,3 +2077,29 @@ export interface RescheduleOverdueResponse {
   updatedCount: number;
   taskIds: number[];
 }
+
+export type TaskBatchAction =
+  | "complete"
+  | "reschedule"
+  | "set_project"
+  | "set_priority"
+  | "duplicate"
+  | "delete";
+
+export interface BatchTasksRequest {
+  taskIds: number[];
+  action: TaskBatchAction;
+  localToday?: string;
+  doDate?: string | null;
+  dueDate?: string | null;
+  clearDoDate?: boolean;
+  clearDueDate?: boolean;
+  projectId?: number | null;
+  priority?: TaskPriority;
+}
+
+export interface BatchTasksResponse {
+  affectedCount: number;
+  taskIds: number[];
+  createdTaskIds?: number[];
+}

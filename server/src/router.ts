@@ -28,6 +28,7 @@ import type {
   ActivitiesUpdateRequest,
   ApiResult,
   AuthUser,
+  BatchTasksRequest,
   BlocklistAddRequest,
   BulkDeleteEntitiesRequest,
   BulletEntityAttachRequest,
@@ -112,6 +113,7 @@ import {
 } from "./repositories/entriesRepository.js";
 import {
   archiveTaskTerm,
+  batchUpdateTasks,
   completeTask,
   createTask,
   createTaskProject,
@@ -2965,6 +2967,19 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as RescheduleOverdueRequest;
         sendMutatedOk(res, ctx, rescheduleOverdueTasks(ctx.db, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/batch",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as BatchTasksRequest;
+        sendMutatedOk(res, ctx, batchUpdateTasks(ctx.db, body, nowFn));
       } catch (err) {
         next(err);
       }

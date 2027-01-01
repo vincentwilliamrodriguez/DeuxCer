@@ -43,23 +43,24 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 - [x] Typecheck passes.
 - [x] Verify in browser at `1280×900` and `390×844`.
 
-### US-P7-02: Toggleable Task-Only Batch Editing (`Select` Mode)
+### US-P7-02: Toggleable Task-Only Batch Editing (`Select` Mode) *(Implemented & Verified)*
 **Description:** As a user who occasionally falls behind or reorganizes a course, I want a minimalist `Select` icon button across `Today`, `Tomorrow`, `Upcoming`, and `Projects` so I can act on one or multiple tasks (including subtasks) at once—complete, reschedule, move, re-prioritize, duplicate, or delete.
 
 **Acceptance Criteria:**
-- [ ] Adds an icon-only **`Select`** toggle button (with tooltip & `aria-label`) in the toolbar of `Today`, `Tomorrow`, `Upcoming`, and inside any open `Project`'s task list (does NOT bulk-edit Projects themselves).
-- [ ] When active, both **main tasks and visible subtasks** display checkboxes, clicking a row toggles selection, desktop supports `Shift+Click` range selection, and icon-only **Select All / Clear** controls are shown.
-- [ ] Works identically whether **`1`** or **multiple (`N >= 1`)** tasks are selected: the compact sticky bottom action bar appears as soon as `>= 1` task is selected (clearing mobile bottom navigation).
-- [ ] Sticky batch action bar uses **icons with tiny captions underneath** (plus compact selection count badge):
+- [x] Adds an icon-only **`Select`** toggle button (with tooltip & `aria-label`) in the toolbar of `Today`, `Tomorrow`, `Upcoming`, and inside any open `Project`'s task list (does NOT bulk-edit Projects themselves).
+- [x] When active, both **main tasks and visible subtasks** display checkboxes, clicking a row toggles selection, checking a parent task **automatically selects/deselects its open child subtasks**, desktop supports `Shift+Click` range selection, and icon-only **Select All / Clear** controls are shown.
+- [x] Works identically whether **`1`** or **multiple (`N >= 1`)** tasks are selected: the compact sticky bottom action bar appears as soon as `>= 1` task is selected (clearing mobile bottom navigation, hiding Quick Capture FAB while active).
+- [x] Sticky batch action bar uses **icons with tiny captions underneath** (plus compact selection count badge):
   - **Done** (marks selected open tasks done, respecting fixed recurrence & logging `task_completions`)
-  - **Date** (set `do_date` and/or `due_date` to Today, Tomorrow, custom date, or Clear)
+  - **Date** (unified `Do | Due` popover to set or clear Do/Due dates)
   - **Project** (move selected tasks to any active Project or `No Project`)
   - **Priority** (set `Urgent` / `High` / `Medium` / `Low` / `None`)
   - **Copy** (**Duplicate**: clones selected tasks with exact title, dates, priority, project, type, effort, description, and recurrence as open `todo` with `completed_at = NULL`, `notion_page_id = NULL`; when a selected parent task has child subtasks, **also duplicates its child subtasks** as open `todo` under the cloned parent; if both a parent and its subtask are selected, clones the subtask only once under the cloned parent; if a subtask is selected without its parent, clones it under the same `parent_task_id`)
-  - **Delete** (guarded by inline confirmation banner showing selected count)
-- [ ] Executes atomically inside one SQLite transaction (`POST /api/deuxcer/tasks/batch`), exits or clears selection cleanly on completion, and resets selection when switching tabs.
-- [ ] Typecheck and unit/integration tests pass.
-- [ ] Verify in browser on desktop and mobile.
+  - **Delete** (guarded by opaque inline confirmation banner showing selected count)
+- [x] Post-action UX: finishing/destructive actions (**Done**, **Copy**, **Delete**) clear selection and **exit `Select` mode**; property edits (**Date**, **Project**, **Priority**) **keep `Select` mode & selection active** for chaining.
+- [x] Executes atomically inside one SQLite transaction (`POST /api/deuxcer/tasks/batch`), exits or clears selection cleanly on completion, and resets selection when switching tabs.
+- [x] Typecheck and unit/integration tests pass.
+- [x] Verify in browser on desktop and mobile.
 
 ### US-P7-03: AI Batch Import & Pacing Prompt Relay — Prompt Generation
 **Description:** As a student facing a 40-video YouTube playlist or 15-chapter textbook, I want to paste the messy list (with optional lengths/weights) and describe my pacing in plain English so DeuxCer builds a grounded prompt for ChatGPT/Claude/Gemini.
@@ -116,7 +117,7 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 ## 4. Functional Requirements
 
 - **FR-TASK2-01:** Icon-only `List | Calendar` toggle in `Tasks → Upcoming` plotting tasks on **both `do_date` and `due_date`** (deduplicated when equal), with distinct muted **purple/indigo** strictly for `Assessment` items, **yellow/amber** strictly for `Due` dates, **sage/green** for `Do` dates, and **rose** for overdue items, rendering up to 2–3 truncated title chips + `+N` on desktop/tablet and up to **3** compact colored dots (+ `+` overflow) on mobile (`<= 640px`), with day drill-down and active filter parity.
-- **FR-TASK2-02:** Toggleable Task-only icon-only **`Select`** batch-edit mode across `Today`, `Tomorrow`, `Upcoming`, and inside any open `Project` (main tasks + visible subtasks; works identically for **`1`** or **`N >= 1`** selected tasks) with checkboxes, icon-only Select All/Clear, desktop `Shift+Click`, and a sticky bottom bar using **icons with tiny captions underneath** (**Done**, **Date**, **Project**, **Priority**, **Copy / Duplicate** cloning child subtasks as open `todo`, **Delete** w/ inline confirmation).
+- **FR-TASK2-02:** Toggleable Task-only icon-only **`Select`** batch-edit mode across `Today`, `Tomorrow`, `Upcoming`, inside any open `Project`, and inside **`TaskDetailDrawer`'s Subtasks section** (main tasks + visible subtasks; checking a parent **auto-selects/deselects its open child subtasks**; works identically for **`1`** or **`N >= 1`** selected tasks) with checkboxes, icon-only Select All/Clear, desktop `Shift+Click`, and a sticky bottom bar using **icons with tiny captions underneath** (**Done**, **Date**, **Project**, **Priority**, **Copy / Duplicate** cloning child subtasks as open `todo`, **Delete** w/ inline confirmation). Finishing/destructive actions (**Done**, **Copy**, **Delete**) exit `Select` mode; property edits (**Date**, **Project**, **Priority**) keep selection open for chaining.
 - **FR-TASK2-03:** Zero-key **AI Batch Import & Pacing Prompt Relay** (icon-only toolbar button next to `Select`) with unified raw items + weights textarea, natural-language pacing input, 60–90d `Date → Weekday` calendar lookup table, optional existing daily workload snapshot, flat vs. parent-subtask output mode, fence-tolerant JSON preview w/ daily effort bars and `±N` day shift, atomic apply, and 1-click **Undo Last Batch**.
 - **FR-TASK2-04:** Online-only **One-Time Notion API Import** in Settings → Tasks reusing `Notion Testing`'s discovery/parser with preview, idempotent `notion_page_id` upsert, and zero token persistence—strictly importing **active projects only** and **open (non-Done) tasks only**, skipping all Done tasks (no `task_completions` backfill) and skipping open subtasks of Done parents (leaving open tasks referencing skipped projects in `No Project`).
 - **FR-TASK2-05 (Offline Functionality):** Calendar view, Batch Editing (incl. Duplicate), and AI Batch Import Relay (prompt generation, validation, preview, apply, Undo) execute 100% offline via `shared/sqlDb.ts` in browser SQLite-WASM (`opfs-sahpool`) and auto-sync via Phase 5B LWW on reconnect; One-Time Notion API Import is cleanly gated online-only and bridges via Phase 5B's server snapshot sync.

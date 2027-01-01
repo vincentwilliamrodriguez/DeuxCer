@@ -9,6 +9,12 @@ export interface TasksTomorrowViewProps {
   tasks: TaskRecord[];
   loading: boolean;
   readOnly: boolean;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelectMode?: () => void;
+  onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
@@ -24,6 +30,12 @@ export function TasksTomorrowView({
   tasks,
   loading,
   readOnly,
+  selectMode = false,
+  selectedIds,
+  onToggleSelectMode,
+  onToggleSelectTask,
+  revealedTaskId = null,
+  onRevealTask,
   onCompleteTask,
   onUncompleteTask,
   onOpenTaskDetail,
@@ -42,9 +54,24 @@ export function TasksTomorrowView({
         <h2 className="dc-tasks-view-title">
           {formatTaskGroupHeading(localTomorrow, localToday)}
         </h2>
-        <span className="dc-tasks-count-meta dc-mono">
-          {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
-        </span>
+        <div className="dc-tasks-header-right">
+          <span className="dc-tasks-count-meta dc-mono">
+            {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
+          </span>
+          {!readOnly && onToggleSelectMode && (
+            <button
+              type="button"
+              className={`dc-icon-btn dc-select-toggle-btn${selectMode ? " is-active" : ""}`}
+              aria-label={selectMode ? "Exit select mode" : "Select tasks"}
+              title={selectMode ? "Exit select mode" : "Select tasks"}
+              aria-pressed={selectMode}
+              onClick={onToggleSelectMode}
+              data-testid="tasks-select-toggle"
+            >
+              <Icon name="checkSquare" size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {tasks.length > 0 ? (
@@ -56,6 +83,11 @@ export function TasksTomorrowView({
                 task={task}
                 localToday={localToday}
                 readOnly={readOnly}
+                selectMode={selectMode}
+                selectedIds={selectedIds}
+                onToggleSelect={onToggleSelectTask}
+                revealedTaskId={revealedTaskId}
+                onRevealTask={onRevealTask}
                 onComplete={onCompleteTask}
                 onUncomplete={onUncompleteTask}
                 onOpenDetail={onOpenTaskDetail}

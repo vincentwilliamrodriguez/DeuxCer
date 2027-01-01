@@ -30,6 +30,12 @@ export interface TasksTodayViewProps {
   upcomingAssessments: UpcomingAssessmentRecord[];
   loading: boolean;
   readOnly: boolean;
+  selectMode?: boolean;
+  selectedIds?: ReadonlySet<number>;
+  onToggleSelectMode?: () => void;
+  onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  revealedTaskId?: number | null;
+  onRevealTask?: (taskId: number | null) => void;
   reschedulingOverdue: boolean;
   onRescheduleOverdue: () => void;
   onCompleteTask: (task: TaskRecord) => void;
@@ -67,6 +73,12 @@ export function TasksTodayView({
   upcomingAssessments,
   loading,
   readOnly,
+  selectMode = false,
+  selectedIds,
+  onToggleSelectMode,
+  onToggleSelectTask,
+  revealedTaskId = null,
+  onRevealTask,
   reschedulingOverdue,
   onRescheduleOverdue,
   onCompleteTask,
@@ -186,9 +198,24 @@ export function TasksTodayView({
         <h2 className="dc-tasks-view-title">
           {formatTaskGroupHeading(localToday, localToday)}
         </h2>
-        <span className="dc-tasks-count-meta dc-mono">
-          {activeCount} active · {doneCount} done
-        </span>
+        <div className="dc-tasks-header-right">
+          <span className="dc-tasks-count-meta dc-mono">
+            {activeCount} active · {doneCount} done
+          </span>
+          {!readOnly && onToggleSelectMode && (
+            <button
+              type="button"
+              className={`dc-icon-btn dc-select-toggle-btn${selectMode ? " is-active" : ""}`}
+              aria-label={selectMode ? "Exit select mode" : "Select tasks"}
+              title={selectMode ? "Exit select mode" : "Select tasks"}
+              aria-pressed={selectMode}
+              onClick={onToggleSelectMode}
+              data-testid="tasks-select-toggle"
+            >
+              <Icon name="checkSquare" size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {upcomingAssessments.length > 0 && (
@@ -290,6 +317,11 @@ export function TasksTodayView({
                   task={task}
                   localToday={localToday}
                   readOnly={readOnly}
+                  selectMode={selectMode}
+                  selectedIds={selectedIds}
+                  onToggleSelect={onToggleSelectTask}
+                  revealedTaskId={revealedTaskId}
+                  onRevealTask={onRevealTask}
                   onComplete={onCompleteTask}
                   onUncomplete={onUncompleteTask}
                   onOpenDetail={onOpenTaskDetail}
@@ -320,6 +352,11 @@ export function TasksTodayView({
                     task={task}
                     localToday={localToday}
                     readOnly={readOnly}
+                    selectMode={selectMode}
+                    selectedIds={selectedIds}
+                    onToggleSelect={onToggleSelectTask}
+                    revealedTaskId={revealedTaskId}
+                    onRevealTask={onRevealTask}
                     onComplete={onCompleteTask}
                     onUncomplete={onUncompleteTask}
                     onOpenDetail={onOpenTaskDetail}

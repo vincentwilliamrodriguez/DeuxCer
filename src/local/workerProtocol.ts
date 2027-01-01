@@ -105,7 +105,8 @@ export type WorkerRpcMethod =
   | "deleteTask"
   | "completeTask"
   | "uncompleteTask"
-  | "rescheduleOverdueTasks";
+  | "rescheduleOverdueTasks"
+  | "batchUpdateTasks";
 
 export interface WorkerRequestMessage {
   id: number;

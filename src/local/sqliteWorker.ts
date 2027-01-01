@@ -10,6 +10,7 @@ import { HttpDomainError, makeBadRequestError, makeNotFoundError } from "../../s
 import type { SqlDb } from "../../shared/sqlDb.js";
 import type {
   ActivitiesUpdateRequest,
+  BatchTasksRequest,
   BlocklistAddRequest,
   BulkDeleteEntitiesRequest,
   BulletEntityAttachRequest,
@@ -143,6 +144,7 @@ import {
 } from "../../server/src/repositories/wikiRepository.js";
 import {
   archiveTaskTerm,
+  batchUpdateTasks,
   completeTask,
   createTask,
   createTaskProject,
@@ -1075,6 +1077,9 @@ async function handleRpc(
         requireDb(),
         p.body as RescheduleOverdueRequest,
       );
+
+    case "batchUpdateTasks":
+      return batchUpdateTasks(requireDb(), p.body as BatchTasksRequest);
 
     default:
       throw new HttpDomainError(

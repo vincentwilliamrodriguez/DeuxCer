@@ -2631,4 +2631,232 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("20. Phase 7 Bulk Task Editing & Subtle TaskRow Dimming: Select mode, parent auto-selects subtasks, chaining, Duplicate, Delete, Done & mobile clearance", async ({
+    page,
+    context,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-p7-batch-1",
+      email: "tasks.batch@example.com",
+      name: "Tasks Batch User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // Create a parent task + 1 subtask via Quick Capture
+    await page.getByTestId("tasks-quick-capture-fab").click();
+    await page
+      .getByTestId("quick-capture-input")
+      .fill("Batch Parent #study !medium ~30m");
+    await page.getByTestId("quick-capture-submit").click();
+    await expect(page.getByTestId("today-active-list")).toContainText(
+      "Batch Parent",
+    );
+
+    await page
+      .getByRole("button", { name: "Batch Parent", exact: true })
+      .click();
+    await page.getByTestId("drawer-add-subtask-trigger").click();
+    await page.getByTestId("quick-capture-input").press("Home");
+    await page.keyboard.type("Batch Child ");
+    await page.getByTestId("quick-capture-submit").click();
+    await page.getByTestId("task-drawer-close").click();
+    await expect(page.getByTestId("today-active-list")).toContainText(
+      "Batch Child",
+    );
+
+    // Verify subtle TaskRow dimming at rest vs full opacity on hover
+    const parentRow = page
+      .locator('[data-testid^="task-row-"]', { hasText: "Batch Parent" })
+      .first();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.mouse.move(10, 10);
+    await expect
+      .poll(
+        () =>
+          parentRow
+            .locator(".dc-task-meta-inline")
+            .first()
+            .evaluate((el) => Number(getComputedStyle(el).opacity)),
+        { timeout: 2000 },
+      )
+      .toBeLessThan(0.55);
+    await parentRow.hover();
+    await expect
+      .poll(
+        () =>
+          parentRow
+            .locator(".dc-task-meta-inline")
+            .first()
+            .evaluate((el) => Number(getComputedStyle(el).opacity)),
+        { timeout: 2000 },
+      )
+      .toBeGreaterThan(0.95);
+
+    // Enter icon-only Select mode
+    const selectToggle = page.getByTestId("tasks-select-toggle");
+    expect((await selectToggle.innerText()).trim()).toBe("");
+    await selectToggle.click();
+    await expect(page.getByTestId("task-batch-bar")).toBeVisible();
+    await expect(page.getByTestId("tasks-quick-capture-fab")).toHaveCount(0);
+
+    // Checking parent auto-selects its open child subtask (count = 2)
+    await parentRow.locator('[data-testid^="select-task-"]').first().click();
+    await expect(page.getByTestId("batch-selected-count")).toHaveText("2");
+
+    // Chaining property edit: Priority -> Urgent keeps Select mode active
+    await page.getByTestId("batch-action-priority").click();
+    await page.getByTestId("batch-priority-urgent").click();
+    await expect(page.getByTestId("task-batch-bar")).toBeVisible();
+    await expect(page.getByTestId("batch-selected-count")).toHaveText("2");
+    await expect(parentRow).toContainText("****");
+
+    // Duplicate clones parent + child once each (total 2 parents) and EXITS Select mode
+    await page.getByTestId("batch-action-duplicate").click();
+    await expect(page.getByTestId("task-batch-bar")).toHaveCount(0);
+    await expect(
+      page.getByTestId("today-active-list").locator('[data-testid^="task-row-"]', {
+        hasText: "Batch Parent",
+      }),
+    ).toHaveCount(2);
+
+    // Works identically for selecting ONLY 1 task -> Delete w/ inline confirm
+    await page.getByTestId("tasks-select-toggle").click();
+    const secondChildCheckbox = page
+      .locator('[data-testid^="subtask-row-"]', { hasText: "Batch Child" })
+      .last()
+      .locator('[data-testid^="select-task-"]');
+    await secondChildCheckbox.click();
+    await expect(page.getByTestId("batch-selected-count")).toHaveText("1");
+    await page.getByTestId("batch-action-delete").click();
+    await expect(page.getByTestId("batch-delete-confirm-banner")).toBeVisible();
+    const confirmBg = await page
+      .getByTestId("batch-delete-confirm-banner")
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(confirmBg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(confirmBg).toContain("rgb(");
+    await page.getByTestId("batch-delete-confirm-btn").click();
+    await expect(page.getByTestId("task-batch-bar")).toHaveCount(0);
+
+    // Reschedule one task to Tomorrow so Tomorrow tab has a parent task with a subtask due Today
+    await page.getByTestId("tasks-quick-capture-fab").click();
+    await page
+      .getByTestId("quick-capture-input")
+      .fill("Cross-Tab Parent do:tom");
+    await page.getByTestId("quick-capture-submit").click();
+    await page.getByTestId("tab-tomorrow").click();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText(
+      "Cross-Tab Parent",
+    );
+    await page
+      .getByRole("button", { name: "Cross-Tab Parent", exact: true })
+      .click();
+    await page.getByTestId("drawer-add-subtask-trigger").click();
+    await page.getByTestId("quick-capture-input").press("Home");
+    await page.keyboard.type("Sub On Today do:today ");
+    await page.getByTestId("quick-capture-submit").click();
+    await page.getByTestId("task-drawer-close").click();
+
+    // Open subtask quick-capture from Tomorrow tab -> must pre-fill do:tom!
+    const crossTabRow = page
+      .locator('[data-testid^="task-row-"]', { hasText: "Cross-Tab Parent" })
+      .first();
+    await crossTabRow.locator('[data-testid^="subtask-add-trigger-"]').click();
+    await expect(page.getByTestId("quick-capture-input")).toHaveValue(
+      /do:tom/,
+    );
+    await page.getByTestId("quick-capture-input").press("Home");
+    await page.keyboard.type("Sub On Tom ");
+    await page.getByTestId("quick-capture-submit").click();
+
+    // Task Details on Today tab must show ALL subtasks (both Today & Tomorrow subtasks!)
+    await page.getByTestId("tab-today").click();
+    await page
+      .getByRole("button", { name: "Cross-Tab Parent", exact: true })
+      .click();
+    await expect(page.getByTestId("task-detail-drawer")).toContainText(
+      "Subtasks (0/2)",
+    );
+    const drawerSubtasksList = page.getByTestId("drawer-subtasks-list");
+    await expect(drawerSubtasksList).toBeVisible();
+    await expect(
+      drawerSubtasksList.locator('[data-testid^="task-row-"]'),
+    ).toHaveCount(2);
+    await expect(drawerSubtasksList).toContainText("Sub On Today");
+    await expect(drawerSubtasksList).toContainText("Sub On Tom");
+    await expect(
+      drawerSubtasksList
+        .locator('[data-testid^="task-row-"]', { hasText: "Sub On Tom" })
+        .locator('[data-testid^="task-do-date-"]'),
+    ).toContainText("Do Tomorrow");
+
+    // Icon-only Select button inside TaskDetailDrawer enables batch editing for subtasks via TaskBatchBar
+    const drawerSelectToggle = page.getByTestId("drawer-subtasks-select-toggle");
+    await expect(drawerSelectToggle).toBeVisible();
+    expect((await drawerSelectToggle.innerText()).trim()).toBe("");
+    await drawerSelectToggle.click();
+    await expect(page.getByTestId("task-batch-bar")).toBeVisible();
+    await expect(page.getByTestId("drawer-add-subtask-trigger")).toHaveCount(0);
+    await drawerSubtasksList
+      .locator('[data-testid^="task-row-"]', { hasText: "Sub On Tom" })
+      .locator('[data-testid^="select-task-"]')
+      .click();
+    await expect(page.getByTestId("batch-selected-count")).toHaveText("1");
+    await page.getByTestId("batch-action-priority").click();
+    await page.getByTestId("batch-priority-urgent").click();
+    await expect(
+      drawerSubtasksList.locator('[data-testid^="task-row-"]', {
+        hasText: "Sub On Tom",
+      }),
+    ).toContainText("****");
+    await page.getByTestId("task-drawer-close").click();
+    await expect(page.getByTestId("task-batch-bar")).toHaveCount(0);
+
+    // Back to Today parent for mobile check
+    await page.getByTestId("tab-today").click();
+
+    // Mobile viewport check: TaskBatchBar clears bottom nav with zero horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId("tasks-select-toggle").click();
+    await page.getByTestId("batch-select-all-btn").click();
+    await expect(page.getByTestId("task-batch-bar")).toBeVisible();
+    const barBox = await page.getByTestId("task-batch-bar").boundingBox();
+    const navBox = await page
+      .getByTestId("mobile-bottom-nav")
+      .boundingBox();
+    expect(barBox!.y + barBox!.height).toBeLessThanOrEqual(navBox!.y + 2);
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(mobileOverflow).toBe(false);
+
+    // Done marks selected open tasks completed and exits Select mode
+    await page.getByTestId("batch-action-complete").click();
+    await expect(page.getByTestId("task-batch-bar")).toHaveCount(0);
+    await expect(page.getByTestId("today-done-list")).toContainText("Batch Parent");
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });
