@@ -66,6 +66,9 @@ import type {
   RescheduleOverdueRequest,
   ScaleFilterClause,
   SyncImportRequest,
+  TaskBatchRelayApplyRequest,
+  TaskBatchRelayGenerateRequest,
+  TaskBatchRelayPreviewRequest,
   TaskPriority,
   TaskProjectKind,
   TaskProjectStatus,
@@ -131,6 +134,13 @@ import {
   updateTaskProject,
   updateTaskTerm,
 } from "./repositories/tasksRepository.js";
+import {
+  applyTaskBatchRelay,
+  generateTaskBatchRelayPrompt,
+  listTaskImportBatches,
+  previewTaskBatchRelayJson,
+  undoTaskImportBatch,
+} from "./tasks/batchImportRelay.js";
 import {
   addBlocklistEntry,
   addEntityAlias,
@@ -2980,6 +2990,71 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const ctx = resolveLiveContext(req);
         const body = (req.body ?? {}) as BatchTasksRequest;
         sendMutatedOk(res, ctx, batchUpdateTasks(ctx.db, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/batch-import-relay/generate",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const body = (req.body ?? {}) as TaskBatchRelayGenerateRequest;
+        sendOk(res, generateTaskBatchRelayPrompt(targetDb, body, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/batch-import-relay/preview",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const body = (req.body ?? {}) as TaskBatchRelayPreviewRequest;
+        sendOk(res, previewTaskBatchRelayJson(targetDb, body));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    "/tasks/batch-import-relay/batches",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const targetDb = resolveDb(req);
+        const limitRaw = Number(firstQueryString(req.query.limit) ?? 20);
+        sendOk(res, { batches: listTaskImportBatches(targetDb, limitRaw) });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/batch-import-relay/apply",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as TaskBatchRelayApplyRequest;
+        sendMutatedOk(res, ctx, applyTaskBatchRelay(ctx.db, body, nowFn), 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/batch-import-relay/batches/:id/undo",
+    (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const id = String(req.params.id ?? "").trim();
+        sendMutatedOk(res, ctx, undoTaskImportBatch(ctx.db, id, nowFn));
       } catch (err) {
         next(err);
       }

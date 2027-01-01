@@ -2103,3 +2103,127 @@ export interface BatchTasksResponse {
   taskIds: number[];
   createdTaskIds?: number[];
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7 — AI Batch Import & Pacing Prompt Relay DTOs
+// ---------------------------------------------------------------------------
+
+export type TaskImportBatchSource = "ai_relay" | "notion";
+export type TaskImportBatchStatus = "applied" | "undone";
+export type TaskBatchRelayOutputMode = "flat" | "subtasks";
+
+export interface TaskImportBatchRecord {
+  id: string;
+  source: TaskImportBatchSource;
+  label: string;
+  rawInputSummary: string;
+  createdTaskIds: number[];
+  createdProjectIds: number[];
+  createdTaskCount: number;
+  status: TaskImportBatchStatus;
+  createdAt: string;
+  undoneAt: string | null;
+}
+
+export interface TaskBatchRelayGenerateRequest {
+  rawInput: string;
+  pacingRules: string;
+  startDate: string;
+  hardDeadline?: string | null;
+  targetProjectId?: number | null;
+  defaultTaskType?: TaskType;
+  outputMode: TaskBatchRelayOutputMode;
+  parentTaskTitle?: string;
+  includeWorkload: boolean;
+  calendarDays?: number;
+  mode?: DataMode;
+}
+
+export interface TaskBatchRelayWorkloadDay {
+  date: string;
+  weekday: string;
+  taskCount: number;
+  effortMinutes: number;
+  assessmentCount: number;
+}
+
+export interface TaskBatchRelayGenerateResponse {
+  promptText: string;
+  estimatedTokens: number;
+  calendarDays: number;
+  startDate: string;
+  endDate: string;
+  workloadDaysIncluded: number;
+  workloadSnapshot: TaskBatchRelayWorkloadDay[];
+}
+
+export interface TaskBatchRelayProposedItem {
+  index: number;
+  title: string;
+  doDate: string | null;
+  dueDate: string | null;
+  effortMinutes: number | null;
+  priority: TaskPriority;
+  taskType: TaskType;
+  notes: string;
+}
+
+export interface TaskBatchRelayPreviewRequest {
+  rawJson: string;
+  defaultProjectId?: number | null;
+  defaultTaskType?: TaskType;
+  dayShift?: number;
+  mode?: DataMode;
+}
+
+export interface TaskBatchRelayDayBucket {
+  date: string | null;
+  weekday: string | null;
+  existingEffortMinutes: number;
+  existingTaskCount: number;
+  existingAssessmentCount: number;
+  proposedEffortMinutes: number;
+  proposedTaskCount: number;
+  items: TaskBatchRelayProposedItem[];
+}
+
+export interface TaskBatchRelayPreviewResponse {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  parentTitle: string | null;
+  items: TaskBatchRelayProposedItem[];
+  byDate: TaskBatchRelayDayBucket[];
+  totalProposedEffortMinutes: number;
+}
+
+export interface TaskBatchRelayApplyItemInput {
+  title: string;
+  doDate?: string | null;
+  dueDate?: string | null;
+  effortMinutes?: number | null;
+  priority?: TaskPriority;
+  taskType?: TaskType;
+  notes?: string;
+}
+
+export interface TaskBatchRelayApplyRequest {
+  items: TaskBatchRelayApplyItemInput[];
+  outputMode: TaskBatchRelayOutputMode;
+  targetProjectId?: number | null;
+  parentTaskTitle?: string;
+  defaultTaskType?: TaskType;
+  label?: string;
+  rawInputSummary?: string;
+}
+
+export interface TaskBatchRelayApplyResponse {
+  batch: TaskImportBatchRecord;
+  createdTaskCount: number;
+  parentTaskId: number | null;
+}
+
+export interface TaskBatchRelayUndoResponse {
+  batch: TaskImportBatchRecord;
+  deletedTaskCount: number;
+}

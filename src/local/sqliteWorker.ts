@@ -36,6 +36,9 @@ import type {
   QuickCaptureTaskRequest,
   RagGenerateRequest,
   RescheduleOverdueRequest,
+  TaskBatchRelayApplyRequest,
+  TaskBatchRelayGenerateRequest,
+  TaskBatchRelayPreviewRequest,
   TaskProjectKind,
   TaskProjectStatus,
   TasksListQuery,
@@ -103,6 +106,13 @@ import {
   unlinkEntityFromLifeEvent,
   updateLifeEvent,
 } from "../../server/src/repositories/eventsRepository.js";
+import {
+  applyTaskBatchRelay,
+  generateTaskBatchRelayPrompt,
+  listTaskImportBatches,
+  previewTaskBatchRelayJson,
+  undoTaskImportBatch,
+} from "../../server/src/tasks/batchImportRelay.js";
 import { listImportRuns } from "../../server/src/repositories/importsRepository.js";
 import {
   createRagPreset,
@@ -1080,6 +1090,35 @@ async function handleRpc(
 
     case "batchUpdateTasks":
       return batchUpdateTasks(requireDb(), p.body as BatchTasksRequest);
+
+    case "taskRelayGenerate":
+      return generateTaskBatchRelayPrompt(
+        requireDb(),
+        p.body as TaskBatchRelayGenerateRequest,
+      );
+
+    case "taskRelayPreview":
+      return previewTaskBatchRelayJson(
+        requireDb(),
+        p.body as TaskBatchRelayPreviewRequest,
+      );
+
+    case "taskRelayApply":
+      return applyTaskBatchRelay(
+        requireDb(),
+        p.body as TaskBatchRelayApplyRequest,
+      );
+
+    case "taskRelayBatches":
+      return {
+        batches: listTaskImportBatches(
+          requireDb(),
+          typeof p.limit === "number" ? p.limit : 20,
+        ),
+      };
+
+    case "taskRelayUndo":
+      return undoTaskImportBatch(requireDb(), String(p.batchId ?? ""));
 
     default:
       throw new HttpDomainError(

@@ -52,6 +52,7 @@ import {
   type QuickCaptureLaunchPreset,
 } from "./QuickCaptureFab.js";
 import { TaskBatchBar } from "./TaskBatchBar.js";
+import { TaskBatchImportModal } from "./TaskBatchImportModal.js";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.js";
 import { TasksProjectsView } from "./TasksProjectsView.js";
 import { TasksTodayView } from "./TasksTodayView.js";
@@ -170,6 +171,11 @@ export function TasksWorkspace({
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCapturePreset, setQuickCapturePreset] =
     useState<QuickCaptureLaunchPreset | null>(null);
+  const [batchRelayOpen, setBatchRelayOpen] = useState(false);
+  const [batchRelayInit, setBatchRelayInit] = useState<{
+    initialProjectId: number | null;
+    initialStartDate: string | null;
+  }>({ initialProjectId: null, initialStartDate: null });
   const [reschedulingOverdue, setReschedulingOverdue] = useState(false);
   const [undoToast, setUndoToast] = useState<TaskUndoToastState | null>(null);
 
@@ -201,6 +207,7 @@ export function TasksWorkspace({
     setOpenProjectKey(null);
     setQuickCaptureOpen(false);
     setQuickCapturePreset(null);
+    setBatchRelayOpen(false);
     setUndoToast(null);
     setTasksByTab({});
     setParentTaskCandidates([]);
@@ -245,6 +252,20 @@ export function TasksWorkspace({
     (preset?: QuickCaptureLaunchPreset | null) => {
       setQuickCapturePreset(preset ?? null);
       setQuickCaptureOpen(true);
+    },
+    [],
+  );
+
+  const openBatchRelay = useCallback(
+    (opts?: {
+      initialProjectId?: number | null;
+      initialStartDate?: string | null;
+    }) => {
+      setBatchRelayInit({
+        initialProjectId: opts?.initialProjectId ?? null,
+        initialStartDate: opts?.initialStartDate ?? null,
+      });
+      setBatchRelayOpen(true);
     },
     [],
   );
@@ -969,6 +990,7 @@ export function TasksWorkspace({
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
           onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
           onOpenQuickCapture={() => openQuickCapture(null)}
+          onOpenBatchRelay={() => openBatchRelay()}
         />
       ) : activeTab === "tomorrow" ? (
         <TasksTomorrowView
@@ -993,6 +1015,9 @@ export function TasksWorkspace({
           }
           onOpenQuickCaptureForTomorrow={() =>
             openQuickCapture({ doDate: localTomorrow })
+          }
+          onOpenBatchRelay={() =>
+            openBatchRelay({ initialStartDate: localTomorrow })
           }
         />
       ) : activeTab === "upcoming" ? (
@@ -1020,6 +1045,7 @@ export function TasksWorkspace({
           onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
           onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
           onOpenQuickCaptureWithPreset={(preset) => openQuickCapture(preset)}
+          onOpenBatchRelay={() => openBatchRelay()}
         />
       ) : (
         <TasksProjectsView
@@ -1036,6 +1062,7 @@ export function TasksWorkspace({
           onUpdateTerm={handleUpdateTerm}
           onArchiveTerm={handleArchiveTerm}
           onDeleteTerm={handleDeleteTerm}
+          onOpenBatchRelay={() => openBatchRelay()}
         />
       )}
 
@@ -1048,7 +1075,9 @@ export function TasksWorkspace({
         projectTasksLoading={projectTasksLoading}
         localToday={localToday}
         readOnly={readOnly}
-        stackDisabled={Boolean(editingTask || quickCaptureOpen || selectMode)}
+        stackDisabled={Boolean(
+          editingTask || quickCaptureOpen || selectMode || batchRelayOpen,
+        )}
         selectMode={selectMode}
         selectedIds={selectedTaskIds}
         onToggleSelectMode={toggleSelectMode}
@@ -1068,6 +1097,9 @@ export function TasksWorkspace({
         onOpenTaskDetail={setEditingTask}
         onQuickUpdateTask={(t, patch) => void handleQuickUpdateTask(t, patch)}
         onAddSubtaskQuickCapture={handleOpenSubtaskQuickCapture}
+        onOpenBatchRelay={(projectId) =>
+          openBatchRelay({ initialProjectId: projectId })
+        }
       />
 
       <TaskDetailDrawer
@@ -1143,6 +1175,17 @@ export function TasksWorkspace({
         }
         onDuplicate={() => void runBatchAction({ action: "duplicate" }, true)}
         onDelete={() => void runBatchAction({ action: "delete" }, true)}
+      />
+
+      <TaskBatchImportModal
+        open={batchRelayOpen}
+        mode={mode}
+        localToday={localToday}
+        initialStartDate={batchRelayInit.initialStartDate}
+        initialProjectId={batchRelayInit.initialProjectId}
+        projects={projects}
+        onClose={() => setBatchRelayOpen(false)}
+        onMutated={bumpTasks}
       />
 
       {undoToast && (

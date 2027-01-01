@@ -73,6 +73,14 @@ import type {
   RescheduleOverdueRequest,
   RescheduleOverdueResponse,
   SyncSource,
+  TaskBatchRelayApplyRequest,
+  TaskBatchRelayApplyResponse,
+  TaskBatchRelayGenerateRequest,
+  TaskBatchRelayGenerateResponse,
+  TaskBatchRelayPreviewRequest,
+  TaskBatchRelayPreviewResponse,
+  TaskBatchRelayUndoResponse,
+  TaskImportBatchRecord,
   TaskProjectKind,
   TaskProjectStatus,
   TaskProjectsListResponse,
@@ -2277,4 +2285,100 @@ export function batchUpdateTasksApi(
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export function generateTaskBatchRelayApi(
+  body: TaskBatchRelayGenerateRequest,
+): Promise<TaskBatchRelayGenerateResponse> {
+  const mode = body.mode ?? "live";
+  if (useLocalLive(mode)) {
+    return runLocalRpc<TaskBatchRelayGenerateResponse>("taskRelayGenerate", {
+      body,
+    });
+  }
+  const params = new URLSearchParams();
+  appendIfDefined(params, "mode", body.mode);
+  const qs = params.toString();
+  return requestEnvelope<TaskBatchRelayGenerateResponse>(
+    `${API_BASE}/tasks/batch-import-relay/generate${qs ? `?${qs}` : ""}`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function previewTaskBatchRelayApi(
+  body: TaskBatchRelayPreviewRequest,
+): Promise<TaskBatchRelayPreviewResponse> {
+  const mode = body.mode ?? "live";
+  if (useLocalLive(mode)) {
+    return runLocalRpc<TaskBatchRelayPreviewResponse>("taskRelayPreview", {
+      body,
+    });
+  }
+  const params = new URLSearchParams();
+  appendIfDefined(params, "mode", body.mode);
+  const qs = params.toString();
+  return requestEnvelope<TaskBatchRelayPreviewResponse>(
+    `${API_BASE}/tasks/batch-import-relay/preview${qs ? `?${qs}` : ""}`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function applyTaskBatchRelayApi(
+  body: TaskBatchRelayApplyRequest,
+): Promise<TaskBatchRelayApplyResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskBatchRelayApplyResponse>(
+      "taskRelayApply",
+      { body },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskBatchRelayApplyResponse>(
+    `${API_BASE}/tasks/batch-import-relay/apply`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function fetchTaskImportBatchesApi(
+  options: { limit?: number; mode?: DataMode } = {},
+): Promise<{ batches: TaskImportBatchRecord[] }> {
+  const mode = options.mode ?? "live";
+  if (useLocalLive(mode)) {
+    return runLocalRpc<{ batches: TaskImportBatchRecord[] }>(
+      "taskRelayBatches",
+      { limit: options.limit ?? 20 },
+    );
+  }
+  const params = new URLSearchParams();
+  appendIfDefined(params, "limit", options.limit);
+  appendIfDefined(params, "mode", options.mode);
+  const qs = params.toString();
+  return requestEnvelope<{ batches: TaskImportBatchRecord[] }>(
+    `${API_BASE}/tasks/batch-import-relay/batches${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export function undoTaskImportBatchApi(
+  batchId: string,
+): Promise<TaskBatchRelayUndoResponse> {
+  if (useLocalLive("live")) {
+    return runLocalRpc<TaskBatchRelayUndoResponse>(
+      "taskRelayUndo",
+      { batchId },
+      { isMutation: true },
+    );
+  }
+  return requestEnvelope<TaskBatchRelayUndoResponse>(
+    `${API_BASE}/tasks/batch-import-relay/batches/${encodeURIComponent(batchId)}/undo`,
+    { method: "POST" },
+  );
 }

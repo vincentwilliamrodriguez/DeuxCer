@@ -106,7 +106,13 @@ export type WorkerRpcMethod =
   | "completeTask"
   | "uncompleteTask"
   | "rescheduleOverdueTasks"
-  | "batchUpdateTasks";
+  | "batchUpdateTasks"
+  // Phase 7 — AI Batch Import & Pacing Prompt Relay (100% offline-first)
+  | "taskRelayGenerate"
+  | "taskRelayPreview"
+  | "taskRelayApply"
+  | "taskRelayBatches"
+  | "taskRelayUndo";
 
 export interface WorkerRequestMessage {
   id: number;

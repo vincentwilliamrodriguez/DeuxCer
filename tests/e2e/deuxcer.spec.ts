@@ -2859,4 +2859,183 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("21. Phase 7 AI Batch Import & Pacing Prompt Relay: icon-only triggers, Tomorrow default, Project pre-select, offline prompt/preview/shift/apply/reload/undo", async ({
+    page,
+    context,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-p7-relay-1",
+      email: "tasks.relay@example.com",
+      name: "Tasks Relay User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // Wait for SW precaching so offline reload works
+    await page.evaluate(async () => {
+      if ("serviceWorker" in navigator) {
+        await navigator.serviceWorker.ready;
+      }
+    });
+    await page.reload();
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // Verify icon-only Batch Import Relay button on all 4 tabs
+    for (const tabId of ["today", "tomorrow", "upcoming", "projects"]) {
+      await page.getByTestId(`tab-${tabId}`).click();
+      const btn = page.getByTestId("tasks-batch-relay-btn");
+      await expect(btn).toBeVisible();
+      expect((await btn.innerText()).trim()).toBe("");
+    }
+
+    // Create a project so we can verify ProjectDetailDrawer pre-selection
+    await page.getByTestId("new-project-btn").click();
+    await page.getByTestId("project-name-input").fill("Relay Course");
+    await page.getByTestId("project-submit-btn").click();
+    await expect(page.getByTestId("project-detail-drawer")).toContainText("Relay Course");
+    const projRelayBtn = page.getByTestId("project-batch-relay-btn");
+    await expect(projRelayBtn).toBeVisible();
+    expect((await projRelayBtn.innerText()).trim()).toBe("");
+    await projRelayBtn.click();
+    await expect(page.getByTestId("task-batch-relay-modal")).toBeVisible();
+    await expect(page.getByTestId("relay-target-project")).toContainText("Relay Course");
+    await page.getByTestId("relay-close-btn").click();
+    await page.getByTestId("project-drawer-close").click();
+
+    // Verify Tomorrow tab defaults Start Date to Tomorrow
+    await page.getByTestId("tab-tomorrow").click();
+    await page.getByTestId("tasks-batch-relay-btn").click();
+    await expect(page.getByTestId("relay-start-date-btn")).toContainText("Tomorrow");
+    await page.getByTestId("relay-close-btn").click();
+
+    // --- ENTER AIRPLANE MODE (100% OFFLINE) ---
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+
+    await page.getByTestId("tab-today").click();
+    await page.getByTestId("tasks-batch-relay-btn").click();
+    await expect(page.getByTestId("task-batch-relay-modal")).toBeVisible();
+
+    // Step 1: Generate Prompt
+    await page
+      .getByTestId("relay-raw-input")
+      .fill("Ep 1: Intro (30m)\nEp 2: Graphs (60m)\nEp 3: DP (45m)");
+    await page.getByTestId("relay-pacing-input").fill("1h daily");
+    await page.getByTestId("relay-generate-btn").click();
+    await expect(page.getByTestId("relay-prompt-meta")).toContainText("60d calendar");
+    await expect(page.getByTestId("relay-prompt-output")).toHaveValue(/Ep 1: Intro/);
+    await expect(page.getByTestId("relay-prompt-output")).toHaveValue(/15, 30, 45, 60, 120, 180/);
+
+    // Step 2: Paste fenced JSON -> Validate & Preview -> Shift +1d -> Uncheck 1 -> Import
+    const todayIso = await page.evaluate(() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    });
+    const tomorrowIso = await page.evaluate(() => {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    });
+
+    const fencedJson = [
+      "```json",
+      JSON.stringify({
+        tasks: [
+          {
+            title: "Relay Video 1",
+            doDate: todayIso,
+            effortMinutes: 30,
+            priority: "high",
+            taskType: "study",
+          },
+          {
+            title: "Relay Video 2",
+            doDate: todayIso,
+            effortMinutes: 60,
+            priority: "medium",
+            taskType: "study",
+          },
+          {
+            title: "Relay Video 3 (Skip)",
+            doDate: tomorrowIso,
+            effortMinutes: 45,
+            priority: "low",
+            taskType: "study",
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    await page.getByTestId("relay-json-input").fill(fencedJson);
+    await page.getByTestId("relay-preview-btn").click();
+    await expect(page.getByTestId("relay-schedule-preview")).toBeVisible();
+    await expect(page.getByTestId(`relay-day-card-${todayIso}`)).toContainText("90m");
+
+    // Shift +1d moves Today's tasks to Tomorrow!
+    await page.getByTestId("relay-shift-plus").click();
+    await expect(page.getByTestId("relay-shift-reset")).toHaveText("+1d");
+    await expect(page.getByTestId(`relay-day-card-${tomorrowIso}`)).toContainText("Relay Video 1");
+
+    // Uncheck 3rd item
+    await page.getByTestId("relay-item-check-2").click();
+    await expect(page.getByTestId("relay-apply-btn")).toContainText("Import 2 Tasks");
+
+    // Apply offline
+    await page.getByTestId("relay-apply-btn").click();
+    await expect(page.getByTestId("relay-feedback")).toContainText("Imported 2 tasks");
+    await expect(page.getByTestId("relay-undo-last-btn")).toBeVisible();
+    await page.getByTestId("relay-close-btn").click();
+
+    // Verify imported tasks on Tomorrow tab & persist across offline reload
+    await page.getByTestId("tab-tomorrow").click();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("Relay Video 1");
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("Relay Video 2");
+    await expect(page.getByTestId("tomorrow-task-list")).not.toContainText("Relay Video 3 (Skip)");
+
+    await page.reload();
+    await page.getByTestId("tab-tomorrow").click();
+    await expect(page.getByTestId("tomorrow-task-list")).toContainText("Relay Video 1");
+
+    // Open History & Undo Batch offline -> removes both tasks
+    await page.getByTestId("tasks-batch-relay-btn").click();
+    await page.getByTestId("relay-tab-history").click();
+    await expect(page.getByTestId("relay-history-list")).toContainText("2 tasks");
+    await page.getByTestId("relay-history-list").getByRole("button", { name: /Undo Batch/i }).first().click();
+    await expect(page.getByTestId("relay-feedback")).toContainText("removed 2 tasks");
+    await page.getByTestId("relay-close-btn").click();
+    await expect(page.getByTestId("tasks-tomorrow-view")).not.toContainText("Relay Video 1");
+
+    await context.setOffline(false);
+
+    const unexpectedErrors = consoleErrors.filter(
+      (msg) =>
+        !msg.includes("ERR_INTERNET_DISCONNECTED") &&
+        !msg.includes("Failed to fetch") &&
+        !msg.includes("net::ERR_FAILED"),
+    );
+    expect(unexpectedErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

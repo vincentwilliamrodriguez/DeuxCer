@@ -57,6 +57,7 @@ export interface ProjectDetailDrawerProps {
   onOpenTaskDetail: (task: TaskRecord) => void;
   onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
+  onOpenBatchRelay?: (projectId: number | null) => void;
 }
 
 const COLOR_SWATCHES = [
@@ -108,6 +109,7 @@ export function ProjectDetailDrawer({
   onOpenTaskDetail,
   onQuickUpdateTask,
   onAddSubtaskQuickCapture,
+  onOpenBatchRelay,
 }: ProjectDetailDrawerProps) {
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const [editing, setEditing] = useState(false);
@@ -755,8 +757,24 @@ export function ProjectDetailDrawer({
               className="dc-project-drawer-content"
               data-testid="project-detail-pane"
             >
-              {!readOnly && (selectedProject || projectTasks.length > 0) && (
+              {!readOnly && (selectedProject || projectTasks.length > 0) ? (
                 <div className="dc-project-drawer-actions">
+                  {onOpenBatchRelay && !selectMode && (
+                    <button
+                      type="button"
+                      className="dc-icon-btn dc-select-toggle-btn"
+                      aria-label="Batch Import Relay"
+                      title="Batch Import Relay"
+                      onClick={() =>
+                        onOpenBatchRelay(
+                          typeof projectKey === "number" ? projectKey : null,
+                        )
+                      }
+                      data-testid="project-batch-relay-btn"
+                    >
+                      <Icon name="sparkles" size={14} />
+                    </button>
+                  )}
                   {onToggleSelectMode && projectTasks.some((t) => t.status !== "done") && (
                     <button
                       type="button"
@@ -797,6 +815,22 @@ export function ProjectDetailDrawer({
                     </>
                   )}
                 </div>
+              ) : (
+                onOpenBatchRelay &&
+                selectedProject && (
+                  <div className="dc-project-drawer-actions">
+                    <button
+                      type="button"
+                      className="dc-icon-btn dc-select-toggle-btn"
+                      aria-label="Batch Import Relay"
+                      title="Batch Import Relay"
+                      onClick={() => onOpenBatchRelay(selectedProject.id)}
+                      data-testid="project-batch-relay-btn"
+                    >
+                      <Icon name="sparkles" size={14} />
+                    </button>
+                  </div>
+                )
               )}
 
               {selectedProject && confirmDelete && (

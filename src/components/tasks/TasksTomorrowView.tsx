@@ -22,6 +22,7 @@ export interface TasksTomorrowViewProps {
   onQuickUpdateTask: (task: TaskRecord, patch: UpdateTaskRequest) => void;
   onAddSubtaskQuickCapture: (parentTask: TaskRecord) => void;
   onOpenQuickCaptureForTomorrow: () => void;
+  onOpenBatchRelay?: () => void;
 }
 
 export function TasksTomorrowView({
@@ -43,6 +44,7 @@ export function TasksTomorrowView({
   onQuickUpdateTask,
   onAddSubtaskQuickCapture,
   onOpenQuickCaptureForTomorrow,
+  onOpenBatchRelay,
 }: TasksTomorrowViewProps) {
   return (
     <section
@@ -58,6 +60,18 @@ export function TasksTomorrowView({
           <span className="dc-tasks-count-meta dc-mono">
             {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
           </span>
+          {onOpenBatchRelay && !selectMode && (
+            <button
+              type="button"
+              className="dc-icon-btn dc-select-toggle-btn"
+              aria-label="Batch Import Relay"
+              title="Batch Import Relay"
+              onClick={onOpenBatchRelay}
+              data-testid="tasks-batch-relay-btn"
+            >
+              <Icon name="sparkles" size={14} />
+            </button>
+          )}
           {!readOnly && onToggleSelectMode && (
             <button
               type="button"

@@ -43,6 +43,7 @@ export interface TasksUpcomingViewProps {
   selectedIds?: ReadonlySet<number>;
   onToggleSelectMode?: () => void;
   onToggleSelectTask?: (task: TaskRecord, shiftKey: boolean) => void;
+  onOpenBatchRelay?: () => void;
   revealedTaskId?: number | null;
   onRevealTask?: (taskId: number | null) => void;
   onCompleteTask: (task: TaskRecord) => void;
@@ -74,6 +75,7 @@ export function TasksUpcomingView({
   selectedIds,
   onToggleSelectMode,
   onToggleSelectTask,
+  onOpenBatchRelay,
   revealedTaskId = null,
   onRevealTask,
   onCompleteTask,
@@ -234,6 +236,18 @@ export function TasksUpcomingView({
               <Icon name="calendar" size={14} />
             </button>
           </div>
+          {onOpenBatchRelay && !selectMode && (
+            <button
+              type="button"
+              className="dc-icon-btn dc-select-toggle-btn"
+              aria-label="Batch Import Relay"
+              title="Batch Import Relay"
+              onClick={onOpenBatchRelay}
+              data-testid="tasks-batch-relay-btn"
+            >
+              <Icon name="sparkles" size={14} />
+            </button>
+          )}
           {!readOnly && onToggleSelectMode && (
             <button
               type="button"

@@ -25,6 +25,7 @@ export interface TasksProjectsViewProps {
   onUpdateTerm: (id: number, body: UpdateTaskTermRequest) => Promise<void>;
   onArchiveTerm: (id: number) => Promise<void>;
   onDeleteTerm: (id: number) => Promise<void>;
+  onOpenBatchRelay?: () => void;
 }
 
 type SaveState = "idle" | "saving" | "saved";
@@ -43,6 +44,7 @@ export function TasksProjectsView({
   onUpdateTerm,
   onArchiveTerm,
   onDeleteTerm,
+  onOpenBatchRelay,
 }: TasksProjectsViewProps) {
   const [showTermForm, setShowTermForm] = useState(false);
   const [termName, setTermName] = useState("");
@@ -292,6 +294,18 @@ export function TasksProjectsView({
       <div className="dc-tasks-view-header">
         <h2 className="dc-tasks-view-title">Projects</h2>
         <div className="dc-tasks-header-right">
+          {onOpenBatchRelay && (
+            <button
+              type="button"
+              className="dc-icon-btn dc-select-toggle-btn"
+              aria-label="Batch Import Relay"
+              title="Batch Import Relay"
+              onClick={onOpenBatchRelay}
+              data-testid="tasks-batch-relay-btn"
+            >
+              <Icon name="sparkles" size={14} />
+            </button>
+          )}
           <button
             type="button"
             className={`dc-chip${includeArchived ? " is-active" : ""}`}
