@@ -2226,4 +2226,68 @@ export interface TaskBatchRelayApplyResponse {
 export interface TaskBatchRelayUndoResponse {
   batch: TaskImportBatchRecord;
   deletedTaskCount: number;
+  deletedProjectCount?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7 — One-Time Notion Ultimate Tasks 3.0 API Import DTOs (Online-Only)
+// ---------------------------------------------------------------------------
+
+export interface NotionTaskImportRequest {
+  token: string;
+  rootPageId?: string;
+  tasksDatabaseId?: string;
+  projectsDatabaseId?: string;
+  tzOffsetMinutes?: number;
+}
+
+export interface NotionTaskImportSampleProject {
+  name: string;
+  emoji: string;
+  status: TaskProjectStatus;
+  alreadyImported: boolean;
+}
+
+export interface NotionTaskImportSampleTask {
+  title: string;
+  projectName: string;
+  doDate: string | null;
+  dueDate: string | null;
+  isSubtask: boolean;
+  alreadyImported: boolean;
+}
+
+export interface NotionTaskImportPreview {
+  workspaceName: string | null;
+  botName: string | null;
+  rootPageTitle: string;
+  tasksDatabaseTitle: string;
+  projectsDatabaseTitle: string | null;
+  activeProjectsFound: number;
+  activeProjectsNew: number;
+  activeProjectsExisting: number;
+  openTasksFound: number;
+  openTasksNew: number;
+  openTasksExisting: number;
+  openSubtasksFound: number;
+  openSubtasksNew: number;
+  openSubtasksExisting: number;
+  skippedDoneTasks: number;
+  skippedInactiveProjects: number;
+  skippedOrphanSubtasks: number;
+  sampleProjects: NotionTaskImportSampleProject[];
+  sampleTasks: NotionTaskImportSampleTask[];
+}
+
+export interface NotionTaskImportResult {
+  batch: TaskImportBatchRecord | null;
+  workspaceName: string | null;
+  projectsImported: number;
+  tasksImported: number;
+  subtasksImported: number;
+  skippedExistingProjects: number;
+  skippedExistingTasks: number;
+  skippedDoneTasks: number;
+  skippedInactiveProjects: number;
+  skippedOrphanSubtasks: number;
 }

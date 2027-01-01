@@ -1046,6 +1046,11 @@ export function TaskBatchImportModal({
                     <div className="dc-relay-history-main">
                       <div className="dc-relay-history-title">
                         <span>{b.label || "Batch import"}</span>
+                        {b.source === "notion" && (
+                          <span className="dc-relay-status-pill dc-mono is-notion">
+                            Notion
+                          </span>
+                        )}
                         <span
                           className={`dc-relay-status-pill dc-mono${b.status === "undone" ? " is-undone" : ""}`}
                         >

@@ -49,6 +49,8 @@ export interface CreateAppOptions {
   gdriveFetch?: typeof fetch;
   oauthFetch?: typeof fetch;
   driveFetch?: typeof fetch;
+  notionApiBaseUrl?: string;
+  notionFetch?: typeof fetch;
   driveClient?: DriveAppDataClient | null;
   oauthConfig?: Partial<GoogleOAuthConfig>;
   tokenEncryptionKey?: string;
@@ -241,6 +243,8 @@ export function createApp(options: CreateAppOptions = {}): AppInstance {
       demoDbFactory: options.demoDbFactory,
       nerAdapter: options.nerAdapter,
       gdriveFetch: options.gdriveFetch,
+      notionApiBaseUrl: options.notionApiBaseUrl,
+      notionFetch: options.notionFetch,
     }),
   );
 

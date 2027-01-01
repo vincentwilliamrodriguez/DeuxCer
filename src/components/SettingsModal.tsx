@@ -13,6 +13,8 @@ import type {
   LocalEngineSyncStatus,
   MoodScore,
   MoodUpdateInput,
+  NotionTaskImportPreview,
+  NotionTaskImportResult,
   RegexMetricRuleInput,
   WikiListSpacing,
   WikiTypographySettings,
@@ -27,15 +29,18 @@ import {
 } from "../../shared/constants.js";
 import {
   ApiClientError,
+  applyNotionTasksImportApi,
   downloadLocalOrServerBackupGz,
   fetchActivities,
   fetchMoods,
   fetchParsingSettings,
   fetchWikiSettings,
   getGoogleSignInUrl,
+  previewNotionTasksImportApi,
   resetAllActivityOffsets,
   testConfigSource,
   triggerReparse,
+  undoTaskImportBatchApi,
   updateActivityOffsets,
   updateConfigSources,
   updateMoods,
@@ -46,7 +51,13 @@ import { useModalFocusTrap } from "../hooks/useModalFocusTrap.js";
 import { DropdownSelect } from "./DropdownSelect.js";
 import { Icon } from "./Icon.js";
 
-export type SettingsTab = "sync" | "moods" | "activities" | "parsing" | "wiki";
+export type SettingsTab =
+  | "sync"
+  | "moods"
+  | "activities"
+  | "parsing"
+  | "wiki"
+  | "tasks";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -218,6 +229,20 @@ export function SettingsModal({
   const [savedWikiTypography, setSavedWikiTypography] =
     useState<WikiTypographySettings>(DEFAULT_WIKI_TYPOGRAPHY);
 
+  // Tab 6: Tasks (One-Time Notion Ultimate Tasks 3.0 API Import — transient token)
+  const [notionToken, setNotionToken] = useState("");
+  const [notionShowAdvanced, setNotionShowAdvanced] = useState(false);
+  const [notionRootPageId, setNotionRootPageId] = useState("");
+  const [notionTasksDbId, setNotionTasksDbId] = useState("");
+  const [notionProjectsDbId, setNotionProjectsDbId] = useState("");
+  const [notionPreview, setNotionPreview] =
+    useState<NotionTaskImportPreview | null>(null);
+  const [notionPreviewLoading, setNotionPreviewLoading] = useState(false);
+  const [notionApplying, setNotionApplying] = useState(false);
+  const [notionLastResult, setNotionLastResult] =
+    useState<NotionTaskImportResult | null>(null);
+  const [notionUndoing, setNotionUndoing] = useState(false);
+
   const isDemo = mode === "demo";
 
   useEffect(() => {
@@ -225,7 +250,13 @@ export function SettingsModal({
   }, [open, initialTab]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // Never retain Notion token in state once Settings closes
+      setNotionToken("");
+      setNotionPreview(null);
+      return;
+    }
+    setNotionLastResult(null);
     setGdriveFolderUrl("");
     setGdriveTestResult(null);
     setConfirmClearGdrive(false);
@@ -693,6 +724,77 @@ export function SettingsModal({
     }
   };
 
+  const handlePreviewNotion = async () => {
+    if (isDemo || !isOnline || !notionToken.trim()) return;
+    clearFeedback();
+    setNotionLastResult(null);
+    setNotionPreviewLoading(true);
+    try {
+      const res = await previewNotionTasksImportApi({
+        token: notionToken.trim(),
+        rootPageId: notionRootPageId.trim() || undefined,
+        tasksDatabaseId: notionTasksDbId.trim() || undefined,
+        projectsDatabaseId: notionProjectsDbId.trim() || undefined,
+        tzOffsetMinutes: new Date().getTimezoneOffset(),
+      });
+      setNotionPreview(res);
+    } catch (err) {
+      setNotionPreview(null);
+      setError(toActionable(err, "Failed to preview Notion import."));
+    } finally {
+      setNotionPreviewLoading(false);
+    }
+  };
+
+  const handleApplyNotion = async () => {
+    if (isDemo || !isOnline || !notionToken.trim()) return;
+    clearFeedback();
+    setNotionApplying(true);
+    try {
+      const res = await applyNotionTasksImportApi({
+        token: notionToken.trim(),
+        rootPageId: notionRootPageId.trim() || undefined,
+        tasksDatabaseId: notionTasksDbId.trim() || undefined,
+        projectsDatabaseId: notionProjectsDbId.trim() || undefined,
+        tzOffsetMinutes: new Date().getTimezoneOffset(),
+      });
+      setNotionLastResult(res);
+      setNotionPreview(null);
+      setNotionToken("");
+      await onDataChanged();
+      if (res.projectsImported + res.tasksImported + res.subtasksImported === 0) {
+        setStatusMessage("No new Notion items to import (all already exist).");
+      } else {
+        setStatusMessage(
+          `Imported ${res.projectsImported} project(s), ${res.tasksImported} task(s), and ${res.subtasksImported} subtask(s).`,
+        );
+      }
+    } catch (err) {
+      setError(toActionable(err, "Failed to import from Notion."));
+    } finally {
+      setNotionApplying(false);
+    }
+  };
+
+  const handleUndoNotionBatch = async () => {
+    const batchId = notionLastResult?.batch?.id;
+    if (!batchId || isDemo) return;
+    clearFeedback();
+    setNotionUndoing(true);
+    try {
+      const res = await undoTaskImportBatchApi(batchId);
+      setNotionLastResult(null);
+      await onDataChanged();
+      setStatusMessage(
+        `Undid Notion import — removed ${res.deletedTaskCount} task(s) and ${res.deletedProjectCount ?? 0} empty project(s).`,
+      );
+    } catch (err) {
+      setError(toActionable(err, "Failed to undo Notion import."));
+    } finally {
+      setNotionUndoing(false);
+    }
+  };
+
   const wikiDirty =
     wikiCustomInstructions.trim() !== savedWikiInstructions.trim() ||
     JSON.stringify(wikiTypography) !== JSON.stringify(savedWikiTypography);
@@ -724,6 +826,7 @@ export function SettingsModal({
     "activities",
     "parsing",
     "wiki",
+    "tasks",
   ];
 
   const handleSettingsTabKeyDown = (
@@ -828,6 +931,7 @@ export function SettingsModal({
               { id: "activities", label: "Activity Offsets" },
               { id: "parsing", label: "Parsing Rules" },
               { id: "wiki", label: "Wiki" },
+              { id: "tasks", label: "Tasks" },
             ] as const
           ).map((tab, idx) => {
             const isDirty =
@@ -847,6 +951,7 @@ export function SettingsModal({
                   setActiveTab(tab.id);
                 }}
                 onKeyDown={(e) => handleSettingsTabKeyDown(e, idx)}
+                data-testid={`settings-tab-${tab.id}`}
               >
                 {tab.label}
                 {isDirty && !isDemo && (
@@ -2540,6 +2645,291 @@ export function SettingsModal({
               </div>
             </div>
           )}
+
+          {activeTab === "tasks" && (() => {
+            const notionBusy =
+              notionPreviewLoading || notionApplying || notionUndoing;
+            const totalNew = notionPreview
+              ? notionPreview.activeProjectsNew +
+                notionPreview.openTasksNew +
+                notionPreview.openSubtasksNew
+              : 0;
+            const totalExisting = notionPreview
+              ? notionPreview.activeProjectsExisting +
+                notionPreview.openTasksExisting +
+                notionPreview.openSubtasksExisting
+              : 0;
+            const notionDisabled = isDemo || !isOnline || notionBusy;
+
+            return (
+              <div className="dc-settings-section" data-testid="notion-import-card">
+                <div className="dc-notion-head">
+                  <div>
+                    <h3 className="dc-settings-card-title">
+                      One-Time Notion Import
+                    </h3>
+                    <p className="dc-field-hint">
+                      Imports active projects and open tasks from Ultimate Tasks
+                      3.0. Token is never saved.
+                    </p>
+                  </div>
+                  {!isOnline && (
+                    <span
+                      className="dc-notion-offline-badge dc-mono"
+                      data-testid="notion-offline-badge"
+                    >
+                      <Icon name="wifiOff" size={13} />
+                      Offline
+                    </span>
+                  )}
+                </div>
+
+                {isDemo && (
+                  <div className="dc-alert is-warning" role="status">
+                    <div className="dc-alert-content">
+                      <div className="dc-alert-body">
+                        Switch to Live mode to import from Notion.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="dc-field">
+                  <label
+                    htmlFor="dc-notion-token-input"
+                    className="dc-field-label"
+                  >
+                    Integration token
+                  </label>
+                  <div className="dc-notion-token-row">
+                    <input
+                      id="dc-notion-token-input"
+                      type="password"
+                      autoComplete="off"
+                      className="dc-input dc-mono"
+                      placeholder="ntn_... or secret_..."
+                      disabled={notionDisabled}
+                      value={notionToken}
+                      onChange={(e) => setNotionToken(e.target.value)}
+                      data-testid="notion-token-input"
+                    />
+                    <button
+                      type="button"
+                      className="dc-btn dc-btn-secondary dc-btn-sm"
+                      disabled={notionDisabled || !notionToken.trim()}
+                      onClick={() => void handlePreviewNotion()}
+                      data-testid="notion-preview-btn"
+                    >
+                      <Icon name="search" size={13} />
+                      {notionPreviewLoading ? "Scanning…" : "Preview"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="dc-notion-adv-toggle-row">
+                  <button
+                    type="button"
+                    className="dc-btn dc-btn-quiet dc-btn-xs"
+                    aria-expanded={notionShowAdvanced}
+                    onClick={() => setNotionShowAdvanced((v) => !v)}
+                    data-testid="notion-advanced-toggle"
+                  >
+                    <Icon
+                      name={notionShowAdvanced ? "chevronDown" : "chevronRight"}
+                      size={12}
+                    />
+                    <span>Database IDs</span>
+                  </button>
+                </div>
+
+                {notionShowAdvanced && (
+                  <div className="dc-notion-adv-grid">
+                    <label className="dc-field">
+                      <span className="dc-field-label">Root Page ID</span>
+                      <input
+                        type="text"
+                        className="dc-input dc-mono"
+                        placeholder="Optional"
+                        disabled={notionDisabled}
+                        value={notionRootPageId}
+                        onChange={(e) => setNotionRootPageId(e.target.value)}
+                      />
+                    </label>
+                    <label className="dc-field">
+                      <span className="dc-field-label">Tasks DB ID</span>
+                      <input
+                        type="text"
+                        className="dc-input dc-mono"
+                        placeholder="Optional"
+                        disabled={notionDisabled}
+                        value={notionTasksDbId}
+                        onChange={(e) => setNotionTasksDbId(e.target.value)}
+                      />
+                    </label>
+                    <label className="dc-field">
+                      <span className="dc-field-label">Projects DB ID</span>
+                      <input
+                        type="text"
+                        className="dc-input dc-mono"
+                        placeholder="Optional"
+                        disabled={notionDisabled}
+                        value={notionProjectsDbId}
+                        onChange={(e) => setNotionProjectsDbId(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {notionPreview && (
+                  <div
+                    className="dc-notion-preview"
+                    data-testid="notion-preview-summary"
+                  >
+                    <div className="dc-notion-preview-head">
+                      <span className="dc-notion-ws">
+                        {notionPreview.workspaceName ||
+                          notionPreview.rootPageTitle}
+                      </span>
+                      <span className="dc-field-hint dc-mono">
+                        {notionPreview.tasksDatabaseTitle}
+                        {notionPreview.projectsDatabaseTitle
+                          ? ` · ${notionPreview.projectsDatabaseTitle}`
+                          : ""}
+                      </span>
+                    </div>
+
+                    <div className="dc-notion-stats-grid dc-mono">
+                      <div className="dc-notion-stat">
+                        <span className="dc-notion-stat-val">
+                          {notionPreview.activeProjectsNew}
+                        </span>
+                        <span className="dc-notion-stat-label">
+                          New projects
+                        </span>
+                      </div>
+                      <div className="dc-notion-stat">
+                        <span className="dc-notion-stat-val">
+                          {notionPreview.openTasksNew}
+                        </span>
+                        <span className="dc-notion-stat-label">New tasks</span>
+                      </div>
+                      <div className="dc-notion-stat">
+                        <span className="dc-notion-stat-val">
+                          {notionPreview.openSubtasksNew}
+                        </span>
+                        <span className="dc-notion-stat-label">
+                          New subtasks
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="dc-notion-skipped-row dc-mono">
+                      <span>{notionPreview.skippedDoneTasks} done skipped</span>
+                      <span>
+                        {notionPreview.skippedInactiveProjects} inactive
+                        projects
+                      </span>
+                      <span>
+                        {notionPreview.skippedOrphanSubtasks} orphan subtasks
+                      </span>
+                      {totalExisting > 0 && (
+                        <span>{totalExisting} already imported</span>
+                      )}
+                    </div>
+
+                    {notionPreview.sampleProjects.length > 0 && (
+                      <div className="dc-notion-samples">
+                        <div className="dc-field-label">Projects</div>
+                        <div className="dc-notion-sample-list">
+                          {notionPreview.sampleProjects.map((p, i) => (
+                            <span
+                              key={i}
+                              className={`dc-notion-sample-chip${p.alreadyImported ? " is-existing" : ""}`}
+                            >
+                              {p.emoji && (
+                                <span aria-hidden="true">{p.emoji}</span>
+                              )}
+                              <span>{p.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {notionPreview.sampleTasks.length > 0 && (
+                      <div className="dc-notion-samples">
+                        <div className="dc-field-label">Open items</div>
+                        <div className="dc-notion-task-list">
+                          {notionPreview.sampleTasks.map((t, i) => (
+                            <div
+                              key={i}
+                              className={`dc-notion-task-row${t.alreadyImported ? " is-existing" : ""}`}
+                            >
+                              <span className="dc-notion-task-title">
+                                {t.isSubtask ? "↳ " : ""}
+                                {t.title}
+                              </span>
+                              <span className="dc-field-hint dc-mono">
+                                {t.projectName}
+                                {t.dueDate ? ` · Due ${t.dueDate}` : ""}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="dc-notion-apply-row">
+                      <button
+                        type="button"
+                        className="dc-btn dc-btn-primary dc-btn-sm"
+                        disabled={notionDisabled || totalNew === 0}
+                        onClick={() => void handleApplyNotion()}
+                        data-testid="notion-apply-btn"
+                      >
+                        <Icon name="download" size={13} />
+                        {notionApplying
+                          ? "Importing…"
+                          : totalNew === 0
+                            ? "Nothing new to import"
+                            : `Import ${totalNew} ${totalNew === 1 ? "Item" : "Items"}`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {notionLastResult && (
+                  <div
+                    className="dc-alert is-success"
+                    role="status"
+                    data-testid="notion-import-result"
+                  >
+                    <div className="dc-alert-content">
+                      <div className="dc-alert-body dc-mono">
+                        {notionLastResult.projectsImported} projects ·{" "}
+                        {notionLastResult.tasksImported} tasks ·{" "}
+                        {notionLastResult.subtasksImported} subtasks imported
+                      </div>
+                    </div>
+                    {notionLastResult.batch && !isDemo && (
+                      <div className="dc-alert-actions">
+                        <button
+                          type="button"
+                          className="dc-btn dc-btn-secondary dc-btn-sm"
+                          disabled={notionUndoing}
+                          onClick={() => void handleUndoNotionBatch()}
+                          data-testid="notion-undo-btn"
+                        >
+                          <Icon name="undo" size={13} />
+                          Undo Import
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         <div className="dc-modal-footer">
@@ -2682,6 +3072,16 @@ export function SettingsModal({
                 {saving ? "Saving…" : "Save Wiki Settings"}
               </button>
             </>
+          )}
+
+          {activeTab === "tasks" && (
+            <button
+              type="button"
+              className="dc-btn dc-btn-secondary"
+              onClick={onClose}
+            >
+              Close
+            </button>
           )}
         </div>
       </div>

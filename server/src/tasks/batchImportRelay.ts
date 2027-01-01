@@ -1014,6 +1014,23 @@ export function undoTaskImportBatch(
       );
     }
 
+    // Delete newly created projects (e.g. from Notion migration) only if empty
+    const recordedProjectIds = parseJsonIdArray(row.created_project_ids_json);
+    let deletedProjectCount = 0;
+    for (const projId of recordedProjectIds) {
+      const countRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = ?")
+        .get(projId) as { cnt: number } | undefined;
+      if ((countRow?.cnt ?? 0) === 0) {
+        const delRes = db
+          .prepare("DELETE FROM task_projects WHERE id = ?")
+          .run(projId);
+        if (Number(delRes.changes) > 0) {
+          deletedProjectCount += 1;
+        }
+      }
+    }
+
     const ts = now().toISOString();
     db.prepare(
       "UPDATE task_import_batches SET status = 'undone', undone_at = ? WHERE id = ?",
@@ -1026,6 +1043,7 @@ export function undoTaskImportBatch(
     return {
       batch: mapBatchRow(updated),
       deletedTaskCount: deletedCount,
+      deletedProjectCount,
     };
   });
 }

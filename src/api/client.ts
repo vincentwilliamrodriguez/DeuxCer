@@ -62,6 +62,9 @@ import type {
   MoodsUpdateRequest,
   MoodsUpdateResponse,
   NerJobRequest,
+  NotionTaskImportPreview,
+  NotionTaskImportRequest,
+  NotionTaskImportResult,
   ParsingRulesResponse,
   ParsingRulesUpdateRequest,
   QuickCaptureTaskRequest,
@@ -2381,4 +2384,54 @@ export function undoTaskImportBatchApi(
     `${API_BASE}/tasks/batch-import-relay/batches/${encodeURIComponent(batchId)}/undo`,
     { method: "POST" },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7 — One-Time Notion Ultimate Tasks 3.0 API Import (Online-Only Bridge)
+// ---------------------------------------------------------------------------
+
+export async function previewNotionTasksImportApi(
+  body: NotionTaskImportRequest,
+): Promise<NotionTaskImportPreview> {
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.flushBeforeHeavyAction("Previewing Notion import");
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+  return requestEnvelope<NotionTaskImportPreview>(
+    `${API_BASE}/tasks/import/notion/preview`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export async function applyNotionTasksImportApi(
+  body: NotionTaskImportRequest,
+): Promise<NotionTaskImportResult> {
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.flushBeforeHeavyAction("Importing Notion tasks");
+    } catch (err) {
+      throw toApiClientError(err);
+    }
+  }
+  const result = await requestEnvelope<NotionTaskImportResult>(
+    `${API_BASE}/tasks/import/notion/apply`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+  if (localEngine.isLocalPrimaryActive()) {
+    try {
+      await localEngine.pullAfterHeavyAction();
+    } catch {
+      // Non-fatal; next focus/sync will reconcile
+    }
+  }
+  return result;
 }

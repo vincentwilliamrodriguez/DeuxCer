@@ -60,6 +60,7 @@ import type {
   MoodScore,
   MoodsUpdateRequest,
   NerJobRequest,
+  NotionTaskImportRequest,
   ParsingRulesUpdateRequest,
   QuickCaptureTaskRequest,
   RagGenerateRequest,
@@ -141,6 +142,10 @@ import {
   previewTaskBatchRelayJson,
   undoTaskImportBatch,
 } from "./tasks/batchImportRelay.js";
+import {
+  applyNotionUltimateTasksImport,
+  previewNotionUltimateTasksImport,
+} from "./tasks/notionTaskImporter.js";
 import {
   addBlocklistEntry,
   addEntityAlias,
@@ -234,6 +239,8 @@ export interface DeuxCerRouterOptions {
   now?: () => Date;
   nerAdapter?: NerModelAdapter;
   gdriveFetch?: typeof fetch;
+  notionApiBaseUrl?: string;
+  notionFetch?: typeof fetch;
   jobRunner?: AsyncJobRunner;
 }
 
@@ -3055,6 +3062,42 @@ export function createDeuxCerRouter(options: DeuxCerRouterOptions): Router {
         const ctx = resolveLiveContext(req);
         const id = String(req.params.id ?? "").trim();
         sendMutatedOk(res, ctx, undoTaskImportBatch(ctx.db, id, nowFn));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/import/notion/preview",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as NotionTaskImportRequest;
+        const preview = await previewNotionUltimateTasksImport(ctx.db, body, {
+          baseUrl: options.notionApiBaseUrl,
+          fetchImpl: options.notionFetch,
+          now: nowFn,
+        });
+        sendOk(res, preview);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/tasks/import/notion/apply",
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const ctx = resolveLiveContext(req);
+        const body = (req.body ?? {}) as NotionTaskImportRequest;
+        const result = await applyNotionUltimateTasksImport(ctx.db, body, {
+          baseUrl: options.notionApiBaseUrl,
+          fetchImpl: options.notionFetch,
+          now: nowFn,
+        });
+        sendMutatedOk(res, ctx, result, 201);
       } catch (err) {
         next(err);
       }

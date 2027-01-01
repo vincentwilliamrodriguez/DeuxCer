@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type http from "node:http";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
@@ -3036,6 +3036,295 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
         !msg.includes("net::ERR_FAILED"),
     );
     expect(unexpectedErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Phase 7 — One-Time Notion API Import E2E", () => {
+  let tmpDir: string;
+  let mockNotionServer: http.Server;
+  let notionBaseUrl: string;
+  let appInstance: AppInstance;
+  let server: http.Server;
+  let baseUrl: string;
+
+  const MOCK_TOKEN = "ntn_e2e_notion_secret_456";
+  const ROOT_ID = "11111111-1111-4111-8111-222222222222";
+  const TASKS_DB_ID = "44444444-4444-4444-8444-222222222222";
+  const PROJS_DB_ID = "55555555-5555-4555-8555-222222222222";
+  const PROJ_ACTIVE_ID = "66666666-6666-4666-8666-222222222201";
+  const PROJ_DONE_ID = "66666666-6666-4666-8666-222222222202";
+  const TASK_OPEN_ID = "77777777-7777-4777-8777-222222222201";
+  const TASK_SUB_ID = "77777777-7777-4777-8777-222222222202";
+  const TASK_DONE_ID = "77777777-7777-4777-8777-222222222203";
+  const TASK_ORPHAN_ID = "77777777-7777-4777-8777-222222222204";
+
+  test.beforeAll(async () => {
+    mockNotionServer = http.createServer(async (req, res) => {
+      if (req.headers.authorization !== `Bearer ${MOCK_TOKEN}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ code: "unauthorized", message: "Bad token" }));
+        return;
+      }
+      const p = (req.url ?? "/").split("?")[0]!;
+      const ok = (body: unknown) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (p === "/v1/users/me") {
+        ok({ id: "bot-e2e", name: "E2E Bot", bot: { workspace_name: "E2E Notion" } });
+        return;
+      }
+      if (p === "/v1/search") {
+        let raw = "";
+        for await (const ch of req) raw += String(ch);
+        const body = raw ? (JSON.parse(raw) as { filter?: { value?: string } }) : {};
+        if (body.filter?.value === "page") {
+          ok({
+            results: [
+              {
+                object: "page",
+                id: ROOT_ID,
+                properties: {
+                  title: { type: "title", title: [{ plain_text: "Ultimate Tasks 3.0" }] },
+                },
+              },
+            ],
+            next_cursor: null,
+            has_more: false,
+          });
+          return;
+        }
+        ok({ results: [], next_cursor: null, has_more: false });
+        return;
+      }
+      if (p === `/v1/blocks/${ROOT_ID}/children`) {
+        ok({
+          results: [
+            { object: "block", id: TASKS_DB_ID, type: "child_database", child_database: { title: "Tasks [UT]" } },
+            { object: "block", id: PROJS_DB_ID, type: "child_database", child_database: { title: "Projects [UT]" } },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+        return;
+      }
+      if (p === `/v1/databases/${TASKS_DB_ID}`) {
+        ok({
+          object: "database",
+          id: TASKS_DB_ID,
+          title: [{ plain_text: "Tasks [UT]" }],
+          properties: {
+            Name: { type: "title" },
+            Project: { type: "relation", relation: { database_id: PROJS_DB_ID } },
+          },
+        });
+        return;
+      }
+      if (p === `/v1/databases/${PROJS_DB_ID}`) {
+        ok({
+          object: "database",
+          id: PROJS_DB_ID,
+          title: [{ plain_text: "Projects [UT]" }],
+          properties: { Name: { type: "title" } },
+        });
+        return;
+      }
+      if (p === `/v1/databases/${PROJS_DB_ID}/query`) {
+        ok({
+          results: [
+            {
+              object: "page",
+              id: PROJ_ACTIVE_ID,
+              icon: { type: "emoji", emoji: "📚" },
+              properties: {
+                Name: { type: "title", title: [{ plain_text: "Notion Study" }] },
+                Status: { type: "status", status: { name: "Doing" } },
+              },
+            },
+            {
+              object: "page",
+              id: PROJ_DONE_ID,
+              properties: {
+                Name: { type: "title", title: [{ plain_text: "Archived Proj" }] },
+                Status: { type: "status", status: { name: "Done", group: "complete" } },
+              },
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+        return;
+      }
+      if (p === `/v1/databases/${TASKS_DB_ID}/query`) {
+        const d = new Date();
+        const todayIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        ok({
+          results: [
+            {
+              object: "page",
+              id: TASK_OPEN_ID,
+              properties: {
+                Name: { type: "title", title: [{ plain_text: "Migrated Notion Task" }] },
+                Status: { type: "status", status: { name: "To Do" } },
+                Priority: { type: "select", select: { name: "High" } },
+                Project: { type: "relation", relation: [{ id: PROJ_ACTIVE_ID }] },
+                Due: { type: "date", date: { start: todayIso } },
+              },
+            },
+            {
+              object: "page",
+              id: TASK_SUB_ID,
+              properties: {
+                Name: { type: "title", title: [{ plain_text: "Migrated Notion Subtask" }] },
+                Status: { type: "status", status: { name: "To Do" } },
+                "Parent Task": { type: "relation", relation: [{ id: TASK_OPEN_ID }] },
+              },
+            },
+            {
+              object: "page",
+              id: TASK_DONE_ID,
+              properties: {
+                Name: { type: "title", title: [{ plain_text: "Skipped Done Notion Task" }] },
+                Status: { type: "status", status: { name: "Done", group: "complete" } },
+              },
+            },
+            {
+              object: "page",
+              id: TASK_ORPHAN_ID,
+              properties: {
+                Name: { type: "title", title: [{ plain_text: "Skipped Orphan Subtask" }] },
+                Status: { type: "status", status: { name: "To Do" } },
+                "Parent Task": { type: "relation", relation: [{ id: TASK_DONE_ID }] },
+              },
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) =>
+      mockNotionServer.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const nAddr = mockNotionServer.address() as { port: number };
+    notionBaseUrl = `http://127.0.0.1:${nAddr.port}/v1`;
+
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "deuxcer-e2e-p7-notion-"));
+    appInstance = createApp({
+      authMode: "google",
+      dataDir: path.join(tmpDir, "data"),
+      clientDistDir: path.resolve("dist/client"),
+      oauthConfig: {
+        clientId: "p7n-client",
+        clientSecret: "p7n-secret",
+        redirectUri: "http://127.0.0.1/api/auth/google/callback",
+        publicBaseUrl: "http://127.0.0.1",
+      },
+      driveClient: null,
+      notionApiBaseUrl: notionBaseUrl,
+      syncDebounceMs: 60_000,
+    });
+    await new Promise<void>((resolve) =>
+      (server = appInstance.app.listen(0, "127.0.0.1", () => resolve())),
+    );
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  test.afterAll(async () => {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve())),
+    );
+    await new Promise<void>((resolve, reject) =>
+      mockNotionServer.close((err) => (err ? reject(err) : resolve())),
+    );
+    appInstance.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("22. Phase 7 One-Time Notion API Import: offline gating, preview counts, emoji & Due->do_date import, token cleared, and 1-click Undo", async ({
+    page,
+    context,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-p7-notion-1",
+      email: "tasks.notion@example.com",
+      name: "Tasks Notion User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await context.addCookies([
+      { name: "deuxcer_session", value: sessionToken, domain: "127.0.0.1", path: "/" },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+
+    // Open Settings -> Tasks & verify offline gating
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-tasks").click();
+    await expect(page.getByTestId("notion-import-card")).toBeVisible();
+
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(page.getByTestId("notion-offline-badge")).toBeVisible();
+    await expect(page.getByTestId("notion-token-input")).toBeDisabled();
+    await expect(page.getByTestId("notion-preview-btn")).toBeDisabled();
+
+    // Reconnect -> Preview -> Import -> Token cleared -> Verify Tasks -> Undo
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.getByTestId("notion-offline-badge")).toHaveCount(0);
+
+    await page.getByTestId("notion-token-input").fill(MOCK_TOKEN);
+    await page.getByTestId("notion-preview-btn").click();
+    await expect(page.getByTestId("notion-preview-summary")).toBeVisible();
+    await expect(page.getByTestId("notion-preview-summary")).toContainText("E2E Notion");
+    await expect(page.getByTestId("notion-preview-summary")).toContainText("1 done skipped");
+    await expect(page.getByTestId("notion-preview-summary")).toContainText("1 inactive projects");
+    await expect(page.getByTestId("notion-preview-summary")).toContainText("1 orphan subtasks");
+    await expect(page.getByTestId("notion-apply-btn")).toContainText("Import 3 Items");
+
+    await page.getByTestId("notion-apply-btn").click();
+    await expect(page.getByTestId("notion-import-result")).toContainText(
+      "1 projects · 1 tasks · 1 subtasks imported",
+    );
+    await expect(page.getByTestId("notion-token-input")).toHaveValue("");
+
+    await page.getByRole("button", { name: "Close settings modal" }).click();
+    await expect(page.getByTestId("today-active-list")).toContainText("Migrated Notion Task");
+    await expect(page.getByTestId("today-active-list")).toContainText("Migrated Notion Subtask");
+    await expect(page.getByTestId("today-active-list")).toContainText("📚");
+    await expect(page.getByTestId("tasks-today-view")).not.toContainText("Skipped Done Notion Task");
+    await expect(page.getByTestId("tasks-today-view")).not.toContainText("Skipped Orphan Subtask");
+
+    // Undo via Batch History in TaskBatchImportModal -> cleans up both tasks & empty project!
+    await page.getByTestId("tasks-batch-relay-btn").click();
+    await page.getByTestId("relay-tab-history").click();
+    await expect(page.getByTestId("relay-history-list")).toContainText("Notion");
+    await page.getByTestId("relay-history-list").getByRole("button", { name: /Undo Batch/i }).first().click();
+    await expect(page.getByTestId("relay-feedback")).toContainText("removed 2 tasks");
+    await page.getByTestId("relay-close-btn").click();
+
+    await expect(page.getByTestId("tasks-today-view")).not.toContainText("Migrated Notion Task");
+    await page.getByTestId("tab-projects").click();
+    await expect(page.getByTestId("tasks-projects-view")).not.toContainText("Notion Study");
+
+    expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 });
