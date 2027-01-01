@@ -1779,7 +1779,7 @@ export type TaskProjectStatus = (typeof TASK_PROJECT_STATUSES)[number];
 export type TaskRecurUnit = (typeof TASK_RECUR_UNITS)[number];
 export type TaskWeekday = (typeof TASK_WEEKDAYS)[number];
 export type TaskImportSource = (typeof TASK_IMPORT_SOURCES)[number];
-export type TaskViewKind = "today" | "tomorrow" | "upcoming" | "project" | "all";
+export type TaskViewKind = "today" | "tomorrow" | "upcoming" | "calendar" | "project" | "all";
 export type TodaySubtab = "active" | "done";
 
 export interface TaskRecurrenceRule {

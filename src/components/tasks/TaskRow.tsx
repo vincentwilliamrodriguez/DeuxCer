@@ -275,6 +275,18 @@ export function TaskRow({
               Due {dueLabel}
             </button>
           )}
+          {!doLabel && !dueLabel && !readOnly && onQuickUpdate && (
+            <button
+              type="button"
+              className="dc-task-date-btn is-empty-date"
+              onClick={(e) => openDatePicker(task, "doDate", e)}
+              aria-label="Set Do or Due date"
+              title="Set Do or Due date"
+              data-testid={`task-set-date-${task.id}`}
+            >
+              <Icon name="calendar" size={13} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -286,6 +298,7 @@ export function TaskRow({
           {subtasks.map((sub) => {
             const subDone = sub.status === "done";
             const subDoLabel = formatTaskDateLabel(sub.doDate, localToday);
+            const subDueLabel = formatTaskDateLabel(sub.dueDate, localToday);
             const subStars = TASK_PRIORITY_ASTERISKS[sub.priority];
             return (
               <div
@@ -314,29 +327,31 @@ export function TaskRow({
                 >
                   {subDone && <Icon name="check" size={10} />}
                 </button>
-                <button
-                  type="button"
-                  className="dc-task-subtask-title"
-                  onClick={() => onOpenDetail(sub)}
-                  data-testid={`task-open-${sub.id}`}
-                >
-                  {sub.title}
-                </button>
-                {subStars && (
-                  <span
-                    className={`dc-prio-stars is-prio-${sub.priority}`}
-                    title={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
-                    aria-label={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
+                <div className="dc-task-subtask-main">
+                  <button
+                    type="button"
+                    className="dc-task-subtask-title"
+                    onClick={() => onOpenDetail(sub)}
+                    data-testid={`task-open-${sub.id}`}
                   >
-                    {subStars}
-                  </span>
-                )}
+                    {sub.title}
+                  </button>
+                  {subStars && (
+                    <span
+                      className={`dc-prio-stars is-prio-${sub.priority}`}
+                      title={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
+                      aria-label={`${TASK_PRIORITY_LABELS[sub.priority]} priority`}
+                    >
+                      {subStars}
+                    </span>
+                  )}
+                </div>
                 {sub.effortMinutes && (
                   <span className="dc-task-meta-item dc-mono">
                     ~{formatEffortMinutes(sub.effortMinutes)}
                   </span>
                 )}
-                {(subDoLabel || (!readOnly && onQuickUpdate)) && (
+                {(subDoLabel || (!subDueLabel && !readOnly && onQuickUpdate)) && (
                   <button
                     type="button"
                     className={`dc-task-date-btn is-sm dc-mono${
@@ -354,8 +369,8 @@ export function TaskRow({
                       sub.doDate
                         ? readOnly
                           ? `Do date: ${sub.doDate}`
-                          : "Change subtask Do date"
-                        : "Set subtask Do date"
+                          : "Change Do or Due date"
+                        : "Set Do or Due date"
                     }
                     data-testid={`subtask-do-date-${sub.id}`}
                   >
@@ -364,6 +379,28 @@ export function TaskRow({
                     ) : (
                       <Icon name="calendar" size={12} />
                     )}
+                  </button>
+                )}
+                {subDueLabel && (
+                  <button
+                    type="button"
+                    className={`dc-task-date-btn is-sm is-due dc-mono${
+                      !subDone && sub.dueDate && sub.dueDate < localToday
+                        ? " is-overdue"
+                        : sub.dueDate === localToday
+                          ? " is-today"
+                          : ""
+                    }`}
+                    disabled={readOnly}
+                    onClick={(e) => openDatePicker(sub, "dueDate", e)}
+                    title={
+                      readOnly
+                        ? `Due date: ${sub.dueDate}`
+                        : "Change Do or Due date"
+                    }
+                    data-testid={`subtask-due-date-${sub.id}`}
+                  >
+                    Due {subDueLabel}
                   </button>
                 )}
               </div>
@@ -395,6 +432,23 @@ export function TaskRow({
         }
         localToday={localToday}
         label={datePicker?.field === "dueDate" ? "Due date" : "Do date"}
+        dualDate={
+          datePicker && onQuickUpdate
+            ? {
+                activeField: datePicker.field,
+                doDate: datePicker.targetTask.doDate,
+                dueDate: datePicker.targetTask.dueDate,
+                onSelectField: (field, nextIso) => {
+                  onQuickUpdate(
+                    datePicker.targetTask,
+                    field === "dueDate"
+                      ? { dueDate: nextIso }
+                      : { doDate: nextIso },
+                  );
+                },
+              }
+            : undefined
+        }
         onSelect={(nextIso) => {
           if (!datePicker || !onQuickUpdate) return;
           onQuickUpdate(

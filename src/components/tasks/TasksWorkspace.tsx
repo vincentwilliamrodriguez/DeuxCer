@@ -56,6 +56,7 @@ import { TasksTomorrowView } from "./TasksTomorrowView.js";
 import {
   TasksUpcomingView,
   type TasksUpcomingFilters,
+  type UpcomingViewMode,
 } from "./TasksUpcomingView.js";
 
 export interface TasksWorkspaceProps {
@@ -125,6 +126,8 @@ export function TasksWorkspace({
     setCompletedDate((cur) => (cur === prevToday ? localToday : cur));
   }, [localToday]);
 
+  const [upcomingViewMode, setUpcomingViewMode] =
+    useState<UpcomingViewMode>("list");
   const [upcomingFilters, setUpcomingFilters] = useState<TasksUpcomingFilters>({
     q: "",
     projectId: "",
@@ -142,7 +145,7 @@ export function TasksWorkspace({
 
   // Per-tab response cache so switching tabs never flashes stale rows from the previous tab
   const [tasksByTab, setTasksByTab] = useState<
-    Partial<Record<TasksViewTab, TasksListResponse>>
+    Partial<Record<TasksViewTab | "calendar", TasksListResponse>>
   >({});
   const [tasksLoading, setTasksLoading] = useState(true);
   const [tasksError, setTasksError] = useState<string | null>(null);
@@ -190,7 +193,11 @@ export function TasksWorkspace({
     undoMapRef.current.clear();
   }, [mode, localToday]);
 
-  const currentTabResponse = tasksByTab[activeTab] ?? null;
+  const effectiveUpcomingView: TasksViewTab | "calendar" =
+    activeTab === "upcoming" && upcomingViewMode === "calendar"
+      ? "calendar"
+      : activeTab;
+  const currentTabResponse = tasksByTab[effectiveUpcomingView] ?? null;
 
   const openQuickCapture = useCallback(
     (preset?: QuickCaptureLaunchPreset | null) => {
@@ -203,7 +210,12 @@ export function TasksWorkspace({
   const handleOpenSubtaskQuickCapture = useCallback(
     (parentTask: TaskRecord) => {
       openQuickCapture({
-        parentTask: { id: parentTask.id, title: parentTask.title },
+        parentTask: {
+          id: parentTask.id,
+          title: parentTask.title,
+          priority: parentTask.priority,
+          projectId: parentTask.effectiveProjectId,
+        },
       });
     },
     [openQuickCapture],
@@ -247,6 +259,7 @@ export function TasksWorkspace({
               id: t.id,
               title: t.title,
               projectId: t.effectiveProjectId,
+              priority: t.priority,
               updatedAt: t.updatedAt,
             })),
         );
@@ -268,6 +281,8 @@ export function TasksWorkspace({
     setTasksError(null);
 
     const isUpcoming = activeTab === "upcoming";
+    const requestView =
+      isUpcoming && upcomingViewMode === "calendar" ? "calendar" : activeTab;
     const parsedProjectId =
       isUpcoming && upcomingFilters.projectId
         ? upcomingFilters.projectId === "none"
@@ -277,7 +292,7 @@ export function TasksWorkspace({
 
     fetchTasks(
       {
-        view: activeTab,
+        view: requestView,
         projectId: parsedProjectId,
         priority:
           isUpcoming && upcomingFilters.priority
@@ -299,7 +314,7 @@ export function TasksWorkspace({
     )
       .then((res) => {
         if (tasksSeqRef.current !== seq) return;
-        setTasksByTab((prev) => ({ ...prev, [activeTab]: res }));
+        setTasksByTab((prev) => ({ ...prev, [requestView]: res }));
         setEditingTask((prev) => {
           if (!prev) return null;
           const all = [
@@ -338,6 +353,7 @@ export function TasksWorkspace({
     return () => controller.abort();
   }, [
     activeTab,
+    upcomingViewMode,
     upcomingFilters.projectId,
     upcomingFilters.priority,
     upcomingFilters.taskType,
@@ -772,6 +788,8 @@ export function TasksWorkspace({
           onFiltersChange={setUpcomingFilters}
           loading={tasksLoading && !currentTabResponse}
           readOnly={readOnly}
+          viewMode={upcomingViewMode}
+          onViewModeChange={setUpcomingViewMode}
           onCompleteTask={(t) => void handleCompleteTask(t)}
           onUncompleteTask={(t) => void handleUncompleteTask(t)}
           onOpenTaskDetail={setEditingTask}

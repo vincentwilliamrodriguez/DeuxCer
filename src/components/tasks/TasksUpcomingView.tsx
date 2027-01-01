@@ -17,6 +17,9 @@ import { formatTaskGroupHeading } from "../../utils/taskDates.js";
 import { DropdownSelect } from "../DropdownSelect.js";
 import { Icon } from "../Icon.js";
 import { TaskRow } from "./TaskRow.js";
+import { TasksCalendarView } from "./TasksCalendarView.js";
+
+export type UpcomingViewMode = "list" | "calendar";
 
 export interface TasksUpcomingFilters {
   q: string;
@@ -34,6 +37,8 @@ export interface TasksUpcomingViewProps {
   onFiltersChange: (next: TasksUpcomingFilters) => void;
   loading: boolean;
   readOnly: boolean;
+  viewMode: UpcomingViewMode;
+  onViewModeChange: (mode: UpcomingViewMode) => void;
   onCompleteTask: (task: TaskRecord) => void;
   onUncompleteTask: (task: TaskRecord) => void;
   onOpenTaskDetail: (task: TaskRecord) => void;
@@ -57,6 +62,8 @@ export function TasksUpcomingView({
   onFiltersChange,
   loading,
   readOnly,
+  viewMode,
+  onViewModeChange,
   onCompleteTask,
   onUncompleteTask,
   onOpenTaskDetail,
@@ -181,9 +188,41 @@ export function TasksUpcomingView({
     >
       <div className="dc-tasks-view-header">
         <h2 className="dc-tasks-view-title">Upcoming</h2>
-        <span className="dc-tasks-count-meta dc-mono">
-          {tasks.length} scheduled · {unscheduledTasks.length} unscheduled
-        </span>
+        <div className="dc-tasks-header-right">
+          <span className="dc-tasks-count-meta dc-mono">
+            {viewMode === "calendar"
+              ? `${tasks.length} dated`
+              : `${tasks.length} scheduled · ${unscheduledTasks.length} unscheduled`}
+          </span>
+          <div
+            className="dc-segmented dc-icon-segmented"
+            role="group"
+            aria-label="Upcoming view mode"
+          >
+            <button
+              type="button"
+              className={`dc-segmented-btn dc-icon-seg-btn${viewMode === "list" ? " is-active" : ""}`}
+              aria-label="List view"
+              title="List view"
+              aria-pressed={viewMode === "list"}
+              onClick={() => onViewModeChange("list")}
+              data-testid="upcoming-view-list"
+            >
+              <Icon name="list" size={14} />
+            </button>
+            <button
+              type="button"
+              className={`dc-segmented-btn dc-icon-seg-btn${viewMode === "calendar" ? " is-active" : ""}`}
+              aria-label="Calendar view"
+              title="Calendar view"
+              aria-pressed={viewMode === "calendar"}
+              onClick={() => onViewModeChange("calendar")}
+              data-testid="upcoming-view-calendar"
+            >
+              <Icon name="calendar" size={14} />
+            </button>
+          </div>
+        </div>
       </div>
 
       <div className="dc-tasks-filter-bar" data-testid="upcoming-filters">
@@ -266,7 +305,24 @@ export function TasksUpcomingView({
         </div>
       </div>
 
-      <div className="dc-tasks-sections">
+      {viewMode === "calendar" ? (
+        <TasksCalendarView
+          localToday={localToday}
+          tasks={tasks}
+          loading={loading}
+          readOnly={readOnly}
+          hasActiveFilters={hasActiveFilters}
+          activeFilterPreset={activeFilterPreset}
+          onCompleteTask={onCompleteTask}
+          onUncompleteTask={onUncompleteTask}
+          onOpenTaskDetail={onOpenTaskDetail}
+          onOpenProjectDetail={onOpenProjectDetail}
+          onQuickUpdateTask={onQuickUpdateTask}
+          onAddSubtaskQuickCapture={onAddSubtaskQuickCapture}
+          onOpenQuickCaptureWithPreset={onOpenQuickCaptureWithPreset}
+        />
+      ) : (
+        <div className="dc-tasks-sections">
         {nearGroups.map((group) => (
           <div
             key={group.date}
@@ -443,6 +499,7 @@ export function TasksUpcomingView({
             ))}
         </div>
       </div>
+      )}
     </section>
   );
 }

@@ -35,7 +35,12 @@ export interface QuickCaptureLaunchPreset {
   /** undefined = default today, null = unscheduled (do:none), string = ISO date */
   doDate?: string | null;
   projectId?: number | null;
-  parentTask?: { id: number; title: string } | null;
+  parentTask?: {
+    id: number;
+    title: string;
+    priority?: TaskPriority;
+    projectId?: number | null;
+  } | null;
   priority?: TaskPriority;
   taskType?: TaskType;
 }
@@ -118,6 +123,22 @@ function formatProjectToken(proj: TaskProjectSummaryRecord): string {
 function formatParentToken(title: string): string {
   const clean = title.trim();
   return clean.includes(" ") ? `sub:"${clean}"` : `sub:${clean}`;
+}
+
+function resolveInheritedPriorityForParent(
+  parent: { priority?: TaskPriority; projectId?: number | null },
+  projects: readonly TaskProjectSummaryRecord[],
+): TaskPriority | null {
+  if (parent.priority && parent.priority !== "none") {
+    return parent.priority;
+  }
+  if (parent.projectId) {
+    const proj = projects.find((p) => p.id === parent.projectId);
+    if (proj?.defaultPriority && proj.defaultPriority !== "none") {
+      return proj.defaultPriority;
+    }
+  }
+  return null;
 }
 
 function formatEffortToken(minutes: number): string {
@@ -355,6 +376,13 @@ export function QuickCaptureFab({
       }
       if (initialPreset.parentTask) {
         tokens.push(formatParentToken(initialPreset.parentTask.title));
+        const inheritedFromParent = resolveInheritedPriorityForParent(
+          initialPreset.parentTask,
+          activeProjectsRef.current,
+        );
+        if (inheritedFromParent) {
+          presetProjDefaultPrio = inheritedFromParent;
+        }
       }
       if (initialPreset.priority && initialPreset.priority !== "none") {
         tokens.push(`!${initialPreset.priority}`);
@@ -477,7 +505,7 @@ export function QuickCaptureFab({
       | "taskType"
       | "effort",
     replacement: string | null,
-    selectedProjectDefaultPriority?: TaskPriority,
+    selectedDefaultPriority?: TaskPriority | null,
   ) => {
     let next = upsertQuickCaptureToken(
       rawText,
@@ -486,15 +514,15 @@ export function QuickCaptureFab({
       parseOptions,
     );
     if (
-      kind === "project" &&
-      selectedProjectDefaultPriority &&
-      selectedProjectDefaultPriority !== "none" &&
+      (kind === "project" || kind === "parentTask") &&
+      selectedDefaultPriority &&
+      selectedDefaultPriority !== "none" &&
       parsed.priority === null
     ) {
       next = upsertQuickCaptureToken(
         next,
         "priority",
-        `!${selectedProjectDefaultPriority}`,
+        `!${selectedDefaultPriority}`,
         parseOptions,
       );
     }
@@ -531,6 +559,24 @@ export function QuickCaptureFab({
           next,
           "priority",
           `!${proj.defaultPriority}`,
+          parseOptions,
+        );
+      }
+    } else if (autocomplete.kind === "parent" && parsed.priority === null) {
+      const parentId = opt.key.startsWith("parent-")
+        ? Number(opt.key.slice(7))
+        : NaN;
+      const parent = Number.isFinite(parentId)
+        ? sortedParentCandidates.find((t) => t.id === parentId)
+        : undefined;
+      const inherited = parent
+        ? resolveInheritedPriorityForParent(parent, activeProjects)
+        : null;
+      if (inherited) {
+        next = upsertQuickCaptureToken(
+          next,
+          "priority",
+          `!${inherited}`,
           parseOptions,
         );
       }
@@ -720,7 +766,11 @@ export function QuickCaptureFab({
             label: t.title,
             isSelected: parsed.parentTaskId === t.id,
             onSelect: () =>
-              updateToken("parentTask", formatParentToken(t.title)),
+              updateToken(
+                "parentTask",
+                formatParentToken(t.title),
+                resolveInheritedPriorityForParent(t, activeProjects),
+              ),
           })),
         ],
       };
@@ -742,9 +792,21 @@ export function QuickCaptureFab({
               effectiveProject?.defaultPriority &&
                 effectiveProject.defaultPriority !== "none",
             );
+            const selectedParent =
+              parsed.parentTaskId !== null
+                ? sortedParentCandidates.find((t) => t.id === parsed.parentTaskId)
+                : undefined;
+            const hasParentDefault = Boolean(
+              selectedParent &&
+                resolveInheritedPriorityForParent(selectedParent, activeProjects),
+            );
             updateToken(
               "priority",
-              p === "none" ? (hasProjDefault ? "!none" : null) : `!${p}`,
+              p === "none"
+                ? hasProjDefault || hasParentDefault
+                  ? "!none"
+                  : null
+                : `!${p}`,
             );
           },
         })),

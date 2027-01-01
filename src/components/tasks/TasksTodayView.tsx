@@ -425,17 +425,19 @@ export function TasksTodayView({
                           >
                             <Icon name="check" size={10} />
                           </button>
-                          <span className="dc-task-subtask-title is-static">
-                            {subComp.taskTitleSnapshot}
-                          </span>
-                          {subStars && (
-                            <span
-                              className={`dc-prio-stars is-prio-${subComp.snapshotPriority}`}
-                              title={`${TASK_PRIORITY_LABELS[subComp.snapshotPriority]} priority`}
-                            >
-                              {subStars}
+                          <div className="dc-task-subtask-main">
+                            <span className="dc-task-subtask-title is-static">
+                              {subComp.taskTitleSnapshot}
                             </span>
-                          )}
+                            {subStars && (
+                              <span
+                                className={`dc-prio-stars is-prio-${subComp.snapshotPriority}`}
+                                title={`${TASK_PRIORITY_LABELS[subComp.snapshotPriority]} priority`}
+                              >
+                                {subStars}
+                              </span>
+                            )}
+                          </div>
                           <span className="dc-task-meta-item dc-mono">
                             {formatTimeFromIso(subComp.completedAt)}
                           </span>

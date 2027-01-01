@@ -33,6 +33,7 @@ export interface QuickCaptureParentTaskCandidate {
   id: number;
   title: string;
   projectId?: number | null;
+  priority?: TaskPriority;
   updatedAt?: string;
 }
 

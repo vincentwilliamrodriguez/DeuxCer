@@ -12,10 +12,7 @@ import {
   TASK_WEEKDAYS,
 } from "../../../shared/constants.js";
 import type { QuickCaptureParentTaskCandidate } from "../../../shared/taskQuickCapture.js";
-import {
-  addDaysIso,
-  formatRecurrenceSummary,
-} from "../../../shared/taskRecurrence.js";
+import { formatRecurrenceSummary } from "../../../shared/taskRecurrence.js";
 import type {
   TaskPriority,
   TaskProjectSummaryRecord,
@@ -28,8 +25,10 @@ import type {
   UpdateTaskRequest,
 } from "../../../shared/types.js";
 import { useModalFocusTrap } from "../../hooks/useModalFocusTrap.js";
+import { formatTaskDateLabel } from "../../utils/taskDates.js";
 import { DropdownSelect } from "../DropdownSelect.js";
 import { Icon } from "../Icon.js";
+import { TaskDatePopover } from "./TaskDatePopover.js";
 
 export interface TaskDetailDrawerProps {
   task: TaskRecord | null;
@@ -102,6 +101,10 @@ export function TaskDetailDrawer({
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [drawerDatePicker, setDrawerDatePicker] = useState<{
+    anchorEl: HTMLElement;
+    field: "doDate" | "dueDate";
+  } | null>(null);
 
   const loadedTaskIdRef = useRef<number | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
@@ -195,6 +198,7 @@ export function TaskDetailDrawer({
       setRecurUnit(task.recurUnit ?? "day");
       setRecurDays(task.recurDays ?? []);
       setConfirmDelete(false);
+      setDrawerDatePicker(null);
       setError(null);
       setSaveState("idle");
       return;
@@ -228,12 +232,13 @@ export function TaskDetailDrawer({
   }, []);
 
   const handleClose = useCallback(() => {
+    setDrawerDatePicker(null);
     void flushAutoSave();
     onClose();
   }, [flushAutoSave, onClose]);
 
   useModalFocusTrap(Boolean(task), drawerRef, {
-    enabled: !quickCaptureOpen,
+    enabled: !quickCaptureOpen && !drawerDatePicker,
     onEscape: handleClose,
   });
 
@@ -317,8 +322,6 @@ export function TaskDetailDrawer({
   );
 
   if (!task) return null;
-
-  const localTomorrow = addDaysIso(localToday, 1);
 
   const buildRecurrence = (
     enabled: boolean,
@@ -550,118 +553,56 @@ export function TaskDetailDrawer({
           <div className="dc-task-drawer-grid">
             <div className="dc-field">
               <span className="dc-field-label">Do date</span>
-              <input
-                type="date"
-                className="dc-input dc-mono"
+              <button
+                type="button"
+                className={`dc-input dc-mono dc-drawer-date-btn${!doDate ? " is-empty" : ""}`}
                 disabled={readOnly}
-                value={doDate}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDoDate(val);
-                  scheduleAutoSave(task.id, { doDate: val || null }, true);
+                aria-haspopup="dialog"
+                aria-expanded={drawerDatePicker?.field === "doDate"}
+                onClick={(e) => {
+                  const btn = e.currentTarget;
+                  setDrawerDatePicker((prev) =>
+                    prev?.field === "doDate"
+                      ? null
+                      : { anchorEl: btn, field: "doDate" },
+                  );
                 }}
                 data-testid="drawer-task-do-date"
-              />
-              {!readOnly && (
-                <div className="dc-date-shortcuts">
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => {
-                      setDoDate(localToday);
-                      scheduleAutoSave(
-                        task.id,
-                        { doDate: localToday },
-                        true,
-                      );
-                    }}
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => {
-                      setDoDate(localTomorrow);
-                      scheduleAutoSave(
-                        task.id,
-                        { doDate: localTomorrow },
-                        true,
-                      );
-                    }}
-                  >
-                    Tomorrow
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => {
-                      setDoDate("");
-                      scheduleAutoSave(task.id, { doDate: null }, true);
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
+              >
+                <span>
+                  {doDate
+                    ? formatTaskDateLabel(doDate, localToday) || doDate
+                    : "Set date"}
+                </span>
+                <Icon name="calendar" size={13} />
+              </button>
             </div>
 
             <div className="dc-field">
               <span className="dc-field-label">Due date</span>
-              <input
-                type="date"
-                className="dc-input dc-mono"
+              <button
+                type="button"
+                className={`dc-input dc-mono dc-drawer-date-btn${!dueDate ? " is-empty" : ""}`}
                 disabled={readOnly}
-                value={dueDate}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDueDate(val);
-                  scheduleAutoSave(task.id, { dueDate: val || null }, true);
+                aria-haspopup="dialog"
+                aria-expanded={drawerDatePicker?.field === "dueDate"}
+                onClick={(e) => {
+                  const btn = e.currentTarget;
+                  setDrawerDatePicker((prev) =>
+                    prev?.field === "dueDate"
+                      ? null
+                      : { anchorEl: btn, field: "dueDate" },
+                  );
                 }}
                 data-testid="drawer-task-due-date"
-              />
-              {!readOnly && (
-                <div className="dc-date-shortcuts">
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => {
-                      setDueDate(localToday);
-                      scheduleAutoSave(
-                        task.id,
-                        { dueDate: localToday },
-                        true,
-                      );
-                    }}
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => {
-                      setDueDate(localTomorrow);
-                      scheduleAutoSave(
-                        task.id,
-                        { dueDate: localTomorrow },
-                        true,
-                      );
-                    }}
-                  >
-                    Tomorrow
-                  </button>
-                  <button
-                    type="button"
-                    className="dc-btn dc-btn-quiet dc-btn-xs"
-                    onClick={() => {
-                      setDueDate("");
-                      scheduleAutoSave(task.id, { dueDate: null }, true);
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
+              >
+                <span>
+                  {dueDate
+                    ? formatTaskDateLabel(dueDate, localToday) || dueDate
+                    : "Set date"}
+                </span>
+                <Icon name="calendar" size={13} />
+              </button>
             </div>
           </div>
 
@@ -881,6 +822,56 @@ export function TaskDetailDrawer({
               )}
             </div>
           )}
+
+          <TaskDatePopover
+            anchorEl={drawerDatePicker?.anchorEl ?? null}
+            value={
+              drawerDatePicker?.field === "dueDate"
+                ? dueDate || null
+                : doDate || null
+            }
+            localToday={localToday}
+            label={
+              drawerDatePicker?.field === "dueDate" ? "Due date" : "Do date"
+            }
+            dualDate={
+              drawerDatePicker
+                ? {
+                    activeField: drawerDatePicker.field,
+                    doDate: doDate || null,
+                    dueDate: dueDate || null,
+                    onSelectField: (field, nextIso) => {
+                      if (field === "dueDate") {
+                        setDueDate(nextIso ?? "");
+                        scheduleAutoSave(
+                          task.id,
+                          { dueDate: nextIso },
+                          true,
+                        );
+                      } else {
+                        setDoDate(nextIso ?? "");
+                        scheduleAutoSave(
+                          task.id,
+                          { doDate: nextIso },
+                          true,
+                        );
+                      }
+                    },
+                  }
+                : undefined
+            }
+            onSelect={(nextIso) => {
+              if (!drawerDatePicker) return;
+              if (drawerDatePicker.field === "dueDate") {
+                setDueDate(nextIso ?? "");
+                scheduleAutoSave(task.id, { dueDate: nextIso }, true);
+              } else {
+                setDoDate(nextIso ?? "");
+                scheduleAutoSave(task.id, { doDate: nextIso }, true);
+              }
+            }}
+            onClose={() => setDrawerDatePicker(null)}
+          />
 
           {confirmDelete && !readOnly && (
             <div

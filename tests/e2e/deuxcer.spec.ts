@@ -2053,7 +2053,7 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await expect(page.getByTestId("drawer-task-parent")).toBeVisible();
     await page.getByTestId("drawer-add-subtask-trigger").click();
     await expect(page.getByTestId("quick-capture-input")).toHaveValue(
-      ' sub:"Kernel lab checkpoint"',
+      ' sub:"Kernel lab checkpoint" !high',
     );
     await page.getByTestId("quick-capture-input").press("Home");
     await page.keyboard.type("Write page table unit test");
@@ -2064,7 +2064,7 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     // Parent field is disabled once a task has subtasks
     await expect(page.getByTestId("drawer-task-parent")).toBeDisabled();
 
-    // Move Do Date to yesterday via auto-save so Overdue banner triggers
+    // Move Do Date to yesterday via unified Do | Due TaskDatePopover so Overdue banner triggers
     const yesterday = (() => {
       const dt = new Date();
       dt.setDate(dt.getDate() - 1);
@@ -2073,7 +2073,20 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
       const d = String(dt.getDate()).padStart(2, "0");
       return `${y}-${m}-${d}`;
     })();
-    await page.getByTestId("drawer-task-do-date").fill(yesterday);
+    await page.getByTestId("drawer-task-do-date").click();
+    await expect(page.getByTestId("date-popover-field-tabs")).toBeVisible();
+    await expect(page.getByTestId("date-popover-tab-do")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const targetDayBtn = page.getByTestId(`date-popover-day-${yesterday}`);
+    if ((await targetDayBtn.count()) === 0) {
+      await page
+        .getByTestId("task-date-popover")
+        .getByRole("button", { name: "Previous month" })
+        .click();
+    }
+    await targetDayBtn.click();
     await expect(page.getByTestId("drawer-autosave-status")).toContainText("Saved");
     await page.getByTestId("task-drawer-close").click();
 
@@ -2345,6 +2358,20 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
       "Offline flashcards review",
     );
 
+    // 4b. Verify Phase 7 Calendar View works 100% offline with zero overflow
+    await page.getByTestId("tab-upcoming").click();
+    await page.getByTestId("upcoming-view-calendar").click();
+    await expect(page.getByTestId("tasks-calendar-view")).toBeVisible();
+    await expect(page.getByTestId("calendar-day-detail")).toContainText(
+      "Offline flashcards review",
+    );
+    const calOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(calOverflow).toBe(false);
+    await page.getByTestId("upcoming-view-list").click();
+    await page.getByTestId("tab-today").click();
+
     // 5. Check off recurring task offline -> rolls forward to Tomorrow & logs in Completed today
     await page
       .getByRole("button", { name: 'Complete "Offline flashcards review"' })
@@ -2414,6 +2441,193 @@ test.describe("Phase 6 — Mobile/Tablet Responsive & Offline Airplane Mode PWA 
       () => document.documentElement.scrollWidth > window.innerWidth + 2,
     );
     expect(overflow).toBe(false);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("19. Phase 7 Calendar View: icon-only List|Calendar toggle, desktop chips, filters, day drill-down, reschedule/complete & mobile dots", async ({
+    page,
+    context,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${baseUrl}/?mode=demo`);
+
+    await page.getByTestId("tab-upcoming").click();
+    await expect(page.getByTestId("tasks-upcoming-view")).toBeVisible();
+
+    // Icon-only List | Calendar segmented toggle
+    const listBtn = page.getByTestId("upcoming-view-list");
+    const calBtn = page.getByTestId("upcoming-view-calendar");
+    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(calBtn).toHaveAttribute("aria-pressed", "false");
+    expect((await listBtn.innerText()).trim()).toBe("");
+    expect((await calBtn.innerText()).trim()).toBe("");
+
+    await calBtn.click();
+    await expect(calBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("tasks-calendar-view")).toBeVisible();
+    await expect(page.getByTestId("calendar-month-grid")).toBeVisible();
+
+    // Desktop chips are visible and show demo assessment/task titles
+    await expect(page.getByTestId("calendar-month-grid")).toContainText(
+      "STAT210",
+    );
+
+    // Distinct muted purple for Assessments vs yellow for Due dates
+    const assessChip = page
+      .locator(".dc-cal-chip.is-assessment")
+      .first();
+    await expect(assessChip).toBeVisible();
+    const assessLegendColor = await page
+      .locator(".dc-cal-legend-item.is-assessment")
+      .evaluate((el) => getComputedStyle(el).color);
+    const dueLegendColor = await page
+      .locator(".dc-cal-legend-item.is-due")
+      .evaluate((el) => getComputedStyle(el).color);
+    expect(assessLegendColor).not.toBe(dueLegendColor);
+
+    // Filter parity: filtering by Assessment keeps only assessments on the calendar
+    await page.getByTestId("upcoming-type-filter").click();
+    await page.getByRole("option", { name: "Assessment" }).click();
+    await expect(page.getByTestId("calendar-month-grid")).toContainText(
+      "CS201 Midterm",
+    );
+    await expect(page.getByTestId("calendar-month-grid")).not.toContainText(
+      "Weekly laundry",
+    );
+    await page.getByTestId("upcoming-reset-filters").click();
+
+    // Month navigation + jump back to today
+    const initialMonth = await page
+      .getByTestId("calendar-month-label")
+      .innerText();
+    await page.getByTestId("calendar-next-month").click();
+    await expect(page.getByTestId("calendar-month-label")).not.toHaveText(
+      initialMonth,
+    );
+    await page.getByTestId("calendar-jump-today").click();
+    await expect(page.getByTestId("calendar-month-label")).toHaveText(
+      initialMonth,
+    );
+
+    // Clicking a day with tasks reveals them in the selected day detail panel
+    await page.getByTestId("calendar-day-2027-01-02").click();
+    await expect(page.getByTestId("calendar-day-detail")).toContainText(
+      "Jan 2",
+    );
+
+    // Mobile viewport (390x844): compact dots shown, chips hidden, zero horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 2,
+    );
+    expect(mobileOverflow).toBe(false);
+    const chipsDisplay = await page
+      .locator(".dc-cal-chips")
+      .first()
+      .evaluate((el) => getComputedStyle(el).display);
+    const dotsDisplay = await page
+      .locator(".dc-cal-dots")
+      .first()
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(chipsDisplay).toBe("none");
+    expect(dotsDisplay).toBe("flex");
+    const maxDotsInCell = await page.locator(".dc-cal-cell").evaluateAll((cells) =>
+      cells.reduce(
+        (max, cell) => Math.max(max, cell.querySelectorAll(".dc-cal-dot").length),
+        0,
+      ),
+    );
+    expect(maxDotsInCell).toBeLessThanOrEqual(3);
+
+    // Live mode check: sign in, add a task, view on Calendar, reschedule via TaskDatePopover, then complete it
+    const { sessionToken } = appInstance.createTestSession!({
+      googleSub: "google-p7-cal-1",
+      email: "tasks.calendar@example.com",
+      name: "Tasks Calendar User",
+      accessToken: "mock-access",
+      refreshToken: "mock-refresh",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await context.addCookies([
+      {
+        name: "deuxcer_session",
+        value: sessionToken,
+        domain: "127.0.0.1",
+        path: "/",
+      },
+    ]);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(baseUrl);
+    await expect(page.getByTestId("account-menu-btn")).toBeVisible();
+    await expect(page.getByTestId("tasks-today-view")).toBeVisible();
+    await page.getByTestId("tasks-quick-capture-fab").click();
+    await page
+      .getByTestId("quick-capture-input")
+      .fill("Calendar E2E Task #study");
+    await page.getByTestId("quick-capture-submit").click();
+    await expect(page.getByTestId("today-active-list")).toContainText(
+      "Calendar E2E Task",
+    );
+
+    await page.getByTestId("tab-upcoming").click();
+    await page.getByTestId("upcoming-view-calendar").click();
+    await expect(page.getByTestId("calendar-day-detail")).toContainText(
+      "Calendar E2E Task",
+    );
+
+    // Open unified Do | Due TaskDatePopover from the Do pill -> add a Due date without opening Task Details
+    await page
+      .getByTestId("calendar-day-detail")
+      .locator('[data-testid^="task-do-date-"]')
+      .first()
+      .click();
+    await expect(page.getByTestId("date-popover-field-tabs")).toBeVisible();
+    await page.getByTestId("date-popover-tab-due").click();
+    await expect(page.getByTestId("date-popover-tab-due")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.getByTestId("date-popover-next-week").click();
+    await expect(page.getByTestId("calendar-day-detail")).toContainText("Due");
+
+    // Reschedule Do Date to Tomorrow via TaskDatePopover
+    await page
+      .getByTestId("calendar-day-detail")
+      .locator('[data-testid^="task-do-date-"]')
+      .first()
+      .click();
+    await page.getByTestId("date-popover-tomorrow").click();
+    await expect(page.getByTestId("calendar-day-detail")).not.toContainText(
+      "Calendar E2E Task",
+    );
+
+    // Find it on Tomorrow's cell and complete it
+    const tomorrowIso = await page.evaluate(() => {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    });
+    const tomorrowCell = page.getByTestId(`calendar-day-${tomorrowIso}`);
+    await tomorrowCell.click();
+    await expect(page.getByTestId("calendar-day-detail")).toContainText(
+      "Calendar E2E Task",
+    );
+    await page
+      .getByTestId("calendar-day-detail")
+      .getByRole("button", { name: 'Complete "Calendar E2E Task"' })
+      .click();
+    await expect(page.getByTestId("calendar-day-detail")).not.toContainText(
+      "Calendar E2E Task",
+    );
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

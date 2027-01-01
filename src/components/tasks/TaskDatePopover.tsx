@@ -3,12 +3,20 @@ import { createPortal } from "react-dom";
 import { addDaysIso, isValidIsoDate } from "../../../shared/taskRecurrence.js";
 import { Icon } from "../Icon.js";
 
+export interface TaskDatePopoverDualConfig {
+  activeField: "doDate" | "dueDate";
+  doDate: string | null;
+  dueDate: string | null;
+  onSelectField: (field: "doDate" | "dueDate", isoDate: string | null) => void;
+}
+
 export interface TaskDatePopoverProps {
   anchorEl: HTMLElement | null;
   value: string | null;
   localToday: string;
   label: string;
   mode?: "schedule" | "past";
+  dualDate?: TaskDatePopoverDualConfig;
   onSelect: (isoDate: string | null) => void;
   onClose: () => void;
 }
@@ -49,11 +57,28 @@ export function TaskDatePopover({
   localToday,
   label,
   mode = "schedule",
+  dualDate,
   onSelect,
   onClose,
 }: TaskDatePopoverProps) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const initialDate = value && isValidIsoDate(value) ? value : localToday;
+  const [activeField, setActiveField] = useState<"doDate" | "dueDate">(
+    dualDate?.activeField ?? "doDate",
+  );
+  const effectiveValue = dualDate
+    ? activeField === "dueDate"
+      ? dualDate.dueDate
+      : dualDate.doDate
+    : value;
+  const effectiveLabel = dualDate
+    ? activeField === "dueDate"
+      ? "Due date"
+      : "Do date"
+    : label;
+  const initialDate =
+    effectiveValue && isValidIsoDate(effectiveValue)
+      ? effectiveValue
+      : localToday;
   const [view, setView] = useState<{ year: number; month: number }>(() =>
     parseYearMonth(initialDate),
   );
@@ -63,15 +88,24 @@ export function TaskDatePopover({
   });
 
   useEffect(() => {
-    const nextIso = value && isValidIsoDate(value) ? value : localToday;
+    if (!anchorEl) return;
+    const nextField = dualDate?.activeField ?? "doDate";
+    setActiveField(nextField);
+    const fieldVal = dualDate
+      ? nextField === "dueDate"
+        ? dualDate.dueDate
+        : dualDate.doDate
+      : value;
+    const nextIso = fieldVal && isValidIsoDate(fieldVal) ? fieldVal : localToday;
     setView(parseYearMonth(nextIso));
-  }, [value, localToday, anchorEl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchorEl, dualDate?.activeField, localToday]);
 
   useLayoutEffect(() => {
     if (!anchorEl) return;
     const updatePosition = () => {
       const rect = anchorEl.getBoundingClientRect();
-      const popWidth = 264;
+      const popWidth = 316;
       const popHeight = 304;
       const pad = 8;
 
@@ -154,8 +188,22 @@ export function TaskDatePopover({
   };
 
   const handlePick = (iso: string | null) => {
-    onSelect(iso);
+    if (dualDate) {
+      dualDate.onSelectField(activeField, iso);
+    } else {
+      onSelect(iso);
+    }
     onClose();
+  };
+
+  const handleSwitchField = (nextField: "doDate" | "dueDate") => {
+    if (!dualDate) return;
+    setActiveField(nextField);
+    const fieldVal =
+      nextField === "dueDate" ? dualDate.dueDate : dualDate.doDate;
+    const nextIso =
+      fieldVal && isValidIsoDate(fieldVal) ? fieldVal : localToday;
+    setView(parseYearMonth(nextIso));
   };
 
   return createPortal(
@@ -163,21 +211,44 @@ export function TaskDatePopover({
       ref={popoverRef}
       className="dc-date-popover"
       role="dialog"
-      aria-label={`Select ${label}`}
+      aria-label={`Select ${effectiveLabel}`}
       style={{ top: coords.top, left: coords.left }}
       data-testid="task-date-popover"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="dc-date-popover-title">{label}</div>
-
-      <div
-        className={`dc-date-popover-shortcuts${mode === "past" ? " is-past" : ""}`}
-      >
-        {mode === "past" ? (
-          <>
+      {dualDate && mode !== "past" ? (
+        <div className="dc-date-popover-topbar">
+          <div
+            className="dc-date-popover-tabs"
+            role="tablist"
+            aria-label="Choose Do or Due date"
+            data-testid="date-popover-field-tabs"
+          >
             <button
               type="button"
-              className={`dc-date-shortcut-btn${value === localToday ? " is-active" : ""}`}
+              role="tab"
+              aria-selected={activeField === "doDate"}
+              className={`dc-date-popover-tab${activeField === "doDate" ? " is-active" : ""}`}
+              onClick={() => handleSwitchField("doDate")}
+              data-testid="date-popover-tab-do"
+            >
+              Do
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeField === "dueDate"}
+              className={`dc-date-popover-tab${activeField === "dueDate" ? " is-active" : ""}`}
+              onClick={() => handleSwitchField("dueDate")}
+              data-testid="date-popover-tab-due"
+            >
+              Due
+            </button>
+          </div>
+          <div className="dc-date-popover-shortcuts">
+            <button
+              type="button"
+              className={`dc-date-shortcut-btn${effectiveValue === localToday ? " is-active" : ""}`}
               onClick={() => handlePick(localToday)}
               data-testid="date-popover-today"
             >
@@ -185,42 +256,16 @@ export function TaskDatePopover({
             </button>
             <button
               type="button"
-              className={`dc-date-shortcut-btn${value === localYesterday ? " is-active" : ""}`}
-              onClick={() => handlePick(localYesterday)}
-              data-testid="date-popover-yesterday"
-            >
-              Yesterday
-            </button>
-            <button
-              type="button"
-              className={`dc-date-shortcut-btn${value === lastWeek ? " is-active" : ""}`}
-              onClick={() => handlePick(lastWeek)}
-              data-testid="date-popover-last-week"
-            >
-              -7d
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className={`dc-date-shortcut-btn${value === localToday ? " is-active" : ""}`}
-              onClick={() => handlePick(localToday)}
-              data-testid="date-popover-today"
-            >
-              Today
-            </button>
-            <button
-              type="button"
-              className={`dc-date-shortcut-btn${value === localTomorrow ? " is-active" : ""}`}
+              className={`dc-date-shortcut-btn${effectiveValue === localTomorrow ? " is-active" : ""}`}
               onClick={() => handlePick(localTomorrow)}
+              title="Tomorrow"
               data-testid="date-popover-tomorrow"
             >
-              Tomorrow
+              Tom
             </button>
             <button
               type="button"
-              className={`dc-date-shortcut-btn${value === nextWeek ? " is-active" : ""}`}
+              className={`dc-date-shortcut-btn${effectiveValue === nextWeek ? " is-active" : ""}`}
               onClick={() => handlePick(nextWeek)}
               data-testid="date-popover-next-week"
             >
@@ -228,15 +273,87 @@ export function TaskDatePopover({
             </button>
             <button
               type="button"
-              className={`dc-date-shortcut-btn${value === null ? " is-active" : ""}`}
+              className={`dc-date-shortcut-btn${effectiveValue === null ? " is-active" : ""}`}
               onClick={() => handlePick(null)}
               data-testid="date-popover-clear"
             >
               Clear
             </button>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="dc-date-popover-title">{effectiveLabel}</div>
+          <div
+            className={`dc-date-popover-shortcuts${mode === "past" ? " is-past" : ""}`}
+          >
+            {mode === "past" ? (
+              <>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === localToday ? " is-active" : ""}`}
+                  onClick={() => handlePick(localToday)}
+                  data-testid="date-popover-today"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === localYesterday ? " is-active" : ""}`}
+                  onClick={() => handlePick(localYesterday)}
+                  data-testid="date-popover-yesterday"
+                >
+                  Yesterday
+                </button>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === lastWeek ? " is-active" : ""}`}
+                  onClick={() => handlePick(lastWeek)}
+                  data-testid="date-popover-last-week"
+                >
+                  -7d
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === localToday ? " is-active" : ""}`}
+                  onClick={() => handlePick(localToday)}
+                  data-testid="date-popover-today"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === localTomorrow ? " is-active" : ""}`}
+                  onClick={() => handlePick(localTomorrow)}
+                  title="Tomorrow"
+                  data-testid="date-popover-tomorrow"
+                >
+                  Tom
+                </button>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === nextWeek ? " is-active" : ""}`}
+                  onClick={() => handlePick(nextWeek)}
+                  data-testid="date-popover-next-week"
+                >
+                  +7d
+                </button>
+                <button
+                  type="button"
+                  className={`dc-date-shortcut-btn${effectiveValue === null ? " is-active" : ""}`}
+                  onClick={() => handlePick(null)}
+                  data-testid="date-popover-clear"
+                >
+                  Clear
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
 
       <div className="dc-date-popover-head">
         <button
@@ -273,12 +390,12 @@ export function TaskDatePopover({
               key={cell.iso}
               type="button"
               className={`dc-date-popover-day dc-mono${
-                cell.iso === value ? " is-selected" : ""
+                cell.iso === effectiveValue ? " is-selected" : ""
               }${cell.iso === localToday ? " is-today" : ""}`}
               onClick={() => handlePick(cell.iso)}
               data-testid={`date-popover-day-${cell.iso}`}
               aria-label={cell.iso}
-              aria-pressed={cell.iso === value}
+              aria-pressed={cell.iso === effectiveValue}
             >
               {cell.day}
             </button>

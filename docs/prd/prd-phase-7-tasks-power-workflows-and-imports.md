@@ -4,8 +4,8 @@
 | --- | --- |
 | **Phase** | Phase 7 — Tasks Power Workflows, Batch Editing & Imports |
 | **Status** | **Planned** (SRS `v2.1` · Builds on Phase 6 `007_tasks_module`) |
-| **Version** | `1.0` |
-| **Date** | 2026-12-30 |
+| **Version** | `1.1` |
+| **Date** | 2027-01-01 |
 | **Reference Specs** | [SRS.md](../SRS.md) · [DESIGN.md](../DESIGN.md) |
 
 ---
@@ -20,39 +20,42 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 
 ## 2. Goals
 
-- Add a visual **Calendar** view toggle inside `Tasks → Upcoming` for spotting deadline clusters and rescheduling days effortlessly.
-- Provide fast, toggleable **Task-only Batch Editing** (`Select` mode) across `Today`, `Tomorrow`, `Upcoming`, and inside any `Project` without cluttering normal task lists.
-- Build a zero-API-key **AI Batch Import & Pacing Prompt Relay** (modeled after Entity Cleanup Relay) that turns messy item lists + optional weights + natural-language pacing into validated, previewable, undoable task schedules.
-- Enable painless **One-Time Migration from Notion Ultimate Tasks 3.0** inside Settings → Tasks by reusing [Notion Testing](file:///c:/Users/Vincent/Documents/Agentic%20AI%20Projects/Google%20Antigravity/Notion%20Testing)'s discovery and parser logic without permanently storing Notion tokens.
+- Add a minimalist visual **Calendar** view toggle (icon-only **`List | Calendar`**) inside `Tasks → Upcoming` for spotting deadline clusters and rescheduling days effortlessly—showing truncated title chips on desktop and compact dots on mobile across both `do_date` and `due_date`.
+- Provide fast, toggleable **Task-only Batch Editing** (icon-only **`Select`** mode) across `Today`, `Tomorrow`, `Upcoming`, and inside any `Project`—working identically for **`1`** or multiple tasks, supporting subtasks, and adding **`Duplicate`** (cloning child subtasks as open `todo`).
+- Build a zero-API-key **AI Batch Import & Pacing Prompt Relay** (icon-only toolbar button next to `Select`, modeled after Entity Cleanup Relay) that turns messy item lists + optional weights + natural-language pacing into validated, previewable, undoable task schedules.
+- Enable painless **One-Time Migration of active tasks from Notion Ultimate Tasks 3.0** inside Settings → Tasks by reusing [Notion Testing](file:///c:/Users/Vincent/Documents/Agentic%20AI%20Projects/Google%20Antigravity/Notion%20Testing)'s discovery and parser logic—importing only **active Notion projects** and **non-done tasks** (skipping accomplished tasks and subtasks whose parent is Done) without permanently storing Notion tokens.
+- Keep UI chrome minimalist and **icon-first** across all Phase 7 features (icon-only top toolbar toggles; icons with tiny captions underneath on the sticky batch action bar).
 - Maintain **100% offline-first operation** for Calendar, Batch Editing, and AI Batch Import Relay, with clean offline gating for Notion API Import.
 
 ---
 
 ## 3. User Stories
 
-### US-P7-01: Calendar View Toggle inside `Upcoming`
-**Description:** As a student planning around exam weeks and project deadlines, I want to toggle `Upcoming` between List and Calendar views so I can spot heavy days visually.
+### US-P7-01: Minimalist Calendar View Toggle inside `Upcoming` *(Implemented & Verified)*
+**Description:** As a student planning around exam weeks and project deadlines, I want to toggle `Upcoming` between List and Calendar views with icon-only controls so I can spot heavy days visually without extra clutter.
 
 **Acceptance Criteria:**
-- [ ] `Tasks → Upcoming` includes a clean **`List | Calendar`** segmented toggle.
-- [ ] Calendar renders a responsive Month grid on desktop/tablet (and compact Month/Week agenda on mobile `<= 640px`) plotting tasks on their `do_date` and/or `due_date`.
-- [ ] Visually distinguishes `Assessment` deadlines, overdue items, and daily task counts/effort totals per day cell.
-- [ ] Clicking any day cell reveals/filters that day's tasks below or in a side pane with inline completion and quick rescheduling.
-- [ ] Respects active `Upcoming` filters (Project/Course, Priority, Task Type).
-- [ ] Typecheck passes.
-- [ ] Verify in browser at `1280×900` and `390×844`.
+- [x] `Tasks → Upcoming` includes a clean, icon-only **`List | Calendar`** segmented toggle (with hover tooltips & accessible `aria-label`s).
+- [x] Calendar renders a responsive Month grid on desktop/tablet (showing up to **2–3 truncated task title chips** + **`+N`** overflow count per day cell) and up to **3 compact colored dots** (+ `+` overflow) on mobile (`<= 640px`).
+- [x] Plots tasks on **both `do_date` and `due_date`** (deduplicated when `do_date === due_date`), with distinct colors: muted **purple/indigo** strictly for `Assessment` items (chips, mobile dots, legend), warm **yellow/amber** strictly for `Due` dates (`flag`), **sage/green** for `Do` dates, and softened **rose** for overdue items.
+- [x] Clicking any day cell reveals/filters that day's full task list below with inline completion and quick rescheduling.
+- [x] Respects active `Upcoming` filters (Project, Priority, Task Type).
+- [x] Typecheck passes.
+- [x] Verify in browser at `1280×900` and `390×844`.
 
 ### US-P7-02: Toggleable Task-Only Batch Editing (`Select` Mode)
-**Description:** As a user who occasionally falls behind or reorganizes a course, I want a simple `Select` button across `Today`, `Tomorrow`, `Upcoming`, and `Projects` so I can bulk-complete, reschedule, re-prioritize, move, or delete multiple tasks at once.
+**Description:** As a user who occasionally falls behind or reorganizes a course, I want a minimalist `Select` icon button across `Today`, `Tomorrow`, `Upcoming`, and `Projects` so I can act on one or multiple tasks (including subtasks) at once—complete, reschedule, move, re-prioritize, duplicate, or delete.
 
 **Acceptance Criteria:**
-- [ ] Adds a simple **`Select`** toggle button in the toolbar of `Today`, `Tomorrow`, `Upcoming`, and inside any open `Project`'s task list (does NOT bulk-edit Projects themselves).
-- [ ] When active, task rows display checkboxes, clicking a row toggles selection, desktop supports `Shift+Click` range selection, and a **Select All / Clear** control is shown.
-- [ ] Renders a compact sticky bottom action bar (clearing mobile bottom navigation) with:
-  - **Complete** (marks selected open tasks done, respecting fixed recurrence & logging `task_completions`)
-  - **Reschedule** (set `do_date` and/or `due_date` to Today, Tomorrow, custom date, or Clear)
-  - **Project** (move selected tasks to any active Project/Course or `No Project`)
+- [ ] Adds an icon-only **`Select`** toggle button (with tooltip & `aria-label`) in the toolbar of `Today`, `Tomorrow`, `Upcoming`, and inside any open `Project`'s task list (does NOT bulk-edit Projects themselves).
+- [ ] When active, both **main tasks and visible subtasks** display checkboxes, clicking a row toggles selection, desktop supports `Shift+Click` range selection, and icon-only **Select All / Clear** controls are shown.
+- [ ] Works identically whether **`1`** or **multiple (`N >= 1`)** tasks are selected: the compact sticky bottom action bar appears as soon as `>= 1` task is selected (clearing mobile bottom navigation).
+- [ ] Sticky batch action bar uses **icons with tiny captions underneath** (plus compact selection count badge):
+  - **Done** (marks selected open tasks done, respecting fixed recurrence & logging `task_completions`)
+  - **Date** (set `do_date` and/or `due_date` to Today, Tomorrow, custom date, or Clear)
+  - **Project** (move selected tasks to any active Project or `No Project`)
   - **Priority** (set `Urgent` / `High` / `Medium` / `Low` / `None`)
+  - **Copy** (**Duplicate**: clones selected tasks with exact title, dates, priority, project, type, effort, description, and recurrence as open `todo` with `completed_at = NULL`, `notion_page_id = NULL`; when a selected parent task has child subtasks, **also duplicates its child subtasks** as open `todo` under the cloned parent; if both a parent and its subtask are selected, clones the subtask only once under the cloned parent; if a subtask is selected without its parent, clones it under the same `parent_task_id`)
   - **Delete** (guarded by inline confirmation banner showing selected count)
 - [ ] Executes atomically inside one SQLite transaction (`POST /api/deuxcer/tasks/batch`), exits or clears selection cleanly on completion, and resets selection when switching tabs.
 - [ ] Typecheck and unit/integration tests pass.
@@ -62,11 +65,11 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 **Description:** As a student facing a 40-video YouTube playlist or 15-chapter textbook, I want to paste the messy list (with optional lengths/weights) and describe my pacing in plain English so DeuxCer builds a grounded prompt for ChatGPT/Claude/Gemini.
 
 **Acceptance Criteria:**
-- [ ] Accessible via a **`Batch Import Relay`** button in the `Tasks` workspace (opens a focus-trapped modal modeled after `EntityCleanupModal`).
-- [ ] Step 1 provides:
+- [ ] Accessible via an icon-only **`Batch Import Relay`** button (with tooltip & `aria-label`) placed right next to the `Select` icon button in the `Tasks` header toolbar across `Today`, `Tomorrow`, `Upcoming`, and `Projects` (opens a focus-trapped modal modeled after `EntityCleanupModal`).
+- [ ] Step 1 uses compact icon-forward controls and provides:
   - Unified raw input `<textarea>` accepting messy items + embedded weights (video lengths, page ranges, problem counts, or plain lines).
   - Natural-language pacing `<textarea>` (e.g., *"~1 hour/day on Tue & Thu, 2 hours on Wed & Fri; skip Sundays"*).
-  - Optional selectors: **Target Project/Course** (existing or let AI propose), **Start Date** (defaults to Today/Tomorrow), **Hard Target Deadline** (optional), **Default Task Type** (`Study` / `Assessment` / `General` / `Chore`), and **Output Mode** (**Flat tasks in Project** vs. **Subtasks under one Parent Task** with optional parent title).
+  - Optional selectors: **Target Project** (existing or let AI propose), **Start Date** (defaults to Today/Tomorrow), **Hard Target Deadline** (optional), **Default Task Type** (`Study` / `Assessment` / `General` / `Chore`), and **Output Mode** (**Flat tasks in Project** vs. **Subtasks under one Parent Task** with optional parent title).
   - Optional toggle: **`Include existing daily scheduled workload`** (summarizes scheduled minutes & Assessments per day in the window so the AI avoids overloading busy days).
 - [ ] Generated prompt automatically injects a compact **60–90 day `YYYY-MM-DD (Weekday)` calendar lookup table** starting from Start Date so the external AI never miscomputes weekdays.
 - [ ] Prompt instructs returning strict JSON matching DeuxCer's schema (`title`, `doDate`, `dueDate`, `effortMinutes`, `priority`, `taskType`, `notes`) with **no** `smart_list` or `energy_level`, and provides a 1-click **Copy Prompt** button + live estimated token count.
@@ -85,13 +88,17 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 - [ ] Verify in browser.
 
 ### US-P7-05: One-Time Notion Ultimate Tasks 3.0 API Import (Settings → Tasks)
-**Description:** As an existing Ultimate Tasks 3.0 user on Notion, I want to import my Notion projects, tasks, subtasks, recurrence rules, and completed history into DeuxCer once without keeping my Notion token saved.
+**Description:** As an existing Ultimate Tasks 3.0 user on Notion, I want to import my active Notion projects, open tasks, open subtasks, and recurrence rules into DeuxCer once—skipping already accomplished tasks—without keeping my Notion token saved.
 
 **Acceptance Criteria:**
-- [ ] Settings adds a clean **Tasks** tab containing a **One-Time Notion Import** card (hidden/read-only in Demo Mode; disabled with offline badge when offline).
-- [ ] Reuses `Notion Testing`'s discovery (`Ultimate Tasks 3.0` → `Tasks [UT]` & `Projects [UT]`) and parser logic (`Parent Project` rollups, parent-task inheritance, explicit completion dates, fixed recurrence).
-- [ ] **Preview** step connects via server-side Notion API and reports counts (Projects found, Active tasks, Accomplished tasks, Subtasks) before modifying SQLite.
-- [ ] **Import** step upserts idempotently via `notion_page_id` (so running twice never duplicates rows), populates `task_completions` for accomplished tasks, and **never persists the Notion token** to SQLite or disk.
+- [ ] Settings adds a clean **Tasks** tab containing a minimalist icon-forward **One-Time Notion Import** card (hidden/read-only in Demo Mode; disabled with offline badge when offline).
+- [ ] Reuses `Notion Testing`'s discovery (`Ultimate Tasks 3.0` → `Tasks [UT]` & `Projects [UT]`) and parser logic (`Parent Project` rollups, parent-task inheritance, fixed recurrence).
+- [ ] Strictly imports **active projects only** and **incomplete/open tasks only** (Status NOT marked Done/Complete):
+  - Skips any Notion task marked Done/Complete in its `Status` property (does **not** backfill `task_completions`).
+  - Skips Done/Archived projects in `Projects [UT]`; if an open task references a skipped project, leaves `project_id = NULL` (`No Project`).
+  - Skips any open subtask whose parent task is already Done in Notion.
+- [ ] **Preview** step connects via server-side Notion API and reports counts (active projects found, open tasks found, open subtasks found, plus skipped Done tasks, skipped inactive projects, and skipped orphan subtasks) before modifying SQLite.
+- [ ] **Import** step upserts idempotently via `notion_page_id` (so running twice never duplicates rows) and **never persists the Notion token** to SQLite or disk.
 - [ ] Uses Phase 5B's online heavy-action bridge (flush OPFS → server Notion import → pull updated `.db.gz` back into OPFS).
 - [ ] Typecheck and mocked-Notion integration tests pass.
 - [ ] Verify in browser.
@@ -108,17 +115,18 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 
 ## 4. Functional Requirements
 
-- **FR-TASK2-01:** `List | Calendar` toggle in `Tasks → Upcoming` with responsive Month/Week grid, assessment/overdue visual cues, day drill-down, and active filter parity.
-- **FR-TASK2-02:** Toggleable Task-only **`Select`** batch-edit mode across `Today`, `Tomorrow`, `Upcoming`, and inside any `Project` with checkboxes, Select All, desktop `Shift+Click`, and a sticky bottom bar (**Complete**, **Reschedule Do/Due Date**, **Change Project**, **Change Priority**, **Delete** w/ inline confirmation).
-- **FR-TASK2-03:** Zero-key **AI Batch Import & Pacing Prompt Relay** with unified raw items + weights textarea, natural-language pacing input, 60–90d `Date → Weekday` calendar lookup table, optional existing daily workload snapshot, flat vs. parent-subtask output mode, fence-tolerant JSON preview w/ daily effort bars and `±N` day shift, atomic apply, and 1-click **Undo Last Batch**.
-- **FR-TASK2-04:** Online-only **One-Time Notion API Import** in Settings → Tasks reusing `Notion Testing`'s discovery/parser with preview, idempotent `notion_page_id` upsert, and zero token persistence.
-- **FR-TASK2-05 (Offline Functionality):** Calendar view, Batch Editing, and AI Batch Import Relay (prompt generation, validation, preview, apply, Undo) execute 100% offline via `shared/sqlDb.ts` in browser SQLite-WASM (`opfs-sahpool`) and auto-sync via Phase 5B LWW on reconnect; One-Time Notion API Import is cleanly gated online-only and bridges via Phase 5B's server snapshot sync.
+- **FR-TASK2-01:** Icon-only `List | Calendar` toggle in `Tasks → Upcoming` plotting tasks on **both `do_date` and `due_date`** (deduplicated when equal), with distinct muted **purple/indigo** strictly for `Assessment` items, **yellow/amber** strictly for `Due` dates, **sage/green** for `Do` dates, and **rose** for overdue items, rendering up to 2–3 truncated title chips + `+N` on desktop/tablet and up to **3** compact colored dots (+ `+` overflow) on mobile (`<= 640px`), with day drill-down and active filter parity.
+- **FR-TASK2-02:** Toggleable Task-only icon-only **`Select`** batch-edit mode across `Today`, `Tomorrow`, `Upcoming`, and inside any open `Project` (main tasks + visible subtasks; works identically for **`1`** or **`N >= 1`** selected tasks) with checkboxes, icon-only Select All/Clear, desktop `Shift+Click`, and a sticky bottom bar using **icons with tiny captions underneath** (**Done**, **Date**, **Project**, **Priority**, **Copy / Duplicate** cloning child subtasks as open `todo`, **Delete** w/ inline confirmation).
+- **FR-TASK2-03:** Zero-key **AI Batch Import & Pacing Prompt Relay** (icon-only toolbar button next to `Select`) with unified raw items + weights textarea, natural-language pacing input, 60–90d `Date → Weekday` calendar lookup table, optional existing daily workload snapshot, flat vs. parent-subtask output mode, fence-tolerant JSON preview w/ daily effort bars and `±N` day shift, atomic apply, and 1-click **Undo Last Batch**.
+- **FR-TASK2-04:** Online-only **One-Time Notion API Import** in Settings → Tasks reusing `Notion Testing`'s discovery/parser with preview, idempotent `notion_page_id` upsert, and zero token persistence—strictly importing **active projects only** and **open (non-Done) tasks only**, skipping all Done tasks (no `task_completions` backfill) and skipping open subtasks of Done parents (leaving open tasks referencing skipped projects in `No Project`).
+- **FR-TASK2-05 (Offline Functionality):** Calendar view, Batch Editing (incl. Duplicate), and AI Batch Import Relay (prompt generation, validation, preview, apply, Undo) execute 100% offline via `shared/sqlDb.ts` in browser SQLite-WASM (`opfs-sahpool`) and auto-sync via Phase 5B LWW on reconnect; One-Time Notion API Import is cleanly gated online-only and bridges via Phase 5B's server snapshot sync.
 
 ---
 
 ## 5. Non-Goals (Out of Scope for Phase 7)
 
 - Bulk editing of Projects or Terms themselves (Batch Editing applies strictly to Tasks).
+- Importing already accomplished/Done tasks, Done/Archived projects, or historical `task_completions` from Notion.
 - Ongoing two-way or scheduled background Notion synchronization.
 - Calling cloud LLM APIs directly (Batch Import Relay is strictly zero-key copy-paste).
 - Task Analytics tab, charts, and breakdowns (deferred to **Phase 8**).
@@ -128,6 +136,7 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 
 ## 6. Design Considerations
 
+- **Minimalist Icon-First Chrome:** Top toolbar controls (`List | Calendar`, `Select`, `Batch Import Relay`) are strictly **icon-only** with hover tooltips and accessible `aria-label`s. Inside the sticky batch action bar, use crisp **icons with tiny captions underneath** (`Done`, `Date`, `Project`, `Priority`, `Copy`, `Delete`) plus a compact count badge. Prefer compact icons over verbose labels across the Calendar grid, Batch Import modal, and Settings → Tasks Notion import card.
 - Batch Edit action bar stays single-row on desktop and wraps neatly into at most 2 compact rows on mobile (`<= 640px`), positioned above the mobile bottom tab bar and replacing/hiding the Quick Capture FAB while `Select` mode is active so controls never collide.
 - AI Batch Import Relay follows the exact 2-step visual grammar established by `EntityCleanupModal` (`1. Input & Copy Prompt` → `2. Paste JSON & Preview Schedule`, plus `Batch History & Undo`).
 
@@ -136,17 +145,18 @@ Once Phase 6 delivers everyday task management, students and heavy planners stil
 ## 7. Technical Considerations
 
 - `server/src/tasks/batchImportRelay.ts` must remain 100% universal (`SqlDb` only, zero `node:*` imports) so offline PWA users can even generate prompts, copy them when online later, or paste previously generated JSON offline.
-- `server/src/tasks/notionTaskImporter.ts` lives strictly server-side because Notion's REST API does not permit browser CORS and requires server-side fetch; it reuses the proven `Notion Testing` parsing logic cleanly refactored for DeuxCer's `007_tasks_module` schema.
+- `server/src/tasks/notionTaskImporter.ts` lives strictly server-side because Notion's REST API does not permit browser CORS and requires server-side fetch; it reuses the proven `Notion Testing` discovery/parser logic cleanly filtered to active projects and non-Done tasks (skipping subtasks of Done parents and omitting `task_completions` backfill).
 - Batch completion of recurring tasks inside `POST /tasks/batch` must invoke the exact same `completeTask()` fixed-recurrence logic as single-task check-off so `task_completions` stays consistent.
+- Batch duplication (`action: "duplicate"`) runs in one SQLite transaction, clears `completed_at` and `notion_page_id`, forces `status = 'todo'`, clones child subtasks when a parent is selected, deduplicates if both parent and child are selected, and keeps the existing `parent_task_id` if only a subtask is selected.
 
 ---
 
 ## 8. Success Metrics
 
-- Rescheduling 10+ overdue tasks takes `< 5` seconds via `Select` → `Reschedule`.
+- Rescheduling 10+ overdue tasks takes `< 5` seconds via `Select` → `Date`, and duplicating 1+ task (with subtasks) takes 1 click via `Copy`.
 - Converting a 30-item playlist/syllabus via AI Batch Import Relay produces zero weekday-mismatch dates (thanks to the injected calendar anchor) and rolls back cleanly in 1 click via **Undo Last Batch**.
-- One-time Notion migration imports `Projects [UT]` & `Tasks [UT]` idempotently with zero duplicated rows on re-run and zero stored Notion tokens.
-- Calendar, Batch Edit, and Batch Import Relay pass Playwright offline emulation with `0` network errors.
+- One-time Notion migration imports only active `Projects [UT]` & open `Tasks [UT]` (zero Done tasks, zero orphan subtasks of Done parents) idempotently with zero duplicated rows on re-run and zero stored Notion tokens.
+- Calendar, Batch Edit (incl. Duplicate), and Batch Import Relay pass Playwright offline emulation with `0` network errors.
 
 ---
 

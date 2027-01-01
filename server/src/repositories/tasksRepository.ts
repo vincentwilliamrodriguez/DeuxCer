@@ -1066,6 +1066,34 @@ export function listTasks(
       if (aDate !== bDate) return aDate < bDate ? -1 : 1;
       return compareTasksByUrgency(a, b);
     });
+  } else if (view === "calendar") {
+    const extra: string[] = [
+      "t.status != 'done'",
+      "(t.do_date IS NOT NULL OR t.due_date IS NOT NULL)",
+    ];
+    const extraParams: SqlInputValue[] = [];
+    const hasFrom = Boolean(query.dateFrom && isValidIsoDate(query.dateFrom));
+    const hasTo = Boolean(query.dateTo && isValidIsoDate(query.dateTo));
+    if (hasFrom && hasTo) {
+      extra.push("((t.do_date BETWEEN ? AND ?) OR (t.due_date BETWEEN ? AND ?))");
+      extraParams.push(query.dateFrom!, query.dateTo!, query.dateFrom!, query.dateTo!);
+    } else if (hasFrom) {
+      extra.push("(t.do_date >= ? OR t.due_date >= ?)");
+      extraParams.push(query.dateFrom!, query.dateFrom!);
+    } else if (hasTo) {
+      extra.push("(t.do_date <= ? OR t.due_date <= ?)");
+      extraParams.push(query.dateTo!, query.dateTo!);
+    }
+    const rows = db
+      .prepare(`${TASK_SELECT_SQL} ${filterWhere(extra)}`)
+      .all(...extraParams, ...filterParams);
+    const resolved = resolveNeverStandaloneTasks(db, rows.map(mapTaskRow));
+    rawTasks = resolved.sort((a, b) => {
+      const aDate = a.doDate ?? a.dueDate ?? "9999-12-31";
+      const bDate = b.doDate ?? b.dueDate ?? "9999-12-31";
+      if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+      return compareTasksByUrgency(a, b);
+    });
   } else if (view === "project") {
     // Show top-level tasks inside the project with nested subtasks attached
     const extra = ["t.parent_task_id IS NULL"];
@@ -1232,9 +1260,10 @@ export function createTask(
       ? null
       : Number(input.projectId);
 
+  let parentPriority: TaskPriority = "none";
   if (parentTaskId !== null) {
     const parentRow = db
-      .prepare("SELECT id, project_id FROM tasks WHERE id = ?")
+      .prepare("SELECT id, project_id, priority FROM tasks WHERE id = ?")
       .get(parentTaskId);
     if (!parentRow) {
       throw new HttpDomainError(
@@ -1243,6 +1272,12 @@ export function createTask(
           `No parent task exists with ID ${parentTaskId}.`,
         ),
       );
+    }
+    if (
+      typeof parentRow.priority === "string" &&
+      TASK_PRIORITIES.includes(parentRow.priority as TaskPriority)
+    ) {
+      parentPriority = parentRow.priority as TaskPriority;
     }
     // Subtasks automatically inherit parent's project when omitted
     if (projectId === null && parentRow.project_id !== null && parentRow.project_id !== undefined) {
@@ -1255,6 +1290,8 @@ export function createTask(
   let priority: TaskPriority;
   if (input.priority !== undefined) {
     priority = assertEnum(input.priority, TASK_PRIORITIES, "priority");
+  } else if (parentPriority !== "none") {
+    priority = parentPriority;
   } else if (projectId !== null) {
     const projRow = db
       .prepare("SELECT default_priority FROM task_projects WHERE id = ?")
@@ -1333,8 +1370,8 @@ export function quickCaptureTask(
     .prepare("SELECT id, name, code, status FROM task_projects WHERE status != 'archived'")
     .all() as Array<{ id: number; name: string; code: string; status: string }>;
   const parentRows = db
-    .prepare("SELECT id, title, project_id AS projectId FROM tasks WHERE parent_task_id IS NULL AND status != 'done'")
-    .all() as Array<{ id: number; title: string; projectId: number | null }>;
+    .prepare("SELECT id, title, project_id AS projectId, priority FROM tasks WHERE parent_task_id IS NULL AND status != 'done'")
+    .all() as Array<{ id: number; title: string; projectId: number | null; priority: TaskPriority }>;
 
   const parsed = parseQuickCapture(input.rawText ?? "", {
     localToday,

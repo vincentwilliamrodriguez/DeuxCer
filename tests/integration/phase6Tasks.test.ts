@@ -689,4 +689,193 @@ describe("Phase 6 — DeuxCer Tasks MVP REST API & Migration 007 (integration)",
       db.close();
     }
   });
+
+  it("supports view='calendar' with dateFrom/dateTo OR semantics, filters, and excludes done/unscheduled tasks", async () => {
+    const { body: projRes } = await apiJson<TaskProjectSummaryRecord>(
+      baseUrl,
+      "/api/deuxcer/tasks/projects",
+      {
+        method: "POST",
+        body: JSON.stringify({ name: "Discrete Math", code: "DM101" }),
+      },
+    );
+    expect(projRes.ok).toBe(true);
+    if (!projRes.ok) return;
+
+    const projId = projRes.data.id;
+
+    // Dated task spanning Dec 29 (overdue) -> Jan 3 (in range)
+    await apiJson<TaskRecord>(baseUrl, "/api/deuxcer/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Cal Overdue Span",
+        projectId: projId,
+        doDate: "2026-12-29",
+        dueDate: "2027-01-03",
+        taskType: "assessment",
+        priority: "high",
+      }),
+    });
+
+    // Future due-only task inside Jan range
+    await apiJson<TaskRecord>(baseUrl, "/api/deuxcer/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Cal Due Only",
+        projectId: projId,
+        doDate: null,
+        dueDate: "2027-01-12",
+        taskType: "study",
+      }),
+    });
+
+    // Unscheduled task (must never appear in calendar)
+    await apiJson<TaskRecord>(baseUrl, "/api/deuxcer/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Cal Unscheduled",
+        projectId: projId,
+        doDate: null,
+        dueDate: null,
+      }),
+    });
+
+    // Done dated task (must never appear in calendar)
+    const { body: doneCreated } = await apiJson<TaskRecord>(
+      baseUrl,
+      "/api/deuxcer/tasks",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: "Cal Already Done",
+          projectId: projId,
+          doDate: "2027-01-05",
+        }),
+      },
+    );
+    if (doneCreated.ok) {
+      await apiJson<CompleteTaskResponse>(
+        baseUrl,
+        `/api/deuxcer/tasks/${doneCreated.data.id}/complete`,
+        {
+          method: "POST",
+          body: JSON.stringify({ localToday }),
+        },
+      );
+    }
+
+    // Outside-window task
+    await apiJson<TaskRecord>(baseUrl, "/api/deuxcer/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Cal Far Future",
+        projectId: projId,
+        doDate: "2027-03-10",
+      }),
+    });
+
+    // Unfiltered January window
+    const { body: janRes } = await apiJson<TasksListResponse>(
+      baseUrl,
+      `/api/deuxcer/tasks?view=calendar&localToday=${localToday}&dateFrom=2027-01-01&dateTo=2027-01-31`,
+    );
+    expect(janRes.ok).toBe(true);
+    if (!janRes.ok) return;
+    const janTitles = janRes.data.tasks.map((t) => t.title);
+    expect(janTitles).toContain("Cal Overdue Span");
+    expect(janTitles).toContain("Cal Due Only");
+    expect(janTitles).not.toContain("Cal Unscheduled");
+    expect(janTitles).not.toContain("Cal Already Done");
+    expect(janTitles).not.toContain("Cal Far Future");
+
+    // Filtered by taskType=assessment
+    const { body: assessRes } = await apiJson<TasksListResponse>(
+      baseUrl,
+      `/api/deuxcer/tasks?view=calendar&localToday=${localToday}&dateFrom=2027-01-01&dateTo=2027-01-31&taskType=assessment&projectId=${projId}`,
+    );
+    expect(assessRes.ok).toBe(true);
+    if (!assessRes.ok) return;
+    expect(assessRes.data.tasks.map((t) => t.title)).toEqual(["Cal Overdue Span"]);
+
+    // Filtered by search query q
+    const { body: qRes } = await apiJson<TasksListResponse>(
+      baseUrl,
+      `/api/deuxcer/tasks?view=calendar&localToday=${localToday}&q=due%20only`,
+    );
+    expect(qRes.ok).toBe(true);
+    if (!qRes.ok) return;
+    expect(qRes.data.tasks.map((t) => t.title)).toEqual(["Cal Due Only"]);
+  });
+
+  it("inherits parent priority on subtasks (falling back to project defaultPriority, overridable including !none)", async () => {
+    const db = openDatabase(":memory:");
+    try {
+      applyMigrations(db, fixedNow);
+      seedBuiltinDefaults(db);
+
+      const { createTaskProject, createTask, quickCaptureTask } = await import(
+        "../../server/src/repositories/tasksRepository.js"
+      );
+
+      const proj = createTaskProject(
+        db,
+        { name: "Systems Engineering", code: "SE301", defaultPriority: "medium" },
+        fixedNow,
+      );
+
+      // Parent with explicit Urgent priority overrides project's medium default
+      const urgentParent = createTask(
+        db,
+        { title: "Capstone Demo", projectId: proj.id, priority: "urgent", doDate: localToday },
+        fixedNow,
+      );
+
+      // Subtask created without explicit priority inherits parent's urgent priority
+      const subInherited = createTask(
+        db,
+        { title: "Build slide deck", parentTaskId: urgentParent.id, doDate: localToday },
+        fixedNow,
+      );
+      expect(subInherited.priority).toBe("urgent");
+      expect(subInherited.projectId).toBe(proj.id);
+
+      // Quick Capture subtask inherits parent's urgent priority
+      const qcSubInherited = quickCaptureTask(
+        db,
+        { rawText: 'Record backup video sub:"Capstone Demo"', localToday },
+        fixedNow,
+      );
+      expect(qcSubInherited.task.priority).toBe("urgent");
+
+      // Explicit override (!low / !none) beats parent priority
+      const qcSubLow = quickCaptureTask(
+        db,
+        { rawText: 'Print handout sub:"Capstone Demo" !low', localToday },
+        fixedNow,
+      );
+      expect(qcSubLow.task.priority).toBe("low");
+
+      const qcSubNone = quickCaptureTask(
+        db,
+        { rawText: 'Optional notes sub:"Capstone Demo" !none', localToday },
+        fixedNow,
+      );
+      expect(qcSubNone.task.priority).toBe("none");
+
+      // Parent with explicit None priority falls back to project defaultPriority ("medium")
+      const noneParent = createTask(
+        db,
+        { title: "Weekly Sync", projectId: proj.id, priority: "none", doDate: localToday },
+        fixedNow,
+      );
+      const subFallback = createTask(
+        db,
+        { title: "Draft agenda", parentTaskId: noneParent.id, doDate: localToday },
+        fixedNow,
+      );
+      expect(subFallback.priority).toBe("medium");
+    } finally {
+      db.close();
+    }
+  });
 });
