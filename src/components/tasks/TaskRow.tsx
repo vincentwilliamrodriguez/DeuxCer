@@ -405,7 +405,10 @@ export function TaskRow({
         </div>
       </div>
 
-      {hasSubtasks && expanded && (
+      {hasSubtasks &&
+        expanded &&
+        (subtasks.length > 0 ||
+          (!readOnly && Boolean(onAddSubtaskQuickCapture) && !selectMode)) && (
         <div
           className="dc-task-subtasks-list"
           data-testid={`task-subtasks-list-${task.id}`}

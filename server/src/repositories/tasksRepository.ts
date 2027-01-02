@@ -316,16 +316,21 @@ function getTaskRecordOrThrow(db: SqlDb, id: number): TaskRecord {
   return task;
 }
 
-function attachSubtasks(db: SqlDb, tasks: TaskRecord[]): TaskRecord[] {
+function attachSubtasks(
+  db: SqlDb,
+  tasks: TaskRecord[],
+  options: { openOnly?: boolean } = {},
+): TaskRecord[] {
   if (tasks.length === 0) return tasks;
   const withSubs = tasks.filter((t) => t.subtaskCount > 0 && t.parentTaskId === null);
   if (withSubs.length === 0) return tasks;
 
   const ids = withSubs.map((t) => t.id);
   const placeholders = ids.map(() => "?").join(",");
+  const openClause = options.openOnly ? " AND t.status != 'done'" : "";
   const subRows = db
     .prepare(
-      `${TASK_SELECT_SQL} WHERE t.parent_task_id IN (${placeholders}) ORDER BY t.sort_order ASC, t.id ASC`,
+      `${TASK_SELECT_SQL} WHERE t.parent_task_id IN (${placeholders})${openClause} ORDER BY t.sort_order ASC, t.id ASC`,
     )
     .all(...ids);
 
@@ -339,9 +344,15 @@ function attachSubtasks(db: SqlDb, tasks: TaskRecord[]): TaskRecord[] {
     }
   }
 
-  return tasks.map((t) =>
-    byParent.has(t.id) ? { ...t, subtasks: byParent.get(t.id) } : t,
-  );
+  return tasks.map((t) => {
+    if (byParent.has(t.id)) {
+      return { ...t, subtasks: byParent.get(t.id) };
+    }
+    if (options.openOnly && t.subtaskCount > 0 && t.parentTaskId === null) {
+      return { ...t, subtasks: [] };
+    }
+    return t;
+  });
 }
 
 /**
@@ -376,7 +387,7 @@ function resolveNeverStandaloneTasks(
     }
   }
 
-  const withDirectSubs = attachSubtasks(db, directParents);
+  const withDirectSubs = attachSubtasks(db, directParents, { openOnly: true });
   if (orphanSubtasksByParent.size === 0) {
     return withDirectSubs;
   }
@@ -1148,6 +1159,7 @@ export function listTasks(
   const unscheduledTasks = attachSubtasks(
     db,
     unschedRows.map(mapTaskRow).sort(compareTasksByUrgency),
+    { openOnly: true },
   );
 
   // Today -> Done completions (earliest to latest), supporting optional `completedDate`

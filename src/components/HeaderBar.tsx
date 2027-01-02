@@ -223,8 +223,6 @@ export function HeaderBar({
 
   const isDemo = mode === "demo";
   const totalEntries = meta?.totalEntriesInDb ?? config?.entryCount ?? 0;
-  const totalDays = meta?.totalDaysInDb ?? config?.dayCount ?? 0;
-  const lastImportAt = meta?.lastImportAt ?? config?.lastImportAt ?? null;
   const unmappedCount =
     meta?.unmappedMoodCount ?? config?.unmappedMoodCount ?? 0;
 
@@ -353,281 +351,257 @@ export function HeaderBar({
               />
               {statusLabel}
             </span>
-            {isTasksWorkspace ? (
-              <>
-                <span className="dc-meta-sep" aria-hidden="true">
-                  ·
-                </span>
-                <span className="dc-mono">
-                  {isDemo ? "Student Demo Tasks" : "Offline-First Tasks"}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="dc-meta-sep" aria-hidden="true">
-                  ·
-                </span>
-                <span className="dc-mono">
-                  {isDemo ? "In-memory sample" : formatSyncTime(lastImportAt)}
-                </span>
-                <span className="dc-meta-sep" aria-hidden="true">
-                  ·
-                </span>
-                <span className="dc-mono">
-                  {totalEntries} {totalEntries === 1 ? "entry" : "entries"} /{" "}
-                  {totalDays} {totalDays === 1 ? "day" : "days"}
-                </span>
-              </>
-            )}
           </div>
         </div>
       </div>
 
       <nav className="dc-header-nav" aria-label="Primary navigation">
-        <div
-          className="dc-segmented-group dc-workspace-switcher"
-          role="group"
-          aria-label="Workspace switcher"
-          data-testid="workspace-switcher"
-        >
-          <button
-            type="button"
-            aria-pressed={isTasksWorkspace}
-            className={`dc-segmented-btn is-accent ${isTasksWorkspace ? "is-active" : ""}`}
-            onClick={() => onWorkspaceChange("tasks")}
-            data-testid="workspace-tasks"
-          >
-            Tasks
-          </button>
-          <button
-            type="button"
-            aria-pressed={!isTasksWorkspace}
-            className={`dc-segmented-btn is-accent ${!isTasksWorkspace ? "is-active" : ""}`}
-            onClick={() => onWorkspaceChange("journal")}
-            data-testid="workspace-journal"
-          >
-            Journal
-          </button>
-        </div>
-
-        {!isMobileViewport &&
-          (isTasksWorkspace ? (
-            <div
-              className="dc-segmented-group"
-              role="tablist"
-              aria-label="Tasks views"
-            >
-              {(
-                [
-                  ["today", "Today"],
-                  ["tomorrow", "Tomorrow"],
-                  ["upcoming", "Upcoming"],
-                  ["projects", "Projects"],
-                ] as Array<[TasksViewTab, string]>
-              ).map(([tabId, label], idx) => (
-                <button
-                  key={tabId}
-                  type="button"
-                  role="tab"
-                  aria-selected={tasksTab === tabId}
-                  tabIndex={tasksTab === tabId ? 0 : -1}
-                  className={`dc-segmented-btn is-accent ${tasksTab === tabId ? "is-active" : ""}`}
-                  onClick={() => onTasksTabChange(tabId)}
-                  onKeyDown={(e) => handleTasksTabKeyDown(e, idx)}
-                  data-testid={`tab-${tabId}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div
-              className="dc-segmented-group"
-              role="tablist"
-              aria-label="Primary view"
-            >
-              {(
-                [
-                  ["overview", "Overview"],
-                  ["explorer", "Explorer"],
-                  ["entities", "Entities"],
-                  ["events", "Events"],
-                  ["wiki", "Wiki"],
-                ] as Array<[ActiveViewTab, string]>
-              ).map(([tabId, label], idx) => (
-                <button
-                  key={tabId}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tabId}
-                  tabIndex={activeTab === tabId ? 0 : -1}
-                  className={`dc-segmented-btn is-accent ${activeTab === tabId ? "is-active" : ""}`}
-                  onClick={() => onTabChange(tabId)}
-                  onKeyDown={(e) => handleJournalTabKeyDown(e, idx)}
-                  data-testid={`tab-${tabId}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          ))}
-
-        {!isMobileViewport && (
+        <div className="dc-header-primary">
           <div
-            className="dc-segmented-group"
+            className="dc-segmented-group dc-workspace-switcher"
             role="group"
-            aria-label="Data source mode"
+            aria-label="Workspace switcher"
+            data-testid="workspace-switcher"
           >
             <button
               type="button"
-              aria-pressed={isDemo}
-              className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
-              onClick={() => onModeChange("demo")}
-              data-testid="mode-demo"
+              aria-pressed={isTasksWorkspace}
+              className={`dc-segmented-btn is-accent ${isTasksWorkspace ? "is-active" : ""}`}
+              onClick={() => onWorkspaceChange("tasks")}
+              data-testid="workspace-tasks"
             >
-              Demo
+              Tasks
             </button>
             <button
               type="button"
-              aria-pressed={!isDemo}
-              className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
-              onClick={() => onModeChange("live")}
-              data-testid="mode-live"
+              aria-pressed={!isTasksWorkspace}
+              className={`dc-segmented-btn is-accent ${!isTasksWorkspace ? "is-active" : ""}`}
+              onClick={() => onWorkspaceChange("journal")}
+              data-testid="workspace-journal"
             >
-              Live
+              Journal
             </button>
           </div>
-        )}
 
-        <div className="dc-header-actions">
-          {!isTasksWorkspace && (
-            <>
+          {!isMobileViewport &&
+            (isTasksWorkspace ? (
+              <div
+                className="dc-segmented-group"
+                role="tablist"
+                aria-label="Tasks views"
+              >
+                {(
+                  [
+                    ["today", "Today"],
+                    ["tomorrow", "Tomorrow"],
+                    ["upcoming", "Upcoming"],
+                    ["projects", "Projects"],
+                  ] as Array<[TasksViewTab, string]>
+                ).map(([tabId, label], idx) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    role="tab"
+                    aria-selected={tasksTab === tabId}
+                    tabIndex={tasksTab === tabId ? 0 : -1}
+                    className={`dc-segmented-btn is-accent ${tasksTab === tabId ? "is-active" : ""}`}
+                    onClick={() => onTasksTabChange(tabId)}
+                    onKeyDown={(e) => handleTasksTabKeyDown(e, idx)}
+                    data-testid={`tab-${tabId}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div
+                className="dc-segmented-group"
+                role="tablist"
+                aria-label="Primary view"
+              >
+                {(
+                  [
+                    ["overview", "Overview"],
+                    ["explorer", "Explorer"],
+                    ["entities", "Entities"],
+                    ["events", "Events"],
+                    ["wiki", "Wiki"],
+                  ] as Array<[ActiveViewTab, string]>
+                ).map(([tabId, label], idx) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tabId}
+                    tabIndex={activeTab === tabId ? 0 : -1}
+                    className={`dc-segmented-btn is-accent ${activeTab === tabId ? "is-active" : ""}`}
+                    onClick={() => onTabChange(tabId)}
+                    onKeyDown={(e) => handleJournalTabKeyDown(e, idx)}
+                    data-testid={`tab-${tabId}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ))}
+        </div>
+
+        <div className="dc-header-right">
+          {!isMobileViewport && (
+            <div
+              className="dc-segmented-group"
+              role="group"
+              aria-label="Data source mode"
+            >
               <button
                 type="button"
-                className="dc-btn dc-btn-secondary dc-hide-mobile"
-                onClick={onOpenImport}
-                data-testid="open-import-btn"
+                aria-pressed={isDemo}
+                className={`dc-segmented-btn is-demo ${isDemo ? "is-active" : ""}`}
+                onClick={() => onModeChange("demo")}
+                data-testid="mode-demo"
               >
-                <Icon name="upload" size={14} />
-                Import
+                Demo
               </button>
-
               <button
                 type="button"
-                className="dc-btn dc-btn-secondary dc-hide-mobile"
-                onClick={onQuickSync}
-                disabled={syncing || isDemo || !isOnline}
-                style={
-                  !isDemo && !syncing && isOnline
-                    ? {
-                        borderColor: "var(--dc-accent-border)",
-                        color: "var(--dc-accent-text)",
-                        background: "var(--dc-accent-soft)",
-                      }
-                    : undefined
-                }
-                title={
-                  !isOnline
-                    ? "Offline — Daylio Google Drive folder sync requires internet"
-                    : isDemo
-                      ? "Switch to Live mode to sync Daylio CSV from Google Drive"
-                      : "Sync latest Daylio CSV from Google Drive folder URL"
-                }
-                data-testid="sync-btn"
+                aria-pressed={!isDemo}
+                className={`dc-segmented-btn is-accent ${!isDemo ? "is-active" : ""}`}
+                onClick={() => onModeChange("live")}
+                data-testid="mode-live"
               >
-                <Icon
-                  name="refresh"
-                  size={14}
-                  className={syncing ? "dc-spin" : ""}
-                />
-                {syncing ? "Syncing" : "Sync"}
+                Live
               </button>
-            </>
+            </div>
           )}
 
-          <button
-            type="button"
-            className="dc-btn dc-btn-quiet dc-header-settings-btn"
-            aria-label="Settings"
-            title="Settings"
-            onClick={onOpenSettings}
-            data-testid="settings-btn"
-          >
-            <Icon name="sliders" size={14} />
-            <span className="dc-hide-mobile">Settings</span>
-          </button>
+          <div className="dc-header-actions">
+            {!isTasksWorkspace && (
+              <>
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-header-icon-btn dc-hide-mobile"
+                  aria-label="Import Daylio CSV"
+                  title="Import Daylio CSV"
+                  onClick={onOpenImport}
+                  data-testid="open-import-btn"
+                >
+                  <Icon name="upload" size={14} />
+                </button>
 
-          {showAuthControls && !isSignedIn && (
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary dc-header-icon-btn dc-hide-mobile"
+                  aria-label="Sync Daylio CSV"
+                  onClick={onQuickSync}
+                  disabled={syncing || isDemo || !isOnline}
+                  style={
+                    !isDemo && !syncing && isOnline
+                      ? {
+                          borderColor: "var(--dc-accent-border)",
+                          color: "var(--dc-accent-text)",
+                          background: "var(--dc-accent-soft)",
+                        }
+                      : undefined
+                  }
+                  title={
+                    !isOnline
+                      ? "Offline — Daylio Google Drive folder sync requires internet"
+                      : isDemo
+                        ? "Switch to Live mode to sync Daylio CSV from Google Drive"
+                        : "Sync latest Daylio CSV from Google Drive folder URL"
+                  }
+                  data-testid="sync-btn"
+                >
+                  <Icon
+                    name="refresh"
+                    size={14}
+                    className={syncing ? "dc-spin" : ""}
+                  />
+                </button>
+              </>
+            )}
+
             <button
               type="button"
-              className="dc-btn dc-btn-primary"
-              disabled={!isOnline}
-              title={!isOnline ? "Offline — Google Sign-In requires internet" : undefined}
-              onClick={onOpenSignIn}
-              data-testid="header-sign-in-btn"
+              className="dc-btn dc-btn-quiet dc-header-icon-btn dc-header-settings-btn"
+              aria-label="Settings"
+              title="Settings"
+              onClick={onOpenSettings}
+              data-testid="settings-btn"
             >
-              <Icon name="logIn" size={14} />
-              <span>
-                Sign in<span className="dc-hide-xs"> with Google</span>
-              </span>
+              <Icon name="sliders" size={14} />
             </button>
-          )}
 
-          {showAuthControls && isSignedIn && auth?.user && (
-            <div
-              ref={accountMenuRef}
-              style={{ position: "relative", display: "inline-flex" }}
-            >
+            {showAuthControls && !isSignedIn && (
               <button
                 type="button"
-                className="dc-btn dc-btn-secondary"
-                aria-haspopup="menu"
-                aria-expanded={accountMenuOpen}
-                onClick={() => setAccountMenuOpen((open) => !open)}
-                data-testid="account-menu-btn"
-                style={{ gap: 7, paddingLeft: 8, paddingRight: 10 }}
+                className="dc-btn dc-btn-primary"
+                disabled={!isOnline}
+                aria-label="Sign in with Google"
+                title={!isOnline ? "Offline — Google Sign-In requires internet" : "Sign in with Google"}
+                onClick={onOpenSignIn}
+                data-testid="header-sign-in-btn"
               >
-                {auth.user.avatarUrl ? (
-                  <img
-                    src={auth.user.avatarUrl}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    style={{
-                      width: 18,
-                      height: 18,
-                      borderRadius: "50%",
-                      objectFit: "cover",
-                    }}
-                  />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: 18,
-                      height: 18,
-                      borderRadius: "50%",
-                      background: "var(--dc-accent-soft)",
-                      border: "1px solid var(--dc-accent-border)",
-                      color: "var(--dc-accent-text)",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: 11,
-                      fontWeight: 600,
-                    }}
-                  >
-                    {userInitial}
-                  </span>
-                )}
-                <span
-                  className={`dc-status-dot ${cloudBadge.dotClass}`}
-                  aria-hidden="true"
-                />
-                <span className="dc-hide-xs" style={{ fontSize: 12.5 }}>
-                  {cloudBadge.label}
-                </span>
-                <Icon name="chevronDown" size={12} />
+                <Icon name="logIn" size={14} />
+                <span>Sign in</span>
               </button>
+            )}
+
+            {showAuthControls && isSignedIn && auth?.user && (
+              <div
+                ref={accountMenuRef}
+                style={{ position: "relative", display: "inline-flex" }}
+              >
+                <button
+                  type="button"
+                  className="dc-btn dc-btn-secondary"
+                  aria-haspopup="menu"
+                  aria-expanded={accountMenuOpen}
+                  onClick={() => setAccountMenuOpen((open) => !open)}
+                  data-testid="account-menu-btn"
+                  style={{ gap: 7, paddingLeft: 8, paddingRight: 10 }}
+                >
+                  {auth.user.avatarUrl ? (
+                    <img
+                      src={auth.user.avatarUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: "50%",
+                        objectFit: "cover",
+                      }}
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: "50%",
+                        background: "var(--dc-accent-soft)",
+                        border: "1px solid var(--dc-accent-border)",
+                        color: "var(--dc-accent-text)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {userInitial}
+                    </span>
+                  )}
+                  <span
+                    className={`dc-status-dot ${cloudBadge.dotClass}`}
+                    aria-hidden="true"
+                  />
+                  <span className="dc-hide-xs dc-hide-md" style={{ fontSize: 12.5 }}>
+                    {cloudBadge.label}
+                  </span>
+                  <Icon name="chevronDown" size={12} />
+                </button>
 
               {accountMenuOpen && (
                 <div
@@ -974,6 +948,7 @@ export function HeaderBar({
               )}
             </div>
           )}
+          </div>
         </div>
       </nav>
       {isMobileViewport && (offlinePill || (!isDemo && !isTasksWorkspace && unmappedCount > 0)) && (

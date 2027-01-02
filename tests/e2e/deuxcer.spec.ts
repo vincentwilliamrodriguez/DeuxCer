@@ -1792,6 +1792,35 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     await page.getByTestId("mode-demo").click();
     await expect(page.getByTestId("overdue-banner")).toBeVisible();
     await expect(page.getByTestId("assessments-countdown-strip")).toBeVisible();
+
+    // Topbar subtitle clutter removed & single-row consistent height in Tasks mode
+    const headerBar = page.getByTestId("header-bar");
+    await expect(headerBar).not.toContainText("Offline-First Tasks");
+    await expect(headerBar).not.toContainText("Student Demo Tasks");
+    await expect(headerBar).not.toContainText("entries /");
+    const tasksTopbarH1280 = await headerBar.evaluate(
+      (el) => el.getBoundingClientRect().height,
+    );
+    expect(tasksTopbarH1280).toBeLessThanOrEqual(64);
+
+    // Done subtasks must NOT appear in active task list; kept in Completed today & TaskDetailDrawer
+    await expect(page.getByTestId("today-active-list")).not.toContainText(
+      "Summarize BFS pseudocode and queue invariants",
+    );
+    await expect(page.getByTestId("today-done-list")).toContainText(
+      "Summarize BFS pseudocode and queue invariants",
+    );
+    await page
+      .getByRole("button", {
+        name: "Review graph traversal lecture notes",
+        exact: true,
+      })
+      .click();
+    await expect(page.getByTestId("task-detail-drawer")).toContainText(
+      "Summarize BFS pseudocode and queue invariants",
+    );
+    await page.getByTestId("task-drawer-close").click();
+
     // Unified Today shows Completed today directly below Active with selectable date picker
     await expect(page.getByTestId("today-done-list")).toBeVisible();
     await page.getByTestId("completed-date-trigger").click();
@@ -1857,13 +1886,36 @@ test.describe("Phase 6 — DeuxCer Tasks MVP E2E (Desktop, Tablet, Mobile & Offl
     );
     await page.getByTestId("project-drawer-close").click();
 
-    // Switch to Journal -> verify ZERO task controls or Quick Capture FAB
+    // Switch to Journal -> verify ZERO task controls or Quick Capture FAB & consistent single-row desktop topbar
     await page.getByTestId("workspace-journal").click();
     await expect(page.getByTestId("summary-cards")).toBeVisible();
     await expect(page.getByTestId("floating-ask-btn")).toBeVisible();
     await expect(page.getByTestId("tasks-quick-capture-fab")).toHaveCount(0);
     await expect(page.getByTestId("tasks-workspace")).toHaveCount(0);
+    await expect(headerBar).not.toContainText("entries /");
+    await expect(headerBar).not.toContainText("In-memory sample");
+    const journalTopbarH1280 = await headerBar.evaluate(
+      (el) => el.getBoundingClientRect().height,
+    );
+    expect(journalTopbarH1280).toBeLessThanOrEqual(64);
+    expect(Math.abs(journalTopbarH1280 - tasksTopbarH1280)).toBeLessThanOrEqual(2);
 
+    // Medium desktop (1024x768) stays strictly single-row with zero horizontal overflow in both modes
+    await page.setViewportSize({ width: 1024, height: 768 });
+    expect(
+      await headerBar.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeLessThanOrEqual(64);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 2,
+      ),
+    ).toBe(false);
+    await page.getByTestId("workspace-tasks").click();
+    expect(
+      await headerBar.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeLessThanOrEqual(64);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
     const overflowDesktop = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 2,
     );

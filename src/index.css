@@ -418,15 +418,15 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
  * Header Bar
  * ========================================================================= */
 .dc-topbar {
-  min-height: 60px;
-  padding: 10px 24px;
+  min-height: 56px;
+  padding: 8px 18px;
   background-color: var(--dc-bg-card);
   border-bottom: 1px solid var(--dc-border-hairline);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 20px;
+  gap: 12px;
   flex-shrink: 0;
   position: sticky;
   top: 0;
@@ -436,8 +436,9 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
 .dc-brand-block {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .dc-brand-notch {
@@ -536,17 +537,84 @@ body:has(> #root > .dc-root)::-webkit-scrollbar-corner,
 }
 
 .dc-header-nav {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.dc-header-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.dc-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .dc-header-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+
+.dc-header-icon-btn {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1180px) and (min-width: 769px) {
+  .dc-topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .dc-header-nav {
+    gap: 8px;
+  }
+
+  .dc-header-primary,
+  .dc-header-right {
+    gap: 6px;
+  }
+
+  .dc-topbar .dc-segmented-btn {
+    padding: 4px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .dc-topbar .dc-btn {
+    padding: 0 9px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .dc-topbar .dc-header-icon-btn {
+    width: 30px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0;
+  }
+
+  .dc-hide-md {
+    display: none !important;
+  }
 }
 
 /* =========================================================================
